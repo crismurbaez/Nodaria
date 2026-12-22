@@ -1,0 +1,248 @@
+.graph-panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.graph-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border-color);
+  background-color: var(--bg-subtle);
+}
+
+.graph-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.graph-title-wrap h3 {
+  margin: 0;
+  font-size: 0.98rem;
+}
+
+.graph-counts {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.graph-header-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.graph-error {
+  padding: 0.55rem 1rem;
+  font-size: 0.85rem;
+  background-color: var(--danger-soft);
+  color: var(--danger);
+  border-bottom: 1px solid var(--danger);
+}
+
+.node-form {
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--border-color);
+  background-color: var(--bg-page);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.node-form-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.88rem;
+}
+
+.form-actions {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.svg-wrapper {
+  background-color: var(--bg-page);
+  background-image: radial-gradient(var(--border-color) 1px, transparent 1px);
+  background-size: 20px 20px;
+  min-height: 320px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.graph-empty {
+  padding: 2rem 1.25rem;
+  text-align: center;
+  color: var(--text-muted);
+  max-width: 440px;
+  font-size: 0.88rem;
+}
+
+.graph-svg {
+  width: 100%;
+  height: auto;
+  max-height: 440px;
+  display: block;
+  touch-action: none;
+  user-select: none;
+}
+
+.edge-line {
+  stroke: var(--text-muted);
+  stroke-width: 2;
+}
+
+.edge-arrow {
+  fill: var(--text-muted);
+}
+
+.edge-label-bg {
+  fill: var(--bg-surface);
+  stroke: var(--border-color);
+  stroke-width: 1;
+}
+
+.edge-label-text {
+  fill: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.node-group {
+  cursor: grab;
+}
+
+.node-group:active {
+  cursor: grabbing;
+}
+
+.node-rect {
+  fill: var(--bg-surface);
+  stroke: var(--border-strong);
+  stroke-width: 1.75;
+  transition: stroke 0.12s ease;
+}
+
+.node-group.has-pdf-link .node-rect {
+  stroke: var(--accent-emerald);
+}
+
+.node-group.is-selected .node-rect {
+  stroke: var(--accent-primary);
+  stroke-width: 2.5;
+}
+
+.node-label {
+  fill: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.node-page-tag {
+  fill: var(--accent-emerald);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.edge-creator {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr auto;
+  gap: 0.45rem;
+  padding: 0.7rem 1rem;
+  border-top: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+}
+
+.node-inspector {
+  padding: 0.85rem 1rem;
+  border-top: 1px solid var(--border-color);
+  background-color: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.inspector-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.jump-btn {
+  margin-left: 0.55rem;
+}
+
+.inspector-edit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.inspector-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.edges-list {
+  padding: 0.65rem 1rem;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.edges-list-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.edges-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.edge-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+}
+
+.edge-chip-rel {
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.chip-delete {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 0 0.15rem;
+}
+
+.chip-delete:hover {
+  color: var(--danger);
+}
+
+@media (max-width: 720px) {
+  .edge-creator {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,1274 @@
+import { CommonModule } from '@angular/common';
+import {
+  AfterViewInit,
+  Component,
+  computed,
+  ElementRef,
+  EventEmitter,
+  inject,
+  Input,
+  NgZone,
+  OnChanges,
+  OnDestroy,
+  Output,
+  signal,
+  SimpleChanges,
+  ViewChild,
+} from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import * as pdfjsLib from 'pdfjs-dist';
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api';
+import {
+  AnnotationType,
+  PdfAnnotationRect,
+  TextAnnotation,
+} from '../../core/models/annotation.model';
+import { LessonBlock, PdfDocumentContent } from '../../core/models/block.model';
+import { AnnotationApiService } from '../../core/services/annotation-api.service';
+import { LessonApiService } from '../../core/services/lesson-api.service';
+import { MascotService } from '../../core/services/mascot.service';
+import { PdfStorageService } from '../../core/services/pdf-storage.service';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdfjs/pdf.worker.min.mjs';
+
+export interface NodeFromPdfRequest {
+  sourceBlockId: string;
+  sourceAnnotationId: string | null;
+  sourcePageNumber: number;
+  suggestedLabel: string;
+  suggestedSummary: string;
+}
+
+interface PendingSelection {
+  pageNumber: number;
+  rects: PdfAnnotationRect[];
+  selectedText: string | null;
+  anchorXPercent: number;
+  anchorYPercent: number;
+}
+
+interface PageSlot {
+  pageNumber: number;
+  width: number;
+  height: number;
+}
+
+@Component({
+  selector: 'app-pdf-viewer',
+  standalone: true,
+  imports: [CommonModule, FormsModule],
+  template: `
+    <section class="pdf-viewer card">
+      <header class="pdf-toolbar no-print">
+        <div class="pdf-title-group">
+          <span class="badge badge-primary">PDF</span>
+          <div>
+            <h3 class="pdf-title">{{ pdfContent().title || pdfContent().fileName }}</h3>
+            <span class="pdf-filename">{{ pdfContent().fileName }}</span>
+          </div>
+        </div>
+
+        <div class="pdf-controls">
+          <!-- 1 page vs 2 pages spread toggle -->
+          <div class="control-group" role="group" aria-label="Disposición de páginas">
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="pageLayout() === 'single'"
+              (click)="setPageLayout('single')"
+              title="Ver 1 página a ancho completo"
+            >
+              1 página
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="pageLayout() === 'double'"
+              (click)="setPageLayout('double')"
+              [disabled]="totalPages() < 2"
+              title="Ver 2 páginas lado a lado"
+            >
+              2 páginas
+            </button>
+          </div>
+
+          <!-- Selection mode -->
+          <div class="control-group" role="group" aria-label="Modo de selección">
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="selectionMode() === 'text'"
+              (click)="setSelectionMode('text')"
+              title="Seleccionar texto del PDF"
+            >
+              Texto
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="selectionMode() === 'box'"
+              (click)="setSelectionMode('box')"
+              title="Arrastrar caja sobre diagramas o ilustraciones"
+            >
+              Caja / Diagrama
+            </button>
+          </div>
+
+          <!-- Navigation -->
+          <div class="control-group" role="group" aria-label="Navegación de página">
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="stepPages(-1)"
+              [disabled]="!pdfLoaded() || currentPage() <= 1"
+            >
+              ← Anterior
+            </button>
+
+            <label class="page-jump">
+              <span class="sr-only">Página</span>
+              <input
+                type="number"
+                class="input page-input"
+                [min]="1"
+                [max]="totalPages()"
+                [ngModel]="pageInput()"
+                (ngModelChange)="pageInput.set($event)"
+                (keydown.enter)="jumpToInputPage()"
+                (blur)="jumpToInputPage()"
+                [disabled]="!pdfLoaded()"
+              />
+              <span class="page-total">/ {{ totalPages() }}</span>
+            </label>
+
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="stepPages(1)"
+              [disabled]="!pdfLoaded() || !canGoNext()"
+            >
+              Siguiente →
+            </button>
+          </div>
+
+          <!-- Zoom & Fit Width -->
+          <div class="control-group" role="group" aria-label="Zoom">
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="changeZoom(-0.15)"
+              [disabled]="!pdfLoaded() || scale() <= 0.45"
+              title="Alejar"
+            >
+              −
+            </button>
+            <span class="zoom-label">{{ (scale() * 100) | number: '1.0-0' }}%</span>
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="changeZoom(0.15)"
+              [disabled]="!pdfLoaded() || scale() >= 2.8"
+              title="Acercar"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-emerald]="fitWidth()"
+              (click)="enableFitWidth()"
+              [disabled]="!pdfLoaded()"
+              title="Ajustar al ancho completo disponible"
+            >
+              Ajustar ancho
+            </button>
+          </div>
+        </div>
+      </header>
+
+      @if (errorMessage()) {
+        <div class="pdf-alert pdf-alert-error">{{ errorMessage() }}</div>
+      }
+
+      @if (!pdfLoaded() && !loadingPdf()) {
+        <div class="pdf-relink-box">
+          <h4>Vincular archivo PDF local</h4>
+          <p>
+            El binario de <strong>{{ pdfContent().fileName }}</strong> no se guarda en PostgreSQL:
+            se almacena únicamente en el navegador (<strong>IndexedDB</strong>) para mantener
+            costo $0 y máximo rendimiento incluso en libros pesados.
+          </p>
+          <label class="btn btn-primary file-picker-btn">
+            Seleccionar PDF desde tu computadora
+            <input
+              type="file"
+              accept="application/pdf"
+              (change)="onRelinkFileSelected($event)"
+              hidden
+            />
+          </label>
+        </div>
+      }
+
+      @if (loadingPdf()) {
+        <div class="pdf-loading">Cargando documento PDF…</div>
+      }
+
+      <!-- Full-width responsive PDF pages viewport -->
+      <div
+        #canvasScroll
+        class="pdf-canvas-scroll"
+        [class.hidden-stage]="!pdfLoaded()"
+      >
+        <div
+          #pagesHost
+          class="pdf-pages-spread"
+          [class.is-double]="pageLayout() === 'double' && visiblePageSlots().length === 2"
+        >
+          @for (slot of visiblePageSlots(); track slot.pageNumber) {
+            <div
+              class="pdf-page-stage"
+              [attr.data-slot-page]="slot.pageNumber"
+              [class.box-mode]="selectionMode() === 'box'"
+              [style.width.px]="slot.width"
+              [style.height.px]="slot.height"
+              (mousedown)="onStageMouseDown($event, slot.pageNumber)"
+              (mousemove)="onStageMouseMove($event, slot.pageNumber)"
+              (mouseup)="onStageMouseUp($event, slot.pageNumber)"
+            >
+              <span class="page-corner-badge no-print">Pág. {{ slot.pageNumber }}</span>
+
+              <canvas class="pdf-canvas"></canvas>
+
+              <div
+                class="pdf-text-layer"
+                [class.disable-text]="selectionMode() === 'box'"
+                (mouseup)="onTextSelectionEnd(slot.pageNumber)"
+              ></div>
+
+              <!-- Annotations Overlay Layer (percentage-based normalized 0..1) -->
+              <div class="pdf-annotation-layer">
+                @for (ann of annotationsForPage(slot.pageNumber); track ann.id) {
+                  @for (rect of ann.rectsJson ?? []; track $index) {
+                    <button
+                      type="button"
+                      class="pdf-ann-rect"
+                      [class.is-highlight]="ann.annotationType === 'highlight'"
+                      [class.is-underline]="ann.annotationType === 'underline'"
+                      [class.is-note]="ann.annotationType === 'note'"
+                      [class.is-selected]="selectedAnnotationId() === ann.id"
+                      [style.left.%]="rect.x * 100"
+                      [style.top.%]="rect.y * 100"
+                      [style.width.%]="rect.width * 100"
+                      [style.height.%]="rect.height * 100"
+                      [style.--ann-color]="ann.colorHex"
+                      (click)="selectAnnotation(ann); $event.stopPropagation()"
+                      [title]="ann.noteText || ann.selectedText || 'Anotación'"
+                    ></button>
+                  }
+                }
+
+                @if (draftBox() && draftBoxPage() === slot.pageNumber) {
+                  <div
+                    class="pdf-draft-box"
+                    [style.left.%]="draftBox()!.x * 100"
+                    [style.top.%]="draftBox()!.y * 100"
+                    [style.width.%]="draftBox()!.width * 100"
+                    [style.height.%]="draftBox()!.height * 100"
+                  ></div>
+                }
+              </div>
+
+              <!-- Floating Annotation Toolbar anchored on the exact selected page -->
+              @if (pendingSelection() && pendingSelection()!.pageNumber === slot.pageNumber) {
+                <div
+                  class="floating-toolbar no-print"
+                  [style.left.%]="pendingSelection()!.anchorXPercent"
+                  [style.top.%]="pendingSelection()!.anchorYPercent"
+                  (mousedown)="$event.stopPropagation()"
+                  (mouseup)="$event.stopPropagation()"
+                >
+                  <div class="floating-colors">
+                    @for (color of palette; track color) {
+                      <button
+                        type="button"
+                        class="color-dot"
+                        [style.backgroundColor]="color"
+                        [class.active]="activeColor() === color"
+                        (click)="activeColor.set(color)"
+                        [attr.aria-label]="'Color ' + color"
+                      ></button>
+                    }
+                  </div>
+
+                  <div class="floating-actions">
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      [disabled]="savingAnnotation()"
+                      (click)="savePendingAnnotation('highlight')"
+                    >
+                      Resaltar
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      [disabled]="savingAnnotation()"
+                      (click)="savePendingAnnotation('underline')"
+                    >
+                      Subrayar
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      [class.btn-primary]="showNoteComposer()"
+                      [disabled]="savingAnnotation()"
+                      (click)="showNoteComposer.set(!showNoteComposer())"
+                    >
+                      Nota
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-emerald"
+                      [disabled]="savingAnnotation()"
+                      (click)="saveAndCreateNode()"
+                    >
+                      + Nodo conceptual
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      (click)="clearPendingSelection()"
+                      aria-label="Cancelar selección"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  @if (showNoteComposer()) {
+                    <div class="floating-note-box">
+                      <textarea
+                        class="textarea"
+                        rows="2"
+                        placeholder="Escribí tu nota sobre esta selección..."
+                        [ngModel]="pendingNoteText()"
+                        (ngModelChange)="pendingNoteText.set($event)"
+                      ></textarea>
+                      <div class="floating-note-footer">
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-primary"
+                          [disabled]="savingAnnotation() || !pendingNoteText().trim()"
+                          (click)="savePendingAnnotation('note')"
+                        >
+                          Guardar nota
+                        </button>
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+          }
+        </div>
+      </div>
+
+      <!-- Compact Annotations Tray Below PDF (never squeezes PDF width) -->
+      @if (pdfLoaded()) {
+        <section class="pdf-annotations-tray no-print">
+          <div class="tray-header">
+            <div class="tray-title-group">
+              <h4>Anotaciones ({{ visiblePageRangeLabel() }})</h4>
+              <span class="badge">{{ visiblePageAnnotations().length }}</span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="showAnnotationsTray.set(!showAnnotationsTray())"
+            >
+              {{ showAnnotationsTray() ? 'Ocultar anotaciones' : 'Mostrar anotaciones' }}
+            </button>
+          </div>
+
+          @if (showAnnotationsTray()) {
+            @if (visiblePageAnnotations().length === 0) {
+              <p class="empty-hint">
+                Seleccioná texto en el PDF o cambiá a modo <strong>Caja / Diagrama</strong> para
+                resaltar, anotar o crear un nodo conceptual.
+              </p>
+            } @else {
+              <div class="annotation-grid">
+                @for (ann of visiblePageAnnotations(); track ann.id) {
+                  <article
+                    class="annotation-item"
+                    [class.is-selected]="selectedAnnotationId() === ann.id"
+                    (click)="selectAnnotation(ann)"
+                  >
+                    <div class="annotation-meta">
+                      <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
+                      <span class="ann-type">{{ formatAnnotationType(ann.annotationType) }}</span>
+                      <span class="ann-page">p. {{ ann.pageNumber }}</span>
+                    </div>
+
+                    @if (ann.selectedText) {
+                      <blockquote class="ann-quote">“{{ ann.selectedText }}”</blockquote>
+                    }
+
+                    @if (editingAnnotationId() === ann.id) {
+                      <div class="ann-edit-box" (click)="$event.stopPropagation()">
+                        <textarea
+                          class="textarea"
+                          rows="2"
+                          [ngModel]="editingNoteText()"
+                          (ngModelChange)="editingNoteText.set($event)"
+                          placeholder="Editar texto de nota..."
+                        ></textarea>
+                        <div class="ann-item-actions">
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-primary"
+                            (click)="saveEditedAnnotation(ann)"
+                          >
+                            Guardar
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            (click)="editingAnnotationId.set(null)"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    } @else {
+                      @if (ann.noteText) {
+                        <p class="ann-note-text">{{ ann.noteText }}</p>
+                      }
+                      <div class="ann-item-actions" (click)="$event.stopPropagation()">
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-emerald"
+                          (click)="emitNodeFromExistingAnnotation(ann)"
+                          title="Crear nodo conceptual vinculado a esta anotación"
+                        >
+                          + Nodo
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          (click)="startEditAnnotation(ann)"
+                        >
+                          {{ ann.noteText ? 'Editar nota' : 'Agregar nota' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-danger"
+                          (click)="deleteAnnotation(ann)"
+                        >
+                          Eliminar
+                        </button>
+                      </div>
+                    }
+                  </article>
+                }
+              </div>
+            }
+          }
+        </section>
+      }
+    </section>
+  `,
+  styleUrl: './pdf-viewer.component.css',
+})
+export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
+  private readonly pdfStorage = inject(PdfStorageService);
+  private readonly annotationApi = inject(AnnotationApiService);
+  private readonly lessonApi = inject(LessonApiService);
+  private readonly mascot = inject(MascotService);
+  private readonly ngZone = inject(NgZone);
+
+  @Input({ required: true }) block!: LessonBlock;
+  @Input({ required: true }) lessonId!: string;
+  @Input() targetPage: number | null = null;
+  @Input() jumpToken = 0;
+
+  @Output() annotationsChanged = new EventEmitter<TextAnnotation[]>();
+  @Output() blockUpdated = new EventEmitter<LessonBlock>();
+  @Output() createNodeRequested = new EventEmitter<NodeFromPdfRequest>();
+
+  @ViewChild('canvasScroll') canvasScrollRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('pagesHost') pagesHostRef?: ElementRef<HTMLDivElement>;
+
+  readonly palette = ['#FEF08A', '#BFDBFE', '#BBF7D0', '#FBCFE8'];
+
+  readonly pdfLoaded = signal(false);
+  readonly loadingPdf = signal(false);
+  readonly errorMessage = signal<string | null>(null);
+  readonly currentPage = signal(1);
+  readonly pageInput = signal(1);
+  readonly totalPages = signal(1);
+  readonly pageLayout = signal<'single' | 'double'>('single');
+  readonly fitWidth = signal(true);
+  readonly scale = signal(1.0);
+  readonly selectionMode = signal<'text' | 'box'>('text');
+  readonly showAnnotationsTray = signal(true);
+
+  readonly visiblePageSlots = signal<PageSlot[]>([]);
+  readonly annotations = signal<TextAnnotation[]>([]);
+
+  readonly visiblePageAnnotations = computed(() => {
+    const visibleNums = new Set(this.visiblePageSlots().map((s) => s.pageNumber));
+    return this.annotations().filter(
+      (ann) => ann.pageNumber !== null && visibleNums.has(ann.pageNumber),
+    );
+  });
+
+  readonly visiblePageRangeLabel = computed(() => {
+    const slots = this.visiblePageSlots();
+    if (slots.length === 0) return `pág. ${this.currentPage()}`;
+    if (slots.length === 1) return `pág. ${slots[0].pageNumber}`;
+    return `págs. ${slots[0].pageNumber}–${slots[1].pageNumber}`;
+  });
+
+  readonly activeColor = signal('#FEF08A');
+  readonly pendingSelection = signal<PendingSelection | null>(null);
+  readonly showNoteComposer = signal(false);
+  readonly pendingNoteText = signal('');
+  readonly savingAnnotation = signal(false);
+
+  readonly selectedAnnotationId = signal<string | null>(null);
+  readonly editingAnnotationId = signal<string | null>(null);
+  readonly editingNoteText = signal('');
+
+  readonly draftBox = signal<PdfAnnotationRect | null>(null);
+  readonly draftBoxPage = signal<number | null>(null);
+
+  private pdfDoc: PDFDocumentProxy | null = null;
+  private objectUrl: string | null = null;
+  private activeRenderTasks: RenderTask[] = [];
+  private lastPageTimer: ReturnType<typeof setTimeout> | null = null;
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private renderVersion = 0;
+  private loadedBlockId: string | null = null;
+  private lastHandledJumpToken = 0;
+  private boxStartPoint: { pageNumber: number; x: number; y: number } | null = null;
+
+  pdfContent(): PdfDocumentContent {
+    return this.block.contentJson as PdfDocumentContent;
+  }
+
+  ngAfterViewInit(): void {
+    if (typeof ResizeObserver !== 'undefined' && this.canvasScrollRef) {
+      this.resizeObserver = new ResizeObserver(() => {
+        if (!this.pdfDoc || !this.fitWidth()) {
+          return;
+        }
+        if (this.resizeTimer) {
+          clearTimeout(this.resizeTimer);
+        }
+        this.resizeTimer = setTimeout(() => {
+          this.ngZone.run(() => {
+            void this.renderVisiblePages();
+          });
+        }, 120);
+      });
+      this.resizeObserver.observe(this.canvasScrollRef.nativeElement);
+    }
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['block'] && this.block) {
+      const content = this.pdfContent();
+      this.annotations.set(this.block.annotations ?? []);
+      this.totalPages.set(content.totalPages || 1);
+
+      if (this.loadedBlockId !== this.block.id) {
+        this.loadedBlockId = this.block.id;
+        const initialPage = Math.max(1, Math.min(content.lastPage || 1, content.totalPages || 1));
+        this.currentPage.set(initialPage);
+        this.pageInput.set(initialPage);
+        void this.loadStoredPdf();
+      }
+    }
+
+    if (
+      (changes['jumpToken'] || changes['targetPage']) &&
+      this.targetPage !== null &&
+      this.jumpToken !== this.lastHandledJumpToken
+    ) {
+      this.lastHandledJumpToken = this.jumpToken;
+      this.goToPage(this.targetPage);
+    }
+  }
+
+  ngOnDestroy(): void {
+    if (this.lastPageTimer) {
+      clearTimeout(this.lastPageTimer);
+    }
+    if (this.resizeTimer) {
+      clearTimeout(this.resizeTimer);
+    }
+    this.resizeObserver?.disconnect();
+    this.cleanupPdfInstance();
+  }
+
+  annotationsForPage(pageNumber: number): TextAnnotation[] {
+    return this.annotations().filter((ann) => ann.pageNumber === pageNumber);
+  }
+
+  canGoNext(): boolean {
+    if (this.pageLayout() === 'double') {
+      return this.currentPage() + 1 < this.totalPages();
+    }
+    return this.currentPage() < this.totalPages();
+  }
+
+  setPageLayout(layout: 'single' | 'double'): void {
+    if (this.pageLayout() === layout) {
+      return;
+    }
+    this.pageLayout.set(layout);
+    this.fitWidth.set(true);
+    this.clearPendingSelection();
+    if (this.pdfDoc) {
+      void this.renderVisiblePages();
+    }
+  }
+
+  setSelectionMode(mode: 'text' | 'box'): void {
+    this.selectionMode.set(mode);
+    this.clearPendingSelection();
+    this.draftBox.set(null);
+    this.draftBoxPage.set(null);
+    this.boxStartPoint = null;
+  }
+
+  async onRelinkFileSelected(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    this.errorMessage.set(null);
+    this.loadingPdf.set(true);
+
+    try {
+      const content = this.pdfContent();
+      await this.pdfStorage.saveFile(content.fileKey, file);
+      await this.openPdfBlob(file, true);
+      this.mascot.onPdfLinked(file.name);
+    } catch (err) {
+      this.errorMessage.set(
+        err instanceof Error ? err.message : 'No se pudo cargar el archivo PDF.',
+      );
+      this.loadingPdf.set(false);
+    } finally {
+      input.value = '';
+    }
+  }
+
+  stepPages(direction: -1 | 1): void {
+    const step = this.pageLayout() === 'double' ? 2 : 1;
+    this.goToPage(this.currentPage() + direction * step);
+  }
+
+  goToPage(page: number): void {
+    const clamped = Math.max(1, Math.min(Math.floor(page), this.totalPages()));
+    this.currentPage.set(clamped);
+    this.pageInput.set(clamped);
+    this.clearPendingSelection();
+    this.selectedAnnotationId.set(null);
+
+    if (this.pdfDoc) {
+      void this.renderVisiblePages();
+      this.schedulePersistLastPage(clamped);
+    }
+  }
+
+  jumpToInputPage(): void {
+    const value = Number(this.pageInput());
+    if (Number.isFinite(value) && value >= 1) {
+      this.goToPage(value);
+    } else {
+      this.pageInput.set(this.currentPage());
+    }
+  }
+
+  changeZoom(delta: number): void {
+    this.fitWidth.set(false);
+    const next = Math.round(Math.max(0.45, Math.min(2.8, this.scale() + delta)) * 100) / 100;
+    this.scale.set(next);
+    this.clearPendingSelection();
+    if (this.pdfDoc) {
+      void this.renderVisiblePages();
+    }
+  }
+
+  enableFitWidth(): void {
+    this.fitWidth.set(true);
+    this.clearPendingSelection();
+    if (this.pdfDoc) {
+      void this.renderVisiblePages();
+    }
+  }
+
+  onTextSelectionEnd(pageNumber: number): void {
+    if (this.selectionMode() !== 'text') {
+      return;
+    }
+
+    const stageEl = this.findStageElement(pageNumber);
+    const textLayerEl = stageEl?.querySelector<HTMLDivElement>('.pdf-text-layer');
+    if (!stageEl || !textLayerEl) {
+      return;
+    }
+
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+      return;
+    }
+
+    const range = selection.getRangeAt(0);
+    if (!textLayerEl.contains(range.commonAncestorContainer)) {
+      return;
+    }
+
+    const selectedText = selection.toString().replace(/\s+/g, ' ').trim();
+    if (!selectedText) {
+      return;
+    }
+
+    const stageRect = stageEl.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) {
+      return;
+    }
+
+    const rawRects = Array.from(range.getClientRects()).filter(
+      (r) => r.width >= 2 && r.height >= 2,
+    );
+    const rects: PdfAnnotationRect[] = rawRects
+      .map((r) => this.normalizeClientRect(r, stageRect))
+      .filter((r): r is PdfAnnotationRect => r !== null);
+
+    if (rects.length === 0) {
+      return;
+    }
+
+    const first = rects[0];
+    this.pendingSelection.set({
+      pageNumber,
+      rects,
+      selectedText,
+      anchorXPercent: Math.min(62, Math.max(3, first.x * 100)),
+      anchorYPercent: Math.max(2, first.y * 100 - 2),
+    });
+    this.showNoteComposer.set(false);
+    this.pendingNoteText.set('');
+  }
+
+  onStageMouseDown(event: MouseEvent, pageNumber: number): void {
+    if (this.selectionMode() !== 'box' || event.button !== 0) {
+      return;
+    }
+    const target = event.target as HTMLElement;
+    if (target.closest('.floating-toolbar') || target.closest('.pdf-ann-rect')) {
+      return;
+    }
+
+    const stageEl = this.findStageElement(pageNumber);
+    if (!stageEl) {
+      return;
+    }
+
+    const rect = stageEl.getBoundingClientRect();
+    const x = this.clamp01((event.clientX - rect.left) / rect.width);
+    const y = this.clamp01((event.clientY - rect.top) / rect.height);
+    this.boxStartPoint = { pageNumber, x, y };
+    this.draftBoxPage.set(pageNumber);
+    this.draftBox.set({ x, y, width: 0.001, height: 0.001 });
+    this.clearPendingSelection();
+  }
+
+  onStageMouseMove(event: MouseEvent, pageNumber: number): void {
+    if (
+      this.selectionMode() !== 'box' ||
+      !this.boxStartPoint ||
+      this.boxStartPoint.pageNumber !== pageNumber
+    ) {
+      return;
+    }
+
+    const stageEl = this.findStageElement(pageNumber);
+    if (!stageEl) {
+      return;
+    }
+
+    const rect = stageEl.getBoundingClientRect();
+    const curX = this.clamp01((event.clientX - rect.left) / rect.width);
+    const curY = this.clamp01((event.clientY - rect.top) / rect.height);
+
+    const x = Math.min(this.boxStartPoint.x, curX);
+    const y = Math.min(this.boxStartPoint.y, curY);
+    const width = Math.max(0.001, Math.abs(curX - this.boxStartPoint.x));
+    const height = Math.max(0.001, Math.abs(curY - this.boxStartPoint.y));
+
+    this.draftBox.set({ x, y, width, height });
+  }
+
+  onStageMouseUp(_event: MouseEvent, pageNumber: number): void {
+    if (
+      this.selectionMode() !== 'box' ||
+      !this.boxStartPoint ||
+      this.boxStartPoint.pageNumber !== pageNumber
+    ) {
+      return;
+    }
+
+    const box = this.draftBox();
+    this.boxStartPoint = null;
+    this.draftBox.set(null);
+    this.draftBoxPage.set(null);
+
+    if (!box || box.width < 0.015 || box.height < 0.01) {
+      return;
+    }
+
+    this.pendingSelection.set({
+      pageNumber,
+      rects: [box],
+      selectedText: null,
+      anchorXPercent: Math.min(62, Math.max(3, box.x * 100)),
+      anchorYPercent: Math.max(2, box.y * 100 - 2),
+    });
+    this.showNoteComposer.set(false);
+    this.pendingNoteText.set('');
+  }
+
+  savePendingAnnotation(type: AnnotationType): void {
+    const pending = this.pendingSelection();
+    if (!pending) {
+      return;
+    }
+
+    const noteText = type === 'note' ? this.pendingNoteText().trim() : null;
+    if (type === 'note' && !noteText) {
+      return;
+    }
+
+    this.savingAnnotation.set(true);
+    this.errorMessage.set(null);
+
+    this.annotationApi
+      .createAnnotation(this.block.id, {
+        annotationType: type,
+        colorHex: this.activeColor(),
+        pageNumber: pending.pageNumber,
+        rectsJson: pending.rects,
+        selectedText: pending.selectedText,
+        noteText,
+      })
+      .subscribe({
+        next: (created) => {
+          const updated = [...this.annotations(), created];
+          this.annotations.set(updated);
+          this.annotationsChanged.emit(updated);
+          this.selectedAnnotationId.set(created.id);
+          this.clearPendingSelection();
+          this.savingAnnotation.set(false);
+          this.mascot.onAnnotationSaved(type);
+        },
+        error: (err) => {
+          this.errorMessage.set(
+            err?.error?.error ?? 'No se pudo guardar la anotación en el backend.',
+          );
+          this.savingAnnotation.set(false);
+        },
+      });
+  }
+
+  saveAndCreateNode(): void {
+    const pending = this.pendingSelection();
+    if (!pending) {
+      return;
+    }
+
+    const noteText = this.pendingNoteText().trim();
+    const annotationType: AnnotationType = noteText ? 'note' : 'highlight';
+    this.savingAnnotation.set(true);
+    this.errorMessage.set(null);
+
+    this.annotationApi
+      .createAnnotation(this.block.id, {
+        annotationType,
+        colorHex: this.activeColor(),
+        pageNumber: pending.pageNumber,
+        rectsJson: pending.rects,
+        selectedText: pending.selectedText,
+        noteText: noteText || null,
+      })
+      .subscribe({
+        next: (created) => {
+          const updated = [...this.annotations(), created];
+          this.annotations.set(updated);
+          this.annotationsChanged.emit(updated);
+          this.selectedAnnotationId.set(created.id);
+          this.clearPendingSelection();
+          this.savingAnnotation.set(false);
+          this.emitNodeFromExistingAnnotation(created);
+        },
+        error: (err) => {
+          this.errorMessage.set(
+            err?.error?.error ?? 'No se pudo crear la anotación para el nodo conceptual.',
+          );
+          this.savingAnnotation.set(false);
+        },
+      });
+  }
+
+  emitNodeFromExistingAnnotation(ann: TextAnnotation): void {
+    const pageNum = ann.pageNumber ?? this.currentPage();
+    const raw = (ann.selectedText ?? ann.noteText ?? `Concepto p.${pageNum}`).trim();
+    const suggestedLabel = raw.length > 60 ? `${raw.slice(0, 57)}...` : raw;
+    const suggestedSummary = ann.noteText ?? ann.selectedText ?? '';
+
+    this.createNodeRequested.emit({
+      sourceBlockId: this.block.id,
+      sourceAnnotationId: ann.id,
+      sourcePageNumber: pageNum,
+      suggestedLabel,
+      suggestedSummary,
+    });
+  }
+
+  selectAnnotation(ann: TextAnnotation): void {
+    this.selectedAnnotationId.set(ann.id);
+    this.showAnnotationsTray.set(true);
+  }
+
+  startEditAnnotation(ann: TextAnnotation): void {
+    this.editingAnnotationId.set(ann.id);
+    this.editingNoteText.set(ann.noteText ?? '');
+  }
+
+  saveEditedAnnotation(ann: TextAnnotation): void {
+    const text = this.editingNoteText().trim();
+    const nextType: AnnotationType = text
+      ? 'note'
+      : ann.annotationType === 'note'
+        ? 'highlight'
+        : ann.annotationType;
+
+    this.annotationApi
+      .updateAnnotation(ann.id, {
+        annotationType: nextType,
+        noteText: text || null,
+      })
+      .subscribe({
+        next: (updatedAnn) => {
+          const nextList = this.annotations().map((item) =>
+            item.id === updatedAnn.id ? updatedAnn : item,
+          );
+          this.annotations.set(nextList);
+          this.annotationsChanged.emit(nextList);
+          this.editingAnnotationId.set(null);
+        },
+        error: (err) => {
+          this.errorMessage.set(err?.error?.error ?? 'No se pudo actualizar la anotación.');
+        },
+      });
+  }
+
+  deleteAnnotation(ann: TextAnnotation): void {
+    this.annotationApi.deleteAnnotation(ann.id).subscribe({
+      next: () => {
+        const nextList = this.annotations().filter((item) => item.id !== ann.id);
+        this.annotations.set(nextList);
+        this.annotationsChanged.emit(nextList);
+        if (this.selectedAnnotationId() === ann.id) {
+          this.selectedAnnotationId.set(null);
+        }
+      },
+      error: (err) => {
+        this.errorMessage.set(err?.error?.error ?? 'No se pudo eliminar la anotación.');
+      },
+    });
+  }
+
+  clearPendingSelection(): void {
+    this.pendingSelection.set(null);
+    this.showNoteComposer.set(false);
+    this.pendingNoteText.set('');
+    window.getSelection()?.removeAllRanges();
+  }
+
+  formatAnnotationType(type: AnnotationType): string {
+    if (type === 'highlight') return 'Resaltado';
+    if (type === 'underline') return 'Subrayado';
+    return 'Nota';
+  }
+
+  private async loadStoredPdf(): Promise<void> {
+    this.cleanupPdfInstance();
+    this.errorMessage.set(null);
+    this.loadingPdf.set(true);
+
+    try {
+      const record = await this.pdfStorage.getFile(this.pdfContent().fileKey);
+      if (!record) {
+        this.pdfLoaded.set(false);
+        this.loadingPdf.set(false);
+        return;
+      }
+      await this.openPdfBlob(record.blob, false);
+    } catch (err) {
+      this.errorMessage.set(
+        err instanceof Error ? err.message : 'Error leyendo el PDF desde IndexedDB.',
+      );
+      this.pdfLoaded.set(false);
+      this.loadingPdf.set(false);
+    }
+  }
+
+  private async openPdfBlob(blob: Blob, syncMetadata: boolean): Promise<void> {
+    this.cleanupPdfInstance();
+    this.objectUrl = URL.createObjectURL(blob);
+
+    const loadingTask = pdfjsLib.getDocument({ url: this.objectUrl });
+    const doc = await loadingTask.promise;
+
+    this.pdfDoc = doc;
+    this.totalPages.set(doc.numPages);
+
+    const content = this.pdfContent();
+    const clampedPage = Math.max(1, Math.min(this.currentPage(), doc.numPages));
+    this.currentPage.set(clampedPage);
+    this.pageInput.set(clampedPage);
+    this.pdfLoaded.set(true);
+    this.loadingPdf.set(false);
+
+    if (syncMetadata && content.totalPages !== doc.numPages) {
+      this.persistBlockMetadata(doc.numPages, clampedPage);
+    }
+
+    setTimeout(() => {
+      void this.renderVisiblePages();
+    }, 0);
+  }
+
+  private getTargetPageNumbers(): number[] {
+    const first = this.currentPage();
+    if (this.pageLayout() === 'double' && first + 1 <= this.totalPages()) {
+      return [first, first + 1];
+    }
+    return [first];
+  }
+
+  private async renderVisiblePages(): Promise<void> {
+    if (!this.pdfDoc || !this.canvasScrollRef) {
+      return;
+    }
+
+    const token = ++this.renderVersion;
+    this.cancelActiveRenders();
+
+    const pageNumbers = this.getTargetPageNumbers();
+
+    try {
+      const pages = await Promise.all(
+        pageNumbers.map((num) => this.pdfDoc!.getPage(num)),
+      );
+      if (token !== this.renderVersion) {
+        return;
+      }
+
+      const baseViewports = pages.map((p) => p.getViewport({ scale: 1 }));
+      const containerWidth = Math.max(
+        300,
+        this.canvasScrollRef.nativeElement.clientWidth - 28,
+      );
+
+      let effectiveScale = this.scale();
+      if (this.fitWidth()) {
+        const isSideBySide = pages.length === 2 && containerWidth >= 720;
+        const gap = isSideBySide ? 16 : 0;
+        const totalBaseWidth = isSideBySide
+          ? baseViewports.reduce((sum, vp) => sum + vp.width, 0)
+          : baseViewports[0].width;
+
+        effectiveScale = Math.max(
+          0.45,
+          Math.min(2.8, Math.floor(((containerWidth - gap) / totalBaseWidth) * 100) / 100),
+        );
+        this.scale.set(effectiveScale);
+      }
+
+      const viewports = pages.map((p) => p.getViewport({ scale: effectiveScale }));
+      const slots: PageSlot[] = pageNumbers.map((pageNumber, idx) => ({
+        pageNumber,
+        width: Math.floor(viewports[idx].width),
+        height: Math.floor(viewports[idx].height),
+      }));
+
+      this.visiblePageSlots.set(slots);
+
+      // Wait one animation frame so Angular creates/updates the DOM stages for each slot
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      if (token !== this.renderVersion) {
+        return;
+      }
+
+      const dpr = window.devicePixelRatio || 1;
+
+      for (let i = 0; i < pages.length; i += 1) {
+        if (token !== this.renderVersion) {
+          return;
+        }
+
+        const pageNumber = pageNumbers[i];
+        const page = pages[i];
+        const viewport = viewports[i];
+        const stageEl = this.findStageElement(pageNumber);
+        if (!stageEl) {
+          continue;
+        }
+
+        const canvas = stageEl.querySelector<HTMLCanvasElement>('.pdf-canvas');
+        const textLayerEl = stageEl.querySelector<HTMLDivElement>('.pdf-text-layer');
+        if (!canvas || !textLayerEl) {
+          continue;
+        }
+
+        const context = canvas.getContext('2d');
+        if (!context) {
+          continue;
+        }
+
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+        context.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const renderTask = page.render({
+          canvasContext: context,
+          viewport,
+        });
+        this.activeRenderTasks.push(renderTask);
+        await renderTask.promise;
+
+        if (token !== this.renderVersion) {
+          return;
+        }
+
+        textLayerEl.innerHTML = '';
+        textLayerEl.style.setProperty('--scale-factor', String(viewport.scale));
+
+        const textLayer = new pdfjsLib.TextLayer({
+          textContentSource: page.streamTextContent(),
+          container: textLayerEl,
+          viewport,
+        });
+        await textLayer.render();
+      }
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name !== 'RenderingCancelledException' && token === this.renderVersion) {
+        this.errorMessage.set('Error al renderizar la página del PDF.');
+      }
+    }
+  }
+
+  private findStageElement(pageNumber: number): HTMLDivElement | null {
+    return (
+      this.pagesHostRef?.nativeElement.querySelector<HTMLDivElement>(
+        `[data-slot-page="${pageNumber}"]`,
+      ) ?? null
+    );
+  }
+
+  private cancelActiveRenders(): void {
+    for (const task of this.activeRenderTasks) {
+      try {
+        task.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+    this.activeRenderTasks = [];
+  }
+
+  private schedulePersistLastPage(pageNumber: number): void {
+    if (this.lastPageTimer) {
+      clearTimeout(this.lastPageTimer);
+    }
+    this.lastPageTimer = setTimeout(() => {
+      this.persistBlockMetadata(this.totalPages(), pageNumber);
+    }, 500);
+  }
+
+  private persistBlockMetadata(totalPages: number, lastPage: number): void {
+    const content = this.pdfContent();
+    if (content.totalPages === totalPages && content.lastPage === lastPage) {
+      return;
+    }
+
+    const updatedContent: PdfDocumentContent = {
+      ...content,
+      totalPages,
+      lastPage,
+    };
+
+    this.lessonApi
+      .updateBlock(this.block.id, { contentJson: updatedContent })
+      .subscribe({
+        next: (updatedBlock) => {
+          this.blockUpdated.emit(updatedBlock);
+        },
+        error: () => {
+          // Non-blocking persistence error for lastPage
+        },
+      });
+  }
+
+  private normalizeClientRect(
+    clientRect: DOMRect,
+    stageRect: DOMRect,
+  ): PdfAnnotationRect | null {
+    const left = this.clamp01((clientRect.left - stageRect.left) / stageRect.width);
+    const top = this.clamp01((clientRect.top - stageRect.top) / stageRect.height);
+    const right = this.clamp01((clientRect.right - stageRect.left) / stageRect.width);
+    const bottom = this.clamp01((clientRect.bottom - stageRect.top) / stageRect.height);
+
+    const width = Number((right - left).toFixed(4));
+    const height = Number((bottom - top).toFixed(4));
+    if (width <= 0.002 || height <= 0.002) {
+      return null;
+    }
+
+    return {
+      x: Number(left.toFixed(4)),
+      y: Number(top.toFixed(4)),
+      width,
+      height,
+    };
+  }
+
+  private clamp01(value: number): number {
+    return Math.max(0, Math.min(1, value));
+  }
+
+  private cleanupPdfInstance(): void {
+    this.cancelActiveRenders();
+    if (this.pdfDoc) {
+      void this.pdfDoc.destroy();
+      this.pdfDoc = null;
+    }
+    if (this.objectUrl) {
+      URL.revokeObjectURL(this.objectUrl);
+      this.objectUrl = null;
+    }
+  }
+}

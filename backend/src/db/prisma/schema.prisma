@@ -1,0 +1,154 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id          BigInt              @id @default(autoincrement())
+  fullName    String              @map("full_name") @db.VarChar(150)
+  email       String              @unique @db.VarChar(180)
+  mascotMode  String              @default("active") @map("mascot_mode") @db.VarChar(16)
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
+  lessons     Lesson[]
+  attempts    CheckpointAttempt[]
+  annotations TextAnnotation[]
+
+  @@map("users")
+}
+
+model Lesson {
+  id           BigInt        @id @default(autoincrement())
+  ownerId      BigInt        @map("owner_id")
+  bookTitle    String?       @map("book_title") @db.VarChar(200)
+  chapterOrder Int?          @map("chapter_order")
+  title        String        @db.VarChar(200)
+  slug         String        @unique @db.VarChar(220)
+  description  String?
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+  owner        User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  blocks       LessonBlock[]
+  conceptNodes ConceptNode[]
+  conceptEdges ConceptEdge[]
+
+  @@index([ownerId, updatedAt(sort: Desc)])
+  @@map("lessons")
+}
+
+model LessonBlock {
+  id           BigInt            @id @default(autoincrement())
+  lessonId     BigInt            @map("lesson_id")
+  position     Int
+  type         String            @db.VarChar(40)
+  contentJson  Json              @map("content_json")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+  lesson       Lesson            @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  checkpoints  VideoCheckpoint[]
+  annotations  TextAnnotation[]
+  conceptNodes ConceptNode[]
+
+  @@unique([lessonId, position])
+  @@index([lessonId, position])
+  @@map("lesson_blocks")
+}
+
+model VideoCheckpoint {
+  id                 BigInt              @id @default(autoincrement())
+  blockId            BigInt              @map("block_id")
+  timestampSec       Int                 @map("timestamp_sec")
+  questionType       String              @map("question_type") @db.VarChar(30)
+  prompt             String
+  optionsJson        Json?               @map("options_json")
+  correctOptionIndex Int?                @map("correct_option_index")
+  referenceAnswer    String?             @map("reference_answer")
+  explanation        String?
+  createdAt          DateTime            @default(now()) @map("created_at")
+  block              LessonBlock         @relation(fields: [blockId], references: [id], onDelete: Cascade)
+  attempts           CheckpointAttempt[]
+
+  @@index([blockId, timestampSec])
+  @@map("video_checkpoints")
+}
+
+model CheckpointAttempt {
+  id                  BigInt          @id @default(autoincrement())
+  checkpointId        BigInt          @map("checkpoint_id")
+  userId              BigInt          @map("user_id")
+  answerText          String?         @map("answer_text")
+  selectedOptionIndex Int?            @map("selected_option_index")
+  isCorrect           Boolean?        @map("is_correct")
+  createdAt           DateTime        @default(now()) @map("created_at")
+  checkpoint          VideoCheckpoint @relation(fields: [checkpointId], references: [id], onDelete: Cascade)
+  user                User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("checkpoint_attempts")
+}
+
+model TextAnnotation {
+  id             BigInt        @id @default(autoincrement())
+  blockId        BigInt        @map("block_id")
+  userId         BigInt        @map("user_id")
+  annotationType String        @map("annotation_type") @db.VarChar(20)
+  colorHex       String        @default("#FEF08A") @map("color_hex") @db.VarChar(16)
+  startOffset    Int?          @map("start_offset")
+  endOffset      Int?          @map("end_offset")
+  pageNumber     Int?          @map("page_number")
+  rectsJson      Json?         @map("rects_json")
+  selectedText   String?       @map("selected_text")
+  noteText       String?       @map("note_text")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+  block          LessonBlock   @relation(fields: [blockId], references: [id], onDelete: Cascade)
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conceptNodes   ConceptNode[]
+
+  @@index([blockId, startOffset])
+  @@index([blockId, pageNumber])
+  @@map("text_annotations")
+}
+
+model ConceptNode {
+  id                 BigInt          @id @default(autoincrement())
+  lessonId           BigInt          @map("lesson_id")
+  label              String          @db.VarChar(200)
+  summary            String?
+  sourceBlockId      BigInt?         @map("source_block_id")
+  sourceAnnotationId BigInt?         @map("source_annotation_id")
+  sourcePageNumber   Int?            @map("source_page_number")
+  posX               Float?          @map("pos_x")
+  posY               Float?          @map("pos_y")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+  lesson             Lesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  sourceBlock        LessonBlock?    @relation(fields: [sourceBlockId], references: [id], onDelete: SetNull)
+  sourceAnnotation   TextAnnotation? @relation(fields: [sourceAnnotationId], references: [id], onDelete: SetNull)
+  outgoingEdges      ConceptEdge[]   @relation("ConceptEdgeFrom")
+  incomingEdges      ConceptEdge[]   @relation("ConceptEdgeTo")
+
+  @@index([lessonId])
+  @@index([sourceAnnotationId])
+  @@map("concept_nodes")
+}
+
+model ConceptEdge {
+  id            BigInt      @id @default(autoincrement())
+  lessonId      BigInt      @map("lesson_id")
+  fromNodeId    BigInt      @map("from_node_id")
+  toNodeId      BigInt      @map("to_node_id")
+  relationLabel String?     @map("relation_label") @db.VarChar(120)
+  createdAt     DateTime    @default(now()) @map("created_at")
+  lesson        Lesson      @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  fromNode      ConceptNode @relation("ConceptEdgeFrom", fields: [fromNodeId], references: [id], onDelete: Cascade)
+  toNode        ConceptNode @relation("ConceptEdgeTo", fields: [toNodeId], references: [id], onDelete: Cascade)
+
+  @@index([lessonId])
+  @@index([fromNodeId])
+  @@index([toNodeId])
+  @@map("concept_edges")
+}

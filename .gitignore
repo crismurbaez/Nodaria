@@ -1,0 +1,54 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+build/
+out-tsc/
+*.tsbuildinfo
+
+# Angular
+.angular/
+frontend/.angular/
+frontend/tmp/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+backend/.env
+backend/.env.*
+!.env.example
+!backend/.env.example
+
+# Prisma local SQLite / journals (if ever used)
+*.db
+*.db-journal
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Coverage & Tests
+coverage/
+.nyc_output/
+
+# Editor / IDE
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS
+.DS_Store
+Thumbs.db

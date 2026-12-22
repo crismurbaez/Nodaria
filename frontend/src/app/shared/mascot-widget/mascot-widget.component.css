@@ -1,0 +1,107 @@
+.mascot-dock {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.55rem;
+  pointer-events: none;
+}
+
+.mascot-bubble {
+  pointer-events: auto;
+  max-width: 280px;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 12px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--accent-emerald);
+  box-shadow: var(--shadow-md);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.mascot-bubble p {
+  margin: 0;
+}
+
+.bubble-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0 0.15rem;
+}
+
+.bubble-close:hover {
+  color: var(--text-primary);
+}
+
+.mascot-card {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.45rem 0.7rem;
+  border-radius: 999px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-md);
+  transition: opacity 0.2s ease, border-color 0.2s ease;
+}
+
+.mascot-card.is-muted {
+  opacity: 0.72;
+}
+
+.mascot-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+}
+
+.mascot-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.mascot-status {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent-emerald);
+}
+
+.mascot-card.is-muted .mascot-status {
+  color: var(--text-muted);
+}
+
+.mascot-actions {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.mascot-btn {
+  padding: 0.18rem 0.5rem;
+  font-size: 0.73rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.mascot-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}

@@ -1,0 +1,49 @@
+<div class="app-layout">
+  <header class="topbar no-print">
+    <div class="topbar-brand">
+      <img
+        class="brand-logo"
+        src="assets/nodaria-icon.png"
+        alt="Logo de Nodaria"
+        width="32"
+        height="32"
+      />
+      <div class="brand-text">
+        <span class="brand-name">{{ title }}</span>
+        <span class="brand-tagline">Estudio interactivo · PDF, Red Conceptual y Video</span>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      @if (mascotService.mode() === 'hidden') {
+        <button
+          type="button"
+          class="btn btn-sm"
+          (click)="mascotService.setMode('active')"
+          title="Volver a mostrar la mascota"
+        >
+          Mostrar mascota
+        </button>
+      }
+
+      <button
+        type="button"
+        class="btn btn-sm"
+        (click)="themeService.toggleTheme()"
+        [attr.aria-label]="
+          themeService.theme() === 'light'
+            ? 'Cambiar a modo oscuro'
+            : 'Cambiar a modo claro'
+        "
+      >
+        {{ themeService.theme() === 'light' ? '☾ Modo oscuro' : '☀ Modo claro' }}
+      </button>
+    </div>
+  </header>
+
+  <main class="app-content">
+    <router-outlet />
+  </main>
+
+  <app-mascot-widget />
+</div>

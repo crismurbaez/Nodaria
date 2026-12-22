@@ -1,0 +1,50 @@
+export type AnnotationType = 'highlight' | 'underline' | 'note';
+
+export interface PdfAnnotationRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface TextAnnotation {
+  id: string;
+  blockId: string;
+  annotationType: AnnotationType;
+  colorHex: string;
+  startOffset: number | null;
+  endOffset: number | null;
+  pageNumber: number | null;
+  rectsJson: PdfAnnotationRect[] | null;
+  selectedText: string | null;
+  noteText: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CreateRichTextAnnotationPayload {
+  annotationType: AnnotationType;
+  colorHex?: string;
+  startOffset: number;
+  endOffset: number;
+  selectedText?: string | null;
+  noteText?: string | null;
+}
+
+export interface CreatePdfAnnotationPayload {
+  annotationType: AnnotationType;
+  colorHex?: string;
+  pageNumber: number;
+  rectsJson: PdfAnnotationRect[];
+  selectedText?: string | null;
+  noteText?: string | null;
+}
+
+export interface UpdateAnnotationPayload {
+  annotationType?: AnnotationType;
+  colorHex?: string;
+  noteText?: string | null;
+  selectedText?: string | null;
+  pageNumber?: number;
+  rectsJson?: PdfAnnotationRect[];
+}
