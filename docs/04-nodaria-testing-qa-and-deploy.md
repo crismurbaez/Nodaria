@@ -40,10 +40,29 @@ Este documento cierra la especificación del **MVP Core (Fase 1)** de **Nodaria*
 - [ ] Verificar que los bloques no se corten bruscamente entre páginas A4.
 
 ### 2.5 Mascota Motivadora Silenciable (HU-06)
-- [ ] En modo `active`, confirmar que la mascota muestra mensajes breves al cargar lección, responder una pausa y guardar una nota.
-- [ ] Cambiar a `muted` y verificar que no aparecen mensajes emergentes ni animaciones.
-- [ ] Cambiar a `hidden` y verificar que desaparece y se puede volver a mostrar desde el menú/barra.
+- [ ] En modo `active`, confirmar que la mascota muestra mensajes breves (y GIFs de estado) al cargar lección, vincular PDF, guardar una nota/nodo o responder una pausa.
+- [ ] Cambiar a `muted` y verificar que pasa a imagen estática (`mascot-owl.png`) sin mensajes emergentes ni animaciones.
+- [ ] Cambiar a `hidden` y verificar que desaparece y se puede volver a mostrar desde el botón en la barra superior.
 - [ ] Recargar la página (`F5`) y confirmar que `mascotMode` persiste en `localStorage` y en la base de datos.
+
+### 2.6 Visor de PDF Anotable e Interoperabilidad Externa (HU-07 y HU-08)
+- [ ] Agregar un bloque `pdf_document` con un PDF local pesado (ej. ~86.8 MB) y comprobar que se guarda en IndexedDB y PostgreSQL recibe solo metadatos (`fileKey`, `totalPages`, `lastPage`).
+- [ ] Verificar que el visor ocupa todo el ancho disponible, se adapta al redimensionar la ventana y alterna correctamente entre **1 página** y **2 páginas**.
+- [ ] Navegar a la página `49`, recargar (`F5`) y confirmar que reabre automáticamente en la página `49`.
+- [ ] Crear resaltado, subrayado y nota en modo **Texto** y un recuadro sobre un diagrama en modo **Caja / Diagrama**; cambiar el zoom y comprobar que los recuadros permanecen alineados.
+- [ ] **Interoperabilidad externa → Nodaria:** abrir un PDF previamente resaltado/anotado en Acrobat, Edge, Chrome o Preview, verificar que Nodaria muestra esas marcas y que **Importar marcas PDF** las guarda en PostgreSQL sin duplicarlas.
+- [ ] **Interoperabilidad Nodaria → otros visores:** pulsar **Exportar PDF**, abrir el archivo `<nombre>-nodaria.pdf` descargado en Edge/Chrome/Acrobat y verificar que los resaltados, subrayados y notas con tildes se muestran en sus posiciones exactas.
+
+### 2.7 Red Conceptual Interactiva (HU-09)
+- [ ] Confirmar que el panel de **Red Conceptual** aparece debajo del visor de PDF a ancho completo.
+- [ ] Crear un nodo desde una selección/anotación del PDF (`+ Nodo conceptual`), crear un segundo nodo, arrastrarlos, conectarlos con una etiqueta (`relationLabel`) y recargar (`F5`) para validar persistencia de `posX`, `posY` y aristas.
+- [ ] Navegar el PDF a la página `1`, hacer clic en el nodo vinculado a la página `49` y confirmar que el visor salta automáticamente a la página `49`.
+- [ ] Eliminar la anotación origen y confirmar que el nodo permanece intacto (`ON DELETE SET NULL`), y eliminar un nodo para confirmar que sus aristas desaparecen (`ON DELETE CASCADE`).
+
+### 2.8 Layout y Tema Claro/Oscuro (HU-10)
+- [ ] Verificar que la barra de lecciones y **+ Nueva lección** están arriba del todo (sin columna lateral).
+- [ ] Alternar **Modo oscuro / Modo claro**, recargar (`F5`) y verificar persistencia en `localStorage` (`nodaria_theme`).
+- [ ] Abrir vista previa de impresión estando en modo oscuro y confirmar que `@media print` imprime con fondo blanco y texto oscuro.
 
 ---
 
@@ -58,6 +77,9 @@ Este documento cierra la especificación del **MVP Core (Fase 1)** de **Nodaria*
 | Dos *checkpoints* muy cercanos (ej. 10s y 11s) | Pausar en el primero; solo evaluar el segundo después de resolver y continuar el primero. |
 | Falla temporal de red al enviar intento de *checkpoint* | Mostrar aviso discreto pero permitir pulsar **Continuar** para no bloquear el estudio. |
 | Dos lecciones con el mismo título | Generar `slug` único agregando sufijo (ej. `-2` o fragmento aleatorio) sin error `500`. |
+| PDF pesado (~86 MB) en otro navegador o caché limpia | Mostrar tarjeta de revinculación local; al re-seleccionar el PDF se recuperan todas las anotaciones y nodos desde PostgreSQL por `fileKey`. |
+| PDF con marcas creadas en Acrobat/Edge ya importadas | Evitar duplicación comparando página y rectángulo aproximado; no volver a importar ni superponer marcas repetidas. |
+| Exportación de PDF con notas en español (tildes/eñes) o páginas rotadas | Codificar `/Contents` en UTF-16BE (`PDFHexString.fromText`) y respetar rotación de página (`0/90/180/270`) al convertir `0..1` a coordenadas PDF. |
 
 ---
 

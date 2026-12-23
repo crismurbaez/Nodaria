@@ -34,7 +34,8 @@ Sirve como guía técnica para ejecutar los **Pasos 3 al 7** de `01-nodaria-mvp-
 
 ```ts
 export type MascotMode = 'active' | 'muted' | 'hidden';
-export type BlockType = 'rich_text' | 'video_interactive';
+export type ThemeMode = 'light' | 'dark';
+export type BlockType = 'rich_text' | 'video_interactive' | 'pdf_document';
 export type CheckpointQuestionType = 'multiple_choice' | 'text_input';
 export type AnnotationType = 'highlight' | 'underline' | 'note';
 
@@ -51,6 +52,21 @@ export interface VideoInteractiveContent {
   title?: string;
   youtubeUrl: string;
   youtubeVideoId: string;
+}
+
+export interface PdfDocumentContent {
+  title?: string;
+  fileName: string;
+  fileKey: string;
+  totalPages: number;
+  lastPage: number;
+}
+
+export interface PdfAnnotationRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface VideoCheckpoint {
@@ -70,9 +86,37 @@ export interface TextAnnotation {
   blockId: string;
   annotationType: AnnotationType;
   colorHex: string;
-  startOffset: number;
-  endOffset: number;
+  startOffset: number | null;
+  endOffset: number | null;
+  pageNumber: number | null;
+  rectsJson: PdfAnnotationRect[] | null;
+  selectedText: string | null;
   noteText?: string | null;
+}
+
+export interface ConceptNode {
+  id: string;
+  lessonId: string;
+  label: string;
+  summary: string | null;
+  sourceBlockId: string | null;
+  sourceAnnotationId: string | null;
+  sourcePageNumber: number | null;
+  posX: number | null;
+  posY: number | null;
+}
+
+export interface ConceptEdge {
+  id: string;
+  lessonId: string;
+  fromNodeId: string;
+  toNodeId: string;
+  relationLabel: string | null;
+}
+
+export interface LessonGraph {
+  nodes: ConceptNode[];
+  edges: ConceptEdge[];
 }
 
 export interface LessonBlock {
@@ -80,7 +124,7 @@ export interface LessonBlock {
   lessonId: string;
   position: number;
   type: BlockType;
-  contentJson: RichTextContent | VideoInteractiveContent;
+  contentJson: RichTextContent | VideoInteractiveContent | PdfDocumentContent;
   checkpoints?: VideoCheckpoint[];
   annotations?: TextAnnotation[];
 }
@@ -95,6 +139,35 @@ export interface Lesson {
   blocks: LessonBlock[];
 }
 ```
+
+---
+
+## 3.5 Layout, Identidad Visual y Tema Claro/Oscuro (`styles.css`, `ThemeService`)
+- **Distribución del espacio de trabajo:** la selección y creación de lecciones (**+ Nueva lección**) se ubica en una barra horizontal en la parte superior (sin barra lateral fija), liberando el 100% del ancho disponible para el visor PDF y el contenido. El panel de **Red Conceptual** se ubica debajo del visor de PDF.
+- **Paleta de tema con custom properties:**
+  - **Modo claro (marfil/pergamino por defecto):** `--bg-page: #F6F1E7`, `--bg-surface: #FFFCF5`, `--text-primary: #1F2937`, `--border-color: #E2D9C8`.
+  - **Modo oscuro (pizarra):** `--bg-page: #141923`, `--bg-surface: #1D2432`, `--text-primary: #E5E7EB`, `--border-color: #2D3748`.
+  - **Acentos:** azul (`#2563EB`) y verde esmeralda (`#059669` / `#10B981`).
+- **Persistencia:** el toggle de la barra superior aplica `data-theme="light" | "dark"` en `<html>` y guarda en `localStorage` (`nodaria_theme`). En `@media print` siempre fuerza fondo blanco y texto oscuro.
+- **Activos en `frontend/public/`:** `favicon.ico`, `assets/nodaria-icon.png` (logo en topbar), `assets/mascot-owl.png` (estático/silenciado) y `assets/mascot-owl-{eyes,flyer,no}.gif` (animaciones en modo activo).
+
+---
+
+## 3.6 Visor de PDF Anotable, Interoperabilidad ISO 32000 y Red Conceptual
+
+### A. Visor PDF (`pdf-viewer.component.ts` + `PdfStorageService`)
+- **Almacenamiento local (IndexedDB):** el binario PDF se guarda por `fileKey` en IndexedDB (`nodaria_pdf_storage`), evitando subir archivos grandes (ej. ~86.8 MB) o base64 a PostgreSQL. Si el archivo no existe en ese navegador, se solicita revincularlo desde disco manteniendo todas las anotaciones de PostgreSQL.
+- **Renderizado *lazy* responsive (1 o 2 páginas):** renderiza solo las páginas visibles (`canvas` HiDPI + `pdfjs-dist` `TextLayer` con worker local en `/assets/pdfjs/pdf.worker.min.mjs`). Un `ResizeObserver` ajusta el zoom automáticamente al ancho disponible (**Ajustar ancho**) tanto en vista de **1 página** como de **2 páginas** lado a lado, con zoom manual (`−`/`+`) y persistencia automática de `lastPage` (`PATCH /api/blocks/:blockId`).
+- **Selección dual:** modo **Texto** (captura `Range.getClientRects()` y `selectedText` sobre `textLayer`) y modo **Caja / Diagrama** (arrastre rectangular sobre ilustraciones), normalizando todas las coordenadas a `[0, 1]` (`rectsJson`) para conservar alineación ante cambios de zoom o tamaño de ventana.
+- **Barra flotante y bandeja inferior:** ofrece **Resaltar**, **Subrayar**, **Nota** y **+ Nodo conceptual**; la bandeja de anotaciones se ubica colapsable debajo del PDF para no restar ancho horizontal.
+
+### B. Interoperabilidad Bidireccional de Anotaciones PDF (`PdfAnnotationInteropService` + `pdf-lib`)
+- **Otros programas → Nodaria:** al renderizar cada página, `page.getAnnotations({ intent: 'display' })` lee anotaciones estándar incrustadas (`Highlight`, `Underline`, `Squiggly`, `Text`, `FreeText`, `Square`), convierte `quadPoints`/`rect` con `viewport.convertToViewportRectangle` a `rectsJson` (`0..1`), filtra duplicados ya existentes en Nodaria, las dibuja sobre la página y permite importarlas (individualmente o todo el documento con **Importar marcas PDF**) hacia PostgreSQL.
+- **Nodaria → Otros programas:** el botón **Exportar PDF** usa `pdf-lib` en el navegador para escribir las anotaciones de Nodaria sobre una copia del PDF original como diccionarios estándar ISO 32000 (`/Subtype /Highlight`, `/Underline` con `/QuadPoints`, `/Rect`, `/C`, `/F 4` y `/Contents` UTF-16BE, más `/Subtype /Text` para notas), descargando `<nombre>-nodaria.pdf` legible en Adobe Acrobat, Edge, Chrome, Preview y Foxit.
+
+### C. Red Conceptual SVG (`concept-graph.component.ts`)
+- Ubicada debajo del visor de PDF a ancho completo.
+- Muestra nodos y aristas desde `GET /api/lessons/:lessonId/graph`, permite arrastrar nodos (`PATCH /api/nodes/:nodeId` con `posX`/`posY`), crear nodos desde el PDF (`sourceBlockId`, `sourceAnnotationId`, `sourcePageNumber`) o manualmente, conectar nodos con `relationLabel` (`POST /api/lessons/:lessonId/edges`), editar/eliminar y **hacer clic en un nodo vinculado para saltar directo a `sourcePageNumber` en el visor de PDF**.
 
 ---
 

@@ -16,6 +16,7 @@ import {
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { firstValueFrom } from 'rxjs';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api';
 import {
@@ -27,6 +28,10 @@ import { LessonBlock, PdfDocumentContent } from '../../core/models/block.model';
 import { AnnotationApiService } from '../../core/services/annotation-api.service';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { MascotService } from '../../core/services/mascot.service';
+import {
+  ExternalPdfAnnotation,
+  PdfAnnotationInteropService,
+} from '../../core/services/pdf-annotation-interop.service';
 import { PdfStorageService } from '../../core/services/pdf-storage.service';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdfjs/pdf.worker.min.mjs';
@@ -183,11 +188,40 @@ interface PageSlot {
               Ajustar ancho
             </button>
           </div>
+
+          <!-- Interop with external PDF viewers -->
+          <div class="control-group" role="group" aria-label="Interoperabilidad PDF">
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="importAllExternalAnnotations()"
+              [disabled]="!pdfLoaded() || interopBusy()"
+              title="Importar resaltados, subrayados y notas hechos en otros programas de PDF"
+            >
+              {{ interopBusy() ? 'Procesando…' : 'Importar marcas PDF' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-emerald"
+              (click)="exportAnnotatedPdf()"
+              [disabled]="!pdfLoaded() || interopBusy() || annotations().length === 0"
+              title="Descargar PDF con anotaciones estándar legibles en Acrobat, Edge, Chrome y otros visores"
+            >
+              Exportar PDF ({{ annotations().length }})
+            </button>
+          </div>
         </div>
       </header>
 
       @if (errorMessage()) {
         <div class="pdf-alert pdf-alert-error">{{ errorMessage() }}</div>
+      }
+
+      @if (infoMessage()) {
+        <div class="pdf-alert pdf-alert-info">
+          <span>{{ infoMessage() }}</span>
+          <button type="button" class="alert-close" (click)="infoMessage.set(null)">×</button>
+        </div>
       }
 
       @if (!pdfLoaded() && !loadingPdf()) {
@@ -246,8 +280,32 @@ interface PageSlot {
                 (mouseup)="onTextSelectionEnd(slot.pageNumber)"
               ></div>
 
-              <!-- Annotations Overlay Layer (percentage-based normalized 0..1) -->
+              <!-- Annotations Overlay Layer (Nodaria + External PDF annotations) -->
               <div class="pdf-annotation-layer">
+                @for (ext of externalAnnotationsForPage(slot.pageNumber); track ext.externalId) {
+                  @for (rect of ext.rectsJson; track $index) {
+                    <button
+                      type="button"
+                      class="pdf-ann-rect is-external"
+                      [class.is-highlight]="ext.annotationType === 'highlight'"
+                      [class.is-underline]="ext.annotationType === 'underline'"
+                      [class.is-note]="ext.annotationType === 'note'"
+                      [style.left.%]="rect.x * 100"
+                      [style.top.%]="rect.y * 100"
+                      [style.width.%]="rect.width * 100"
+                      [style.height.%]="rect.height * 100"
+                      [style.--ann-color]="ext.colorHex"
+                      (click)="showAnnotationsTray.set(true); $event.stopPropagation()"
+                      [title]="
+                        'Marca externa (' +
+                        ext.subtype +
+                        ')' +
+                        (ext.noteText ? ': ' + ext.noteText : '')
+                      "
+                    ></button>
+                  }
+                }
+
                 @for (ann of annotationsForPage(slot.pageNumber); track ann.id) {
                   @for (rect of ann.rectsJson ?? []; track $index) {
                     <button
@@ -380,6 +438,11 @@ interface PageSlot {
             <div class="tray-title-group">
               <h4>Anotaciones ({{ visiblePageRangeLabel() }})</h4>
               <span class="badge">{{ visiblePageAnnotations().length }}</span>
+              @if (unimportedExternalOnVisiblePages().length > 0) {
+                <span class="badge badge-primary">
+                  +{{ unimportedExternalOnVisiblePages().length }} externas del PDF
+                </span>
+              }
             </div>
             <button
               type="button"
@@ -391,13 +454,56 @@ interface PageSlot {
           </div>
 
           @if (showAnnotationsTray()) {
-            @if (visiblePageAnnotations().length === 0) {
+            @if (
+              visiblePageAnnotations().length === 0 &&
+              unimportedExternalOnVisiblePages().length === 0
+            ) {
               <p class="empty-hint">
                 Seleccioná texto en el PDF o cambiá a modo <strong>Caja / Diagrama</strong> para
-                resaltar, anotar o crear un nodo conceptual.
+                resaltar, anotar o crear un nodo conceptual. Si el PDF ya trae marcas hechas en
+                Acrobat, Edge u otro visor, aparecen automáticamente aquí para importarlas.
               </p>
             } @else {
               <div class="annotation-grid">
+                <!-- External PDF Annotations detected on visible pages -->
+                @for (ext of unimportedExternalOnVisiblePages(); track ext.externalId) {
+                  <article class="annotation-item is-external-card">
+                    <div class="annotation-meta">
+                      <span class="ann-dot" [style.backgroundColor]="ext.colorHex"></span>
+                      <span class="ann-type">PDF externo ({{ ext.subtype }})</span>
+                      <span class="ann-page">p. {{ ext.pageNumber }}</span>
+                    </div>
+
+                    @if (ext.noteText) {
+                      <p class="ann-note-text">{{ ext.noteText }}</p>
+                    } @else {
+                      <p class="ann-external-hint">
+                        Marca incrustada detectada en el archivo PDF original.
+                      </p>
+                    }
+
+                    <div class="ann-item-actions">
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        [disabled]="interopBusy()"
+                        (click)="importSingleExternalAnnotation(ext, false)"
+                      >
+                        Importar a Nodaria
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-emerald"
+                        [disabled]="interopBusy()"
+                        (click)="importSingleExternalAnnotation(ext, true)"
+                      >
+                        Importar y + Nodo
+                      </button>
+                    </div>
+                  </article>
+                }
+
+                <!-- Saved Nodaria Annotations -->
                 @for (ann of visiblePageAnnotations(); track ann.id) {
                   <article
                     class="annotation-item"
@@ -485,6 +591,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private readonly annotationApi = inject(AnnotationApiService);
   private readonly lessonApi = inject(LessonApiService);
   private readonly mascot = inject(MascotService);
+  private readonly interop = inject(PdfAnnotationInteropService);
   private readonly ngZone = inject(NgZone);
 
   @Input({ required: true }) block!: LessonBlock;
@@ -503,7 +610,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   readonly pdfLoaded = signal(false);
   readonly loadingPdf = signal(false);
+  readonly interopBusy = signal(false);
   readonly errorMessage = signal<string | null>(null);
+  readonly infoMessage = signal<string | null>(null);
   readonly currentPage = signal(1);
   readonly pageInput = signal(1);
   readonly totalPages = signal(1);
@@ -515,6 +624,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   readonly visiblePageSlots = signal<PageSlot[]>([]);
   readonly annotations = signal<TextAnnotation[]>([]);
+  readonly rawExternalVisibleAnnotations = signal<ExternalPdfAnnotation[]>([]);
 
   readonly visiblePageAnnotations = computed(() => {
     const visibleNums = new Set(this.visiblePageSlots().map((s) => s.pageNumber));
@@ -522,6 +632,13 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       (ann) => ann.pageNumber !== null && visibleNums.has(ann.pageNumber),
     );
   });
+
+  readonly unimportedExternalOnVisiblePages = computed(() =>
+    this.interop.filterUnimportedExternal(
+      this.rawExternalVisibleAnnotations(),
+      this.annotations(),
+    ),
+  );
 
   readonly visiblePageRangeLabel = computed(() => {
     const slots = this.visiblePageSlots();
@@ -617,6 +734,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     return this.annotations().filter((ann) => ann.pageNumber === pageNumber);
   }
 
+  externalAnnotationsForPage(pageNumber: number): ExternalPdfAnnotation[] {
+    return this.unimportedExternalOnVisiblePages().filter(
+      (ext) => ext.pageNumber === pageNumber,
+    );
+  }
+
   canGoNext(): boolean {
     if (this.pageLayout() === 'double') {
       return this.currentPage() + 1 < this.totalPages();
@@ -666,6 +789,130 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.loadingPdf.set(false);
     } finally {
       input.value = '';
+    }
+  }
+
+  async importSingleExternalAnnotation(
+    ext: ExternalPdfAnnotation,
+    openNodeDraft: boolean,
+  ): Promise<void> {
+    this.interopBusy.set(true);
+    this.errorMessage.set(null);
+
+    try {
+      const created = await this.persistExternalAnnotation(ext);
+      const updated = [...this.annotations(), created];
+      this.annotations.set(updated);
+      this.annotationsChanged.emit(updated);
+      this.selectedAnnotationId.set(created.id);
+      this.infoMessage.set(`Marca de la página ${ext.pageNumber} importada a Nodaria.`);
+
+      if (openNodeDraft) {
+        this.emitNodeFromExistingAnnotation(created);
+      } else {
+        this.mascot.onAnnotationSaved(created.annotationType);
+      }
+    } catch {
+      this.errorMessage.set('No se pudo importar la marca externa del PDF.');
+    } finally {
+      this.interopBusy.set(false);
+    }
+  }
+
+  async importAllExternalAnnotations(): Promise<void> {
+    if (!this.pdfDoc) {
+      return;
+    }
+
+    this.interopBusy.set(true);
+    this.errorMessage.set(null);
+    this.infoMessage.set(null);
+
+    try {
+      const allExternal = await this.interop.extractAllDocumentExternalAnnotations(
+        this.pdfDoc,
+      );
+      const pending = this.interop.filterUnimportedExternal(
+        allExternal,
+        this.annotations(),
+      );
+
+      if (pending.length === 0) {
+        this.infoMessage.set(
+          'No se encontraron marcas externas nuevas en este PDF (todas ya están importadas o el PDF no contiene anotaciones incrustadas).',
+        );
+        return;
+      }
+
+      const newlyCreated: TextAnnotation[] = [];
+      for (const ext of pending) {
+        const created = await this.persistExternalAnnotation(ext);
+        newlyCreated.push(created);
+      }
+
+      const updated = [...this.annotations(), ...newlyCreated];
+      this.annotations.set(updated);
+      this.annotationsChanged.emit(updated);
+      this.infoMessage.set(
+        `Se importaron ${newlyCreated.length} marca(s) del PDF a Nodaria.`,
+      );
+      this.mascot.showMessage(
+        `¡Importadas ${newlyCreated.length} marcas desde el PDF original!`,
+        'happy',
+      );
+    } catch (err) {
+      this.errorMessage.set(
+        err instanceof Error
+          ? err.message
+          : 'Error al importar las anotaciones del PDF.',
+      );
+    } finally {
+      this.interopBusy.set(false);
+    }
+  }
+
+  async exportAnnotatedPdf(): Promise<void> {
+    this.interopBusy.set(true);
+    this.errorMessage.set(null);
+    this.infoMessage.set(null);
+
+    try {
+      const content = this.pdfContent();
+      const record = await this.pdfStorage.getFile(content.fileKey);
+      if (!record) {
+        this.errorMessage.set(
+          'Volvé a vincular el archivo PDF local antes de exportarlo.',
+        );
+        return;
+      }
+
+      const exportedBlob = await this.interop.exportPdfWithAnnotations(
+        record.blob,
+        this.annotations(),
+      );
+
+      const baseName = content.fileName.replace(/\.pdf$/i, '');
+      const downloadUrl = URL.createObjectURL(exportedBlob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = `${baseName}-nodaria.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
+
+      this.infoMessage.set(
+        `PDF exportado con ${this.annotations().length} anotación(es) estándar ISO 32000 (compatible con Acrobat, Edge, Chrome, Foxit y Vista Previa).`,
+      );
+      this.mascot.onPrintTriggered();
+    } catch (err) {
+      this.errorMessage.set(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo exportar el PDF con anotaciones.',
+      );
+    } finally {
+      this.interopBusy.set(false);
     }
   }
 
@@ -1009,6 +1256,25 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     return 'Nota';
   }
 
+  private async persistExternalAnnotation(
+    ext: ExternalPdfAnnotation,
+  ): Promise<TextAnnotation> {
+    const hasNoteText = Boolean(ext.noteText && ext.noteText.trim().length > 0);
+    const annotationType: AnnotationType =
+      ext.annotationType === 'note' && !hasNoteText ? 'highlight' : ext.annotationType;
+
+    return firstValueFrom(
+      this.annotationApi.createAnnotation(this.block.id, {
+        annotationType,
+        colorHex: ext.colorHex,
+        pageNumber: ext.pageNumber,
+        rectsJson: ext.rectsJson,
+        selectedText: null,
+        noteText: hasNoteText ? ext.noteText : null,
+      }),
+    );
+  }
+
   private async loadStoredPdf(): Promise<void> {
     this.cleanupPdfInstance();
     this.errorMessage.set(null);
@@ -1083,6 +1349,17 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         return;
       }
 
+      // Extract standard embedded annotations from external PDF viewers on these pages
+      const externalByPage = await Promise.all(
+        pages.map((page, idx) =>
+          this.interop.extractPageExternalAnnotations(page, pageNumbers[idx]),
+        ),
+      );
+      if (token !== this.renderVersion) {
+        return;
+      }
+      this.rawExternalVisibleAnnotations.set(externalByPage.flat());
+
       const baseViewports = pages.map((p) => p.getViewport({ scale: 1 }));
       const containerWidth = Math.max(
         300,
@@ -1113,7 +1390,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
       this.visiblePageSlots.set(slots);
 
-      // Wait one animation frame so Angular creates/updates the DOM stages for each slot
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (token !== this.renderVersion) {
         return;

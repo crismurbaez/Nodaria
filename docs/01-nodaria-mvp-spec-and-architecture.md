@@ -5,25 +5,26 @@ Este documento define el **MVP Core (Fase 1)** de **Nodaria**, una aplicación w
 
 ### 1.1 Qué SÍ incluye este MVP (Fase 1)
 - **Perfil único de estudio:** sin roles múltiples (`teacher`/`student`), sin cursos grupales ni permisos complejos. Todo pertenece al usuario de estudio (`owner`).
-- **Lecciones ordenadas por bloques:** creación, lectura, edición básica y reordenamiento de bloques `rich_text` y `video_interactive`.
+- **Lecciones ordenadas por bloques:** creación, lectura, edición básica y reordenamiento de bloques `rich_text`, `video_interactive` y `pdf_document`, con la barra de lecciones y creación ubicada en la parte superior para liberar el ancho completo de estudio.
+- **Visor de PDF anotable (`pdf_document`) e interoperabilidad bidireccional:** renderizado *lazy* página por página con `pdfjs-dist`, almacenamiento del archivo local en **IndexedDB** (sin guardar binarios ni base64 en PostgreSQL, apto para libros pesados de ~86 MB+), ajuste responsive al ancho disponible con vista de **1 o 2 páginas**, selección sobre texto y sobre diagramas/ilustraciones (`rectsJson` normalizados `0..1`), persistencia de `lastPage`, lectura/importación de marcas creadas en otros visores de PDF (Acrobat, Edge, Chrome, Preview, Foxit) y exportación de PDF con anotaciones estándar ISO 32000 mediante `pdf-lib`.
+- **Red conceptual interactiva por lección:** mapa SVG ubicado debajo del visor de PDF con nodos (`concept_nodes`) y conexiones etiquetadas (`concept_edges`), creación directa de nodos desde selecciones/anotaciones del PDF, posicionamiento *drag & drop* (`posX`/`posY`) y salto directo a `sourcePageNumber` en el PDF al hacer clic en un nodo.
 - **Reproductor interactivo de YouTube:** integración mediante **YouTube IFrame Player API** guardando solo el `youtubeVideoId` (costo $0 de alojamiento de video).
 - **Pausas interactivas (*checkpoints*):** detención automática en `timestamp_sec` con preguntas `multiple_choice` o `text_input`, retroalimentación inmediata y prevención de bucles al retroceder o reintentar.
 - **Texto anotable por *offsets*:** resaltar, subrayar y agregar notas guardando `start_offset` y `end_offset` sobre el texto plano base sin mutar el contenido original.
-- **Impresión y exportación a PDF (`@media print`):** modal previo a `window.print()` para elegir entre versión con resaltados/subrayados/notas o versión limpia, ocultando navegación/controles, convirtiendo videos en tarjetas de referencia con URL y respetando cortes de página.
-- **Mascota motivadora silenciable:** widget flotante con mensajes breves ante eventos de estudio y controles para **Silenciar** (`muted`) u **Ocultar** (`hidden`), persistidos en `localStorage` y en base de datos.
+- **Impresión y exportación a PDF (`@media print`):** modal previo a `window.print()` para elegir entre versión con resaltados/subrayados/notas o versión limpia, ocultando navegación/controles, forzando fondo claro y texto oscuro, convirtiendo videos en tarjetas de referencia con URL y respetando cortes de página.
+- **Identidad visual, tema claro/oscuro y mascota motivadora silenciable:** modo claro marfil/pergamino por defecto y modo oscuro pizarra persistidos en `localStorage` (`nodaria_theme`), logo propio y widget flotante de mascota búho (con animaciones en modo activo y versión estática en modo silenciado) con estados **Activa / Silenciada / Oculta** persistidos en `localStorage` y en base de datos.
 
 ### 1.2 Qué NO incluye este MVP (Fases Posteriores)
-- Red conceptual visual con grafos, etiquetas editables ni enlaces entre capítulos/libros/videos.
-- Ventanas emergentes (*modals/drawers*) de consulta cruzada de otros libros o capítulos.
-- Importador automático de archivos `.docx` o `.pdf`, ni bloques de audio o GIFs subidos.
+- Red conceptual global entre múltiples libros/lecciones ni ventanas emergentes (*modals/drawers*) de consulta cruzada de otros libros o capítulos.
+- Importador automático de archivos `.docx`, ni bloques de audio o GIFs subidos por el usuario.
 - Módulo de exámenes formales ni integración con Google Meet.
-- Integración con IA (BYOK para DeepSeek / Gemini), exportación/importación de paquetes `.json`, calendario con alarmas/`.ics` o almacenamiento *Local-First* / PWA avanzada.
+- Integración con IA (BYOK para DeepSeek / Gemini), exportación/importación de paquetes `.json`, calendario con alarmas/`.ics` o sincronización en la nube de binarios PDF.
 
 ---
 
 ## 2. Stack Tecnológico y Principios de Ingeniería
-- **Frontend:** **Angular** (componentes *standalone*, Signals/RxJS para estado reactivo) + **vanilla CSS** (sin frameworks CSS pesados, para control absoluto de overlays, marcas de texto, mascota flotante y `@media print`).
-- **Backend:** API REST en **Node.js (NestJS o Express)** o **Python (Flask)** conectada a **PostgreSQL** (con **Prisma ORM** si se utiliza stack TypeScript/Node).
+- **Frontend:** **Angular 18** (componentes *standalone*, Signals/RxJS para estado reactivo) + **vanilla CSS** (sin frameworks CSS pesados, para control absoluto de overlays, marcas de texto, visor PDF, grafo SVG, tema claro/oscuro, mascota flotante y `@media print`) + **`pdfjs-dist`** (renderizado y lectura de anotaciones PDF) + **`pdf-lib`** (exportación de PDF con anotaciones estándar ISO 32000) + **IndexedDB** (almacenamiento local de archivos PDF).
+- **Backend:** API REST en **Node.js + TypeScript + Express + Prisma ORM** conectada a **PostgreSQL**.
 - **Reglas estrictas para la IA de código:**
   1. Implementar **un paso incremental a la vez**; no adelantar funcionalidades de fases futuras.
   2. Mantener tipado estricto en TypeScript y contratos JSON claros entre frontend y backend.
@@ -74,9 +75,40 @@ Este documento define el **MVP Core (Fase 1)** de **Nodaria**, una aplicación w
 ### HU-06: Mascota motivadora silenciable y ocultable
 - **Historia:** Como usuario de Nodaria, quiero una mascota motivadora con mensajes breves y discretos que pueda silenciar u ocultar cuando lo necesite.
 - **Criterios de aceptación:**
-  - La mascota muestra mensajes cortos ante eventos como responder una pausa, guardar una nota o completar una lección, sin bloquear clics en el contenido principal.
-  - Incluye controles accesibles para alternar entre **Activa**, **Silenciada** (sin mensajes emergentes/sonidos) y **Oculta**.
-  - El estado elegido se guarda en `localStorage` y se sincroniza con el backend.
+  - La mascota muestra mensajes cortos y animaciones discretas (`mascot-owl-*.gif`) ante eventos como cargar lección, vincular PDF, guardar una anotación, crear nodos/aristas o responder una pausa, sin bloquear clics en el contenido principal.
+  - Incluye controles accesibles para alternar entre **Activa**, **Silenciada** (imagen estática `mascot-owl.png`, sin mensajes emergentes ni animaciones) y **Oculta** (con botón para volver a mostrarla en la barra superior).
+  - El estado elegido se guarda en `localStorage` (`nodaria_mascot_mode`) y se sincroniza con el backend (`PATCH /api/preferences`).
+
+### HU-07: Visualizar y anotar documentos PDF locales a ancho completo (1 o 2 páginas)
+- **Historia:** Como usuario de Nodaria, quiero cargar libros o apuntes en PDF (incluso archivos pesados) sin subirlos a PostgreSQL, leerlos aprovechando todo el ancho de la pantalla en vista de 1 o 2 páginas y resaltar/subrayar/anotar tanto texto como diagramas.
+- **Criterios de aceptación:**
+  - Al agregar un bloque `pdf_document`, el binario del PDF se almacena localmente en **IndexedDB** por `fileKey`, y PostgreSQL guarda únicamente `{ title, fileName, fileKey, totalPages, lastPage }` (rechazando base64/`data:` en `fileKey`).
+  - El visor renderiza página por página de forma *lazy* (`canvas` + `textLayer`), es responsive a ancho completo (`ResizeObserver` + botón **Ajustar ancho** + zoom manual) y permite alternar entre **1 página** y **2 páginas** lado a lado.
+  - Al navegar entre páginas se persiste `lastPage` automáticamente vía `PATCH /api/blocks/:blockId`.
+  - Puedo seleccionar texto en `textLayer` (modo **Texto**) o arrastrar un rectángulo sobre diagramas/ilustraciones (modo **Caja / Diagrama**) generando coordenadas normalizadas `rectsJson` (`0..1`) y guardando `pageNumber` y `selectedText` opcional en `POST /api/blocks/:blockId/annotations`.
+  - La bandeja de anotaciones se ubica debajo del visor (colapsable) para no restar ancho horizontal al PDF y permite editar notas, eliminar marcas o convertirlas en nodos conceptuales.
+
+### HU-08: Interoperabilidad bidireccional de anotaciones con otros visores de PDF
+- **Historia:** Como usuario de Nodaria, quiero que los resaltados, subrayados y notas hechos en otros programas de PDF (Adobe Acrobat, Edge, Chrome, Preview, Foxit, etc.) sean interpretados por Nodaria, y que las marcas creadas en Nodaria puedan exportarse dentro del PDF para abrirlas en otros programas.
+- **Criterios de aceptación:**
+  - Al renderizar páginas de un PDF, Nodaria detecta anotaciones estándar incrustadas (`Highlight`, `Underline`, `Squiggly`, `Text`, `FreeText`, `Square`), las convierte a coordenadas normalizadas `0..1` y las muestra sobre la página sin duplicar las ya importadas.
+  - Puedo importar una marca individual (o todas las marcas del documento con **"Importar marcas PDF"**) a PostgreSQL para editarlas o vincularlas a la red conceptual.
+  - Mediante **"Exportar PDF"**, Nodaria incrusta localmente con `pdf-lib` todas sus anotaciones en una copia descargable del PDF usando diccionarios estándar ISO 32000 (`/Highlight`, `/Underline`, `/Text` con `/QuadPoints`, `/Rect`, `/C`, `/F 4` y `/Contents` UTF-16BE con tildes/eñes), preservando las marcas existentes y permitiendo abrirlo en cualquier lector PDF externo.
+
+### HU-09: Construir una red conceptual interactiva vinculada al PDF
+- **Historia:** Como usuario de Nodaria, quiero crear nodos conceptuales directamente desde mis selecciones o anotaciones del PDF, conectarlos con etiquetas de relación y hacer clic en un nodo para volver al instante a la página exacta del PDF donde nació el concepto.
+- **Criterios de aceptación:**
+  - El panel de **Red Conceptual** (SVG + vanilla CSS) se muestra debajo del visor de PDF ocupando el ancho completo.
+  - Desde la barra flotante del PDF o desde cualquier anotación puedo pulsar **+ Nodo conceptual** para crear un nodo vinculado a `sourceBlockId`, `sourceAnnotationId` y `sourcePageNumber`.
+  - Puedo arrastrar nodos para persistir `posX` y `posY` (`PATCH /api/nodes/:nodeId`), editar `label` y `summary`, crear aristas con `relationLabel` (`POST /api/lessons/:lessonId/edges`) y eliminar nodos/aristas (`ON DELETE CASCADE` en aristas; `ON DELETE SET NULL` si se borra una anotación origen).
+  - Al hacer clic en un nodo con `sourcePageNumber`, el visor de PDF salta automáticamente a esa página exacta.
+
+### HU-10: Tema claro/oscuro, identidad visual y distribución optimizada para lectura
+- **Historia:** Como usuario de Nodaria, quiero una interfaz limpia con modo claro pergamino y modo oscuro pizarra, donde la gestión de lecciones esté en la parte superior y no robe espacio lateral al visor de estudio.
+- **Criterios de aceptación:**
+  - La barra de lecciones y el formulario **+ Nueva lección** se ubican en la parte superior a ancho completo (sin barra lateral fija).
+  - Existe un toggle **Modo claro / Modo oscuro** en la barra superior que aplica `data-theme="light" | "dark"` en `<html>`, persiste en `localStorage` (`nodaria_theme`) y usa la paleta marfil/pergamino (`#F6F1E7`, `#FFFCF5`) en claro y pizarra (`#141923`, `#1D2432`) en oscuro.
+  - En `@media print` siempre se fuerza fondo blanco y texto oscuro para ahorrar tinta.
 
 ---
 
@@ -91,48 +123,71 @@ frontend/src/app/
 │   │   ├── block.model.ts
 │   │   ├── checkpoint.model.ts
 │   │   ├── annotation.model.ts
+│   │   ├── graph.model.ts
 │   │   └── user-preference.model.ts
 │   └── services/
 │       ├── lesson-api.service.ts
 │       ├── annotation-api.service.ts
+│       ├── graph-api.service.ts
 │       ├── preference-api.service.ts
+│       ├── pdf-storage.service.ts
+│       ├── pdf-annotation-interop.service.ts
+│       ├── theme.service.ts
 │       └── mascot.service.ts
 ├── features/
-│   ├── lesson-list/
-│   │   └── lesson-list.component.ts
-│   ├── lesson-editor/
-│   │   └── lesson-editor.component.ts
-│   ├── lesson-viewer/
-│   │   ├── lesson-viewer.component.ts
-│   │   └── print-options-modal.component.ts
+│   ├── lesson-workspace/
+│   │   ├── lesson-workspace.component.ts
+│   │   └── lesson-workspace.component.css
+│   ├── pdf-viewer/
+│   │   ├── pdf-viewer.component.ts
+│   │   └── pdf-viewer.component.css
+│   ├── concept-graph/
+│   │   ├── concept-graph.component.ts
+│   │   └── concept-graph.component.css
 │   ├── interactive-video/
+│   │   ├── youtube.util.ts
 │   │   ├── youtube-player.component.ts
 │   │   └── checkpoint-modal.component.ts
-│   └── text-annotator/
-│       └── annotatable-text.component.ts
+│   ├── lesson-editor/          # (Paso 4)
+│   ├── lesson-viewer/          # (Paso 6: print-options-modal)
+│   └── text-annotator/         # (Paso 5: annotatable-text)
 ├── shared/
 │   └── mascot-widget/
-│       └── mascot-widget.component.ts
+│       ├── mascot-widget.component.ts
+│       └── mascot-widget.component.css
 ├── app.component.ts
+├── app.component.html
 ├── app.component.css
 └── app.routes.ts
 ```
 
-### 4.2 Backend (Node.js + NestJS/Express + Prisma, o equivalente en Python/Flask)
+### 4.2 Backend (Node.js + Express + TypeScript + Prisma)
 ```text
 backend/src/
+├── common/
+│   ├── http-error.ts
+│   ├── serializers.ts
+│   └── validators.ts
 ├── config/
 │   └── env.ts
 ├── db/
+│   ├── database.ts
+│   ├── owner.ts
+│   ├── prisma.ts
 │   └── prisma/
-│       └── schema.prisma
+│       ├── schema.prisma
+│       ├── seed.ts
+│       └── migrations/
 ├── modules/
+│   ├── health/
+│   ├── preferences/
 │   ├── lessons/
 │   ├── blocks/
 │   ├── checkpoints/
 │   ├── annotations/
-│   └── preferences/
-└── app.module.ts (o app.py)
+│   └── graph/
+├── app.ts
+└── main.ts
 ```
 
 ---
@@ -154,11 +209,16 @@ Ejecutá **un paso a la vez**. No avances al siguiente paso hasta haber probado 
 3. **Qué probar:** con Postman, curl o cliente HTTP, creá una lección, agregá un bloque `rich_text`, un bloque `video_interactive` y un *checkpoint*, y verificá que `GET /lessons/:id` devuelva todo ordenado.
 4. **Ajustes:** revisá nombres de campos y validaciones antes de conectar el frontend.
 
-### Paso 3: Reproductor interactivo de YouTube con pausas (*checkpoints*)
-1. Implementá `youtube-player.component.ts` cargando la YouTube IFrame Player API y un helper de extracción de `youtubeVideoId`.
-2. Agregá el bucle de monitoreo de tiempo mientras reproduce, disparo de `pauseVideo()` al llegar a `timestamp_sec`, `checkpoint-modal.component.ts` (*multiple choice* y *text_input*) y registro de `resolvedCheckpointIds` en memoria.
-3. **Qué probar:** cargá un video de YouTube con al menos un *checkpoint* *multiple choice* y uno de texto. Verificá que pause en el segundo exacto, muestre la pregunta, reanude al continuar y no vuelva a pausar en bucle si retrocedés.
-4. **Ajustes:** afiná tiempos de polling, estilos del modal y mensajes de error de YouTube.
+### Paso 2B: Actualización incremental del esquema y API para PDF anotable y Red Conceptual
+1. Extendé `lesson_blocks` para soportar `'pdf_document'` (`{ title, fileName, fileKey, totalPages, lastPage }` sin binarios/base64 en BD) y `text_annotations` con `start_offset`/`end_offset` nullable + `page_number`, `rects_json` y `selected_text`.
+2. Agregá tablas `concept_nodes` y `concept_edges` y los endpoints `/api/lessons/:lessonId/graph`, `/api/lessons/:lessonId/nodes`, `/api/nodes/:nodeId`, `/api/lessons/:lessonId/edges` y `/api/edges/:edgeId`.
+3. **Qué probar:** migración incremental sin borrar tablas previas, creación de bloque `pdf_document`, anotaciones por página con coordenadas `0..1`, creación/conexión de nodos y borrado en cascada / `SET NULL`.
+
+### Paso 3: Visor PDF anotable + Red Conceptual (3A) y Reproductor interactivo de YouTube (3B)
+1. **Paso 3A:** implementá el tema claro/oscuro, mascota búho, barra superior de lecciones, `pdf-viewer.component.ts` (ancho completo responsive, 1 o 2 páginas, IndexedDB, selección de texto y caja/diagrama, importación y exportación bidireccional ISO 32000 con `pdf-lib`) y `concept-graph.component.ts` debajo del PDF con drag & drop y salto a página.
+2. **Paso 3B:** implementá `youtube-player.component.ts` cargando la YouTube IFrame Player API, helper de extracción de `youtubeVideoId`, polling cada 250 ms, `checkpoint-modal.component.ts` y `resolvedCheckpointIds` en memoria para evitar bucles.
+3. **Qué probar:** cargá un PDF real (incluyendo marcas externas), probá 1 y 2 páginas, creá anotaciones, exportá el PDF y verificá las marcas en otro visor, creá nodos/aristas y saltá a páginas del PDF; luego probá un video de YouTube con checkpoints sin bucles al retroceder.
+4. **Ajustes:** afiná layout responsive, tiempos de polling, estilos y mensajes de error antes del Paso 4.
 
 ### Paso 4: Editor de lecciones y captura del segundo actual
 1. Implementá `lesson-editor.component.ts` para crear lecciones, agregar bloques `rich_text` y `video_interactive`, reordenarlos y cargar *checkpoints*.

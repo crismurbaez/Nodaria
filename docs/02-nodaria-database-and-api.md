@@ -9,9 +9,9 @@ Su objetivo es que la IA de código o el desarrollador pueda implementar el **Pa
 
 ## 2. Reglas de Modelado para el MVP
 1. **Un solo usuario (`owner`):** se mantiene una tabla `users` mínima con una única cuenta inicial (`seed`) para guardar preferencias como `mascot_mode` y permitir escalar a múltiples usuarios más adelante sin migrar tablas.
-2. **Bloques polimórficos ordenables:** `lesson_blocks` usa `position` entero (`10, 20, 30...` recomendado para facilitar reordenamientos) y `content_json` (`JSONB`). En el MVP solo se aceptan `rich_text` y `video_interactive`.
-3. **Texto base inmutable para anotaciones:** en bloques `rich_text`, `content_json.plainText` es la fuente de verdad sobre la cual se calculan `start_offset` y `end_offset`. Nunca se inyecta HTML de marcas dentro del texto base guardado.
-4. **Prevención de errores de integridad:** usar `ON DELETE CASCADE` para que al borrar una lección o un bloque se limpien sus *checkpoints*, intentos y anotaciones asociadas.
+2. **Bloques polimórficos ordenables:** `lesson_blocks` usa `position` entero (`10, 20, 30...` recomendado para facilitar reordenamientos) y `content_json` (`JSONB`). En el MVP se aceptan `rich_text`, `video_interactive` y `pdf_document` (este último almacena solo metadatos y `fileKey` de IndexedDB, nunca archivos binarios ni base64 en PostgreSQL).
+3. **Texto base inmutable y coordenadas PDF normalizadas:** en bloques `rich_text`, `content_json.plainText` es la fuente de verdad sobre la cual se calculan `start_offset` y `end_offset`. En bloques `pdf_document`, las anotaciones guardan `page_number`, `rects_json` (rectángulos normalizados `0..1`) y `selected_text` opcional, dejando `start_offset` y `end_offset` en `NULL`.
+4. **Prevención de errores de integridad:** usar `ON DELETE CASCADE` en lecciones, bloques, checkpoints, intentos, anotaciones y aristas, y `ON DELETE SET NULL` en `concept_nodes.source_block_id` y `concept_nodes.source_annotation_id` para que un nodo conceptual conserve su contenido aunque se elimine la anotación origen.
 
 ---
 
@@ -48,7 +48,7 @@ CREATE TABLE lesson_blocks (
   id BIGSERIAL PRIMARY KEY,
   lesson_id BIGINT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
   position INTEGER NOT NULL,
-  type VARCHAR(40) NOT NULL CHECK (type IN ('rich_text', 'video_interactive')),
+  type VARCHAR(40) NOT NULL CHECK (type IN ('rich_text', 'video_interactive', 'pdf_document')),
   content_json JSONB NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -84,21 +84,57 @@ CREATE TABLE checkpoint_attempts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 6. Anotaciones sobre bloques rich_text (resaltar, subrayar, notas)
+-- 6. Anotaciones sobre bloques rich_text (offsets) y pdf_document (page_number + rects_json)
 CREATE TABLE text_annotations (
   id BIGSERIAL PRIMARY KEY,
   block_id BIGINT NOT NULL REFERENCES lesson_blocks(id) ON DELETE CASCADE,
   user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   annotation_type VARCHAR(20) NOT NULL CHECK (annotation_type IN ('highlight', 'underline', 'note')),
   color_hex VARCHAR(16) NOT NULL DEFAULT '#FEF08A',
-  start_offset INTEGER NOT NULL CHECK (start_offset >= 0),
-  end_offset INTEGER NOT NULL CHECK (end_offset > start_offset),
+  start_offset INTEGER CHECK (start_offset >= 0),
+  end_offset INTEGER CHECK (end_offset > start_offset),
+  page_number INTEGER CHECK (page_number >= 1),
+  rects_json JSONB,
+  selected_text TEXT,
   note_text TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX idx_annotations_block ON text_annotations(block_id, start_offset);
+CREATE INDEX idx_annotations_block_page ON text_annotations(block_id, page_number);
+
+-- 7. Nodos de red conceptual por lección
+CREATE TABLE concept_nodes (
+  id BIGSERIAL PRIMARY KEY,
+  lesson_id BIGINT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+  label VARCHAR(200) NOT NULL,
+  summary TEXT,
+  source_block_id BIGINT REFERENCES lesson_blocks(id) ON DELETE SET NULL,
+  source_annotation_id BIGINT REFERENCES text_annotations(id) ON DELETE SET NULL,
+  source_page_number INTEGER,
+  pos_x DOUBLE PRECISION,
+  pos_y DOUBLE PRECISION,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_concept_nodes_lesson ON concept_nodes(lesson_id);
+CREATE INDEX idx_concept_nodes_annotation ON concept_nodes(source_annotation_id);
+
+-- 8. Conexiones (aristas) entre nodos conceptuales de una lección
+CREATE TABLE concept_edges (
+  id BIGSERIAL PRIMARY KEY,
+  lesson_id BIGINT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+  from_node_id BIGINT NOT NULL REFERENCES concept_nodes(id) ON DELETE CASCADE,
+  to_node_id BIGINT NOT NULL REFERENCES concept_nodes(id) ON DELETE CASCADE,
+  relation_label VARCHAR(120),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_concept_edges_lesson ON concept_edges(lesson_id);
+CREATE INDEX idx_concept_edges_from ON concept_edges(from_node_id);
+CREATE INDEX idx_concept_edges_to ON concept_edges(to_node_id);
 ```
 
 ---
@@ -141,6 +177,8 @@ model Lesson {
   updatedAt    DateTime      @updatedAt @map("updated_at")
   owner        User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   blocks       LessonBlock[]
+  conceptNodes ConceptNode[]
+  conceptEdges ConceptEdge[]
 
   @@index([ownerId, updatedAt(sort: Desc)])
   @@map("lessons")
@@ -155,8 +193,9 @@ model LessonBlock {
   createdAt   DateTime          @default(now()) @map("created_at")
   updatedAt   DateTime          @updatedAt @map("updated_at")
   lesson      Lesson            @relation(fields: [lessonId], references: [id], onDelete: Cascade)
-  checkpoints VideoCheckpoint[]
-  annotations TextAnnotation[]
+  checkpoints  VideoCheckpoint[]
+  annotations  TextAnnotation[]
+  conceptNodes ConceptNode[]
 
   @@unique([lessonId, position])
   @@index([lessonId, position])
@@ -196,21 +235,66 @@ model CheckpointAttempt {
 }
 
 model TextAnnotation {
-  id             BigInt      @id @default(autoincrement())
-  blockId        BigInt      @map("block_id")
-  userId         BigInt      @map("user_id")
-  annotationType String      @map("annotation_type") @db.VarChar(20)
-  colorHex       String      @default("#FEF08A") @map("color_hex") @db.VarChar(16)
-  startOffset    Int         @map("start_offset")
-  endOffset      Int         @map("end_offset")
-  noteText       String?     @map("note_text")
-  createdAt      DateTime    @default(now()) @map("created_at")
-  updatedAt      DateTime    @updatedAt @map("updated_at")
-  block          LessonBlock @relation(fields: [blockId], references: [id], onDelete: Cascade)
-  user           User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id             BigInt        @id @default(autoincrement())
+  blockId        BigInt        @map("block_id")
+  userId         BigInt        @map("user_id")
+  annotationType String        @map("annotation_type") @db.VarChar(20)
+  colorHex       String        @default("#FEF08A") @map("color_hex") @db.VarChar(16)
+  startOffset    Int?          @map("start_offset")
+  endOffset      Int?          @map("end_offset")
+  pageNumber     Int?          @map("page_number")
+  rectsJson      Json?         @map("rects_json")
+  selectedText   String?       @map("selected_text")
+  noteText       String?       @map("note_text")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+  block          LessonBlock   @relation(fields: [blockId], references: [id], onDelete: Cascade)
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conceptNodes   ConceptNode[]
 
   @@index([blockId, startOffset])
+  @@index([blockId, pageNumber])
   @@map("text_annotations")
+}
+
+model ConceptNode {
+  id                 BigInt          @id @default(autoincrement())
+  lessonId           BigInt          @map("lesson_id")
+  label              String          @db.VarChar(200)
+  summary            String?
+  sourceBlockId      BigInt?         @map("source_block_id")
+  sourceAnnotationId BigInt?         @map("source_annotation_id")
+  sourcePageNumber   Int?            @map("source_page_number")
+  posX               Float?          @map("pos_x")
+  posY               Float?          @map("pos_y")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+  lesson             Lesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  sourceBlock        LessonBlock?    @relation(fields: [sourceBlockId], references: [id], onDelete: SetNull)
+  sourceAnnotation   TextAnnotation? @relation(fields: [sourceAnnotationId], references: [id], onDelete: SetNull)
+  outgoingEdges      ConceptEdge[]   @relation("ConceptEdgeFrom")
+  incomingEdges      ConceptEdge[]   @relation("ConceptEdgeTo")
+
+  @@index([lessonId])
+  @@index([sourceAnnotationId])
+  @@map("concept_nodes")
+}
+
+model ConceptEdge {
+  id            BigInt      @id @default(autoincrement())
+  lessonId      BigInt      @map("lesson_id")
+  fromNodeId    BigInt      @map("from_node_id")
+  toNodeId      BigInt      @map("to_node_id")
+  relationLabel String?     @map("relation_label") @db.VarChar(120)
+  createdAt     DateTime    @default(now()) @map("created_at")
+  lesson        Lesson      @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  fromNode      ConceptNode @relation("ConceptEdgeFrom", fields: [fromNodeId], references: [id], onDelete: Cascade)
+  toNode        ConceptNode @relation("ConceptEdgeTo", fields: [toNodeId], references: [id], onDelete: Cascade)
+
+  @@index([lessonId])
+  @@index([fromNodeId])
+  @@index([toNodeId])
+  @@map("concept_edges")
 }
 ```
 
@@ -232,6 +316,18 @@ model TextAnnotation {
   "title": "Explicación en video",
   "youtubeUrl": "https://www.youtube.com/watch?v=SxD2ME4IFeQ",
   "youtubeVideoId": "SxD2ME4IFeQ"
+}
+```
+
+### 5.3 Bloque `pdf_document`
+> **Regla:** nunca guardar datos binarios ni `data:application/pdf;base64,...` en `fileKey`. El binario vive en **IndexedDB** del navegador.
+```json
+{
+  "title": "Capítulo 1: Búsqueda Binaria",
+  "fileName": "Grokking_Algorithms_2nd_Ed.pdf",
+  "fileKey": "local://grokking-algorithms-2nd-ed.pdf-91016396",
+  "totalPages": 322,
+  "lastPage": 49
 }
 ```
 
@@ -296,15 +392,15 @@ model TextAnnotation {
 }
 ```
 
-### 6.5 Anotaciones de Texto (`text_annotations`)
+### 6.5 Anotaciones (`text_annotations` — `rich_text` y `pdf_document`)
 | Método | Ruta | Descripción |
 | :--- | :--- | :--- |
-| `GET` | `/api/blocks/:blockId/annotations` | Lista anotaciones del bloque ordenadas por `startOffset`. |
-| `POST` | `/api/blocks/:blockId/annotations` | Crea un resaltado, subrayado o nota. |
-| `PATCH` | `/api/annotations/:annotationId` | Edita `noteText`, `colorHex` o `annotationType`. |
-| `DELETE` | `/api/annotations/:annotationId` | Elimina la anotación. |
+| `GET` | `/api/blocks/:blockId/annotations` | Lista anotaciones del bloque (acepta filtro opcional `?pageNumber=` para `pdf_document`). |
+| `POST` | `/api/blocks/:blockId/annotations` | Crea un resaltado, subrayado o nota. Exige `startOffset`/`endOffset` en `rich_text` o `pageNumber`/`rectsJson` (y guarda `selectedText` opcional) en `pdf_document`. |
+| `PATCH` | `/api/annotations/:annotationId` | Edita `noteText`, `colorHex`, `annotationType` (y `pageNumber`/`rectsJson`/`selectedText` en `pdf_document`). |
+| `DELETE` | `/api/annotations/:annotationId` | Elimina la anotación (los nodos conceptuales vinculados quedan con `sourceAnnotationId = null`). |
 
-**Ejemplo `POST /api/blocks/:blockId/annotations`:**
+**Ejemplo `POST /api/blocks/:blockId/annotations` (`rich_text`):**
 ```json
 {
   "annotationType": "note",
@@ -315,10 +411,34 @@ model TextAnnotation {
 }
 ```
 
+**Ejemplo `POST /api/blocks/:blockId/annotations` (`pdf_document`):**
+```json
+{
+  "annotationType": "note",
+  "colorHex": "#FEF08A",
+  "pageNumber": 49,
+  "rectsJson": [
+    { "x": 0.12, "y": 0.34, "width": 0.48, "height": 0.025 }
+  ],
+  "selectedText": "Binary search runs in O(log n) time.",
+  "noteText": "Comparar con búsqueda lineal O(n)."
+}
+```
+
+### 6.6 Red Conceptual (`concept_nodes` & `concept_edges`)
+| Método | Ruta | Descripción |
+| :--- | :--- | :--- |
+| `GET` | `/api/lessons/:lessonId/graph` | Devuelve `{ "nodes": [...], "edges": [...] }` de la lección con IDs en `string`. |
+| `POST` | `/api/lessons/:lessonId/nodes` | Crea un nodo (`label`, `summary?`, `sourceBlockId?`, `sourceAnnotationId?`, `sourcePageNumber?`, `posX?`, `posY?`). Si se envía `sourceAnnotationId`, completa automáticamente `sourceBlockId` y `sourcePageNumber` si no fueron especificados. |
+| `PATCH` | `/api/nodes/:nodeId` | Actualiza `label`, `summary`, `posX`, `posY` o `sourcePageNumber`. |
+| `DELETE` | `/api/nodes/:nodeId` | Elimina el nodo y sus aristas conectadas en cascada. |
+| `POST` | `/api/lessons/:lessonId/edges` | Crea una conexión entre `fromNodeId` y `toNodeId` (de la misma lección, sin auto-lazos) con `relationLabel` opcional. |
+| `DELETE` | `/api/edges/:edgeId` | Elimina la conexión. |
+
 ---
 
 ## 7. Validaciones y Errores Comunes (HTTP Status Codes)
-- **`400 Bad Request`:** `timestampSec < 0`, `endOffset <= startOffset`, `type` inválido, `correctOptionIndex` fuera de rango en `multiple_choice`, o intento de crear un *checkpoint* sobre un bloque `rich_text` (y viceversa para anotaciones).
+- **`400 Bad Request`:** `timestampSec < 0`, `endOffset <= startOffset`, `type` inválido, `correctOptionIndex` fuera de rango en `multiple_choice`, `fileKey` con base64/`data:`, `lastPage > totalPages`, `rectsJson` fuera de `[0, 1]`, auto-lazo (`fromNodeId === toNodeId`), nodo/anotación de otra lección, o intento de crear un *checkpoint* sobre un bloque no `video_interactive` (o anotación sobre `video_interactive`).
 - **`404 Not Found`:** `lessonId`, `blockId`, `checkpointId` o `annotationId` inexistente.
 - **`409 Conflict`:** choque de `slug` o `position` duplicada (al reordenar, usar transacción con posiciones temporales negativas o incrementar de a 10).
 

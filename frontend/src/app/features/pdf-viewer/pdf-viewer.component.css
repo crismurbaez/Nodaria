@@ -80,12 +80,30 @@
 .pdf-alert {
   padding: 0.6rem 1rem;
   font-size: 0.86rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
 }
 
 .pdf-alert-error {
   background-color: var(--danger-soft);
   color: var(--danger);
   border-bottom: 1px solid var(--danger);
+}
+
+.pdf-alert-info {
+  background-color: var(--accent-emerald-soft);
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--accent-emerald);
+}
+
+.alert-close {
+  border: none;
+  background: transparent;
+  font-size: 1.05rem;
+  line-height: 1;
+  color: var(--text-secondary);
 }
 
 .pdf-relink-box,
@@ -209,6 +227,10 @@
   opacity: 0.65;
 }
 
+.pdf-ann-rect.is-external {
+  outline: 1.5px dashed var(--accent-primary);
+}
+
 .pdf-draft-box {
   position: absolute;
   border: 2px dashed var(--accent-primary);
@@ -322,6 +344,17 @@
 .annotation-item.is-selected {
   border-color: var(--accent-primary);
   box-shadow: 0 0 0 1px var(--accent-primary);
+}
+
+.annotation-item.is-external-card {
+  border-style: dashed;
+  border-color: var(--accent-primary);
+}
+
+.ann-external-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
 }
 
 .annotation-meta {
