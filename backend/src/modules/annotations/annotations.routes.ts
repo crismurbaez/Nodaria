@@ -33,6 +33,54 @@ function validateAnnotationType(value: unknown): AnnotationType {
   return value as AnnotationType;
 }
 
+function parseOptionalNoteFormat(value: unknown): Prisma.InputJsonValue | typeof Prisma.DbNull | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null) {
+    return Prisma.DbNull;
+  }
+  if (!isPlainObject(value)) {
+    throw new HttpError(400, 'noteFormatJson debe ser un objeto JSON válido o null.');
+  }
+  const clean: Record<string, unknown> = {};
+  if (value.fontSize !== undefined) {
+    if (value.fontSize !== 'sm' && value.fontSize !== 'md' && value.fontSize !== 'lg') {
+      throw new HttpError(400, 'noteFormatJson.fontSize debe ser "sm", "md" o "lg".');
+    }
+    clean.fontSize = value.fontSize;
+  }
+  if (value.isFreeNote !== undefined) {
+    if (typeof value.isFreeNote !== 'boolean') {
+      throw new HttpError(400, 'noteFormatJson.isFreeNote debe ser booleano.');
+    }
+    clean.isFreeNote = value.isFreeNote;
+  }
+  if (value.kind !== undefined) {
+    if (value.kind !== 'note' && value.kind !== 'free_text') {
+      throw new HttpError(400, 'noteFormatJson.kind debe ser "note" o "free_text".');
+    }
+    clean.kind = value.kind;
+  }
+  if (value.notePos !== undefined) {
+    if (
+      isPlainObject(value.notePos) &&
+      typeof value.notePos.x === 'number' &&
+      typeof value.notePos.y === 'number' &&
+      Number.isFinite(value.notePos.x) &&
+      Number.isFinite(value.notePos.y)
+    ) {
+      clean.notePos = {
+        x: Math.max(0, Math.min(1, Number(value.notePos.x.toFixed(4)))),
+        y: Math.max(0, Math.min(1, Number(value.notePos.y.toFixed(4)))),
+      };
+    } else if (value.notePos !== null) {
+      throw new HttpError(400, 'noteFormatJson.notePos debe contener coordenadas x e y válidas.');
+    }
+  }
+  return Object.keys(clean).length > 0 ? (clean as Prisma.InputJsonValue) : Prisma.DbNull;
+}
+
 function getPdfTotalPages(contentJson: unknown): number | null {
   if (
     isPlainObject(contentJson) &&
@@ -120,6 +168,9 @@ blockAnnotationsRouter.post(
       parseOptionalNullableString(req.body.selectedText, 'selectedText') ?? null;
     const externalUid =
       parseOptionalNullableString(req.body.externalUid, 'externalUid', 120) ?? null;
+    const groupTitle =
+      parseOptionalNullableString(req.body.groupTitle, 'groupTitle', 120) ?? null;
+    const noteFormatJson = parseOptionalNoteFormat(req.body.noteFormatJson);
 
     if (annotationType === 'note' && !noteText) {
       throw new HttpError(
@@ -172,6 +223,8 @@ blockAnnotationsRouter.post(
           rectsJson: Prisma.DbNull,
           selectedText,
           noteText,
+          groupTitle,
+          ...(noteFormatJson !== undefined ? { noteFormatJson } : {}),
         },
       });
 
@@ -204,6 +257,8 @@ blockAnnotationsRouter.post(
         selectedText,
         externalUid,
         noteText,
+        groupTitle,
+        ...(noteFormatJson !== undefined ? { noteFormatJson } : {}),
       },
     });
 
@@ -257,6 +312,13 @@ annotationsRouter.patch(
         ? (parseOptionalNullableString(req.body.externalUid, 'externalUid', 120) ?? null)
         : existing.externalUid;
 
+    const nextGroupTitle =
+      req.body.groupTitle !== undefined
+        ? (parseOptionalNullableString(req.body.groupTitle, 'groupTitle', 120) ?? null)
+        : existing.groupTitle;
+
+    const nextNoteFormatJson = parseOptionalNoteFormat(req.body.noteFormatJson);
+
     if (nextType === 'note' && !nextNoteText) {
       throw new HttpError(
         400,
@@ -270,6 +332,8 @@ annotationsRouter.patch(
       noteText: nextNoteText,
       selectedText: nextSelectedText,
       externalUid: nextExternalUid,
+      groupTitle: nextGroupTitle,
+      ...(nextNoteFormatJson !== undefined ? { noteFormatJson: nextNoteFormatJson } : {}),
     };
 
     if (existing.block.type === 'pdf_document') {

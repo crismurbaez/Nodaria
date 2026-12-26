@@ -7,6 +7,13 @@ export interface PdfAnnotationRect {
   height: number;
 }
 
+export interface NoteFormatConfig {
+  fontSize?: 'sm' | 'md' | 'lg';
+  isFreeNote?: boolean;
+  kind?: 'note' | 'free_text';
+  notePos?: { x: number; y: number };
+}
+
 export interface TextAnnotation {
   id: string;
   blockId: string;
@@ -19,6 +26,8 @@ export interface TextAnnotation {
   selectedText: string | null;
   externalUid?: string | null;
   noteText: string | null;
+  groupTitle?: string | null;
+  noteFormatJson?: NoteFormatConfig | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -30,6 +39,8 @@ export interface CreateRichTextAnnotationPayload {
   endOffset: number;
   selectedText?: string | null;
   noteText?: string | null;
+  groupTitle?: string | null;
+  noteFormatJson?: NoteFormatConfig | null;
 }
 
 export interface CreatePdfAnnotationPayload {
@@ -40,6 +51,8 @@ export interface CreatePdfAnnotationPayload {
   selectedText?: string | null;
   externalUid?: string | null;
   noteText?: string | null;
+  groupTitle?: string | null;
+  noteFormatJson?: NoteFormatConfig | null;
 }
 
 export interface UpdateAnnotationPayload {
@@ -50,4 +63,6 @@ export interface UpdateAnnotationPayload {
   externalUid?: string | null;
   pageNumber?: number;
   rectsJson?: PdfAnnotationRect[];
+  groupTitle?: string | null;
+  noteFormatJson?: NoteFormatConfig | null;
 }

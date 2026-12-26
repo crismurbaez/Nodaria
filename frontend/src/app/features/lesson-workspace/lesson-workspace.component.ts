@@ -12,12 +12,14 @@ import {
 import { VideoCheckpoint } from '../../core/models/checkpoint.model';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { MascotService } from '../../core/services/mascot.service';
+import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
 import { PdfAnnotationInteropService } from '../../core/services/pdf-annotation-interop.service';
 import { PdfSettingsService } from '../../core/services/pdf-settings.service';
 import {
   NodariaFileSystemFileHandle,
   PdfStorageService,
 } from '../../core/services/pdf-storage.service';
+import { PdfViewPrefsService } from '../../core/services/pdf-view-prefs.service';
 import { WorkspaceStateService } from '../../core/services/workspace-state.service';
 import { ConceptGraphComponent } from '../concept-graph/concept-graph.component';
 import { YoutubePlayerComponent } from '../interactive-video/youtube-player.component';
@@ -376,6 +378,8 @@ export class LessonWorkspaceComponent implements OnInit {
   readonly pdfSettings = inject(PdfSettingsService);
   private readonly interop = inject(PdfAnnotationInteropService);
   private readonly mascot = inject(MascotService);
+  private readonly dialog = inject(NodariaDialogService);
+  private readonly pdfViewPrefs = inject(PdfViewPrefsService);
 
   readonly busy = signal(false);
 
@@ -503,13 +507,21 @@ export class LessonWorkspaceComponent implements OnInit {
         await this.pdfStorage.saveFile(fileKey, file, pdfFingerprint);
       }
 
+      const savedPrefs = this.pdfViewPrefs.getPrefs([pdfFingerprint, fileKey, file.name]);
+      const restoredPage = Math.max(
+        1,
+        Math.min(savedPrefs?.lastPage ?? 1, totalPages),
+      );
+      const restoredDeletedUids = savedPrefs?.deletedExternalUids ?? [];
+
       const contentJson: PdfDocumentContent = {
         ...(this.newBlockTitle().trim() ? { title: this.newBlockTitle().trim() } : {}),
         fileName: file.name,
         fileKey,
         ...(pdfFingerprint ? { pdfFingerprint } : {}),
         totalPages,
-        lastPage: 1,
+        lastPage: restoredPage,
+        ...(restoredDeletedUids.length > 0 ? { deletedExternalUids: restoredDeletedUids } : {}),
       };
 
       this.lessonApi
@@ -617,13 +629,19 @@ export class LessonWorkspaceComponent implements OnInit {
       });
   }
 
-  deleteBlock(block: LessonBlock): void {
+  async deleteBlock(block: LessonBlock): Promise<void> {
     if (block.type === 'pdf_document') {
-      const ok = window.confirm(
-        '¿Seguro que quieres quitar este documento PDF de la lección?\n\n' +
-          '• Si solo deseas volver a abrir o cambiar el archivo sin perder tus anotaciones y resaltados guardados en Nodaria, usa "Revincular archivo" dentro del visor.\n' +
-          '• Si eliminas esta sección, se quitarán sus anotaciones guardadas en Nodaria, pero tus nodos conceptuales se conservarán y volverán a conectarse automáticamente cuando agregues el mismo PDF nuevamente.',
-      );
+      const ok = await this.dialog.confirm({
+        title: 'Quitar documento PDF de la lección',
+        message: '¿Seguro que quieres quitar este documento PDF de la lección?',
+        details: [
+          'Si solo deseas cambiar o volver a conectar el archivo sin perder tus anotaciones, usa "Revincular archivo" dentro del visor.',
+          'Tus conceptos del mapa y tus preferencias de vista (página, zoom y disposición) se conservarán y volverán a conectarse cuando agregues el mismo PDF nuevamente.',
+        ],
+        confirmLabel: 'Quitar sección',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
       if (!ok) {
         return;
       }
@@ -684,7 +702,12 @@ export class LessonWorkspaceComponent implements OnInit {
     }, 50);
   }
 
-  onJumpToPdfPage(event: { blockId: string | null; pageNumber: number }): void {
+  onJumpToPdfPage(event: {
+    blockId: string | null;
+    pageNumber: number;
+    annotationId?: string | null;
+    nodeId?: string;
+  }): void {
     this.jumpTargetBlockId.set(event.blockId);
     this.jumpTargetPage.set(event.pageNumber);
     this.jumpToken.update((t) => t + 1);
@@ -692,6 +715,9 @@ export class LessonWorkspaceComponent implements OnInit {
     if (event.blockId) {
       const el = document.querySelector(`[data-block-id="${event.blockId}"]`);
       el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      const firstPdf = document.querySelector('app-pdf-viewer');
+      firstPdf?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }
 

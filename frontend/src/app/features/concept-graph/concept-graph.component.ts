@@ -2,8 +2,10 @@ import { CommonModule } from '@angular/common';
 import {
   Component,
   computed,
+  effect,
   ElementRef,
   EventEmitter,
+  HostListener,
   inject,
   Input,
   OnChanges,
@@ -13,334 +15,932 @@ import {
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ConceptEdge, ConceptNode } from '../../core/models/graph.model';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
+import {
+  ConceptEdge,
+  ConceptEdgeStyle,
+  ConceptNode,
+  ConceptNodeShape,
+  ConceptNodeStyle,
+  EdgeCurveType,
+  EdgeLineStyle,
+  EdgeMarkerType,
+  EdgePortSide,
+} from '../../core/models/graph.model';
+import { AnnotationApiService } from '../../core/services/annotation-api.service';
 import { GraphApiService } from '../../core/services/graph-api.service';
 import { MascotService } from '../../core/services/mascot.service';
+import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
+import { StudyLinkService } from '../../core/services/study-link.service';
+import {
+  renderFormattedNoteHtml,
+  stripNoteFormatting,
+} from '../../core/utils/note-format.util';
+import { RichNoteEditorComponent } from '../../shared/rich-note-editor/rich-note-editor.component';
 import { NodeFromPdfRequest } from '../pdf-viewer/pdf-viewer.component';
 
 interface RenderEdge {
   edge: ConceptEdge;
+  pathD: string;
   x1: number;
   y1: number;
   x2: number;
   y2: number;
-  midX: number;
-  midY: number;
+  startHandleX: number;
+  startHandleY: number;
+  endHandleX: number;
+  endHandleY: number;
+  bendX: number;
+  bendY: number;
+  labelX: number;
+  labelY: number;
   fromLabel: string;
   toLabel: string;
+}
+
+interface PendingConnectionDrag {
+  fromNodeId: string;
+  fromPort: EdgePortSide;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  hoverTargetId: string | null;
+  hoverTargetPort: EdgePortSide;
+}
+
+interface EdgeEndpointDrag {
+  edge: ConceptEdge;
+  end: 'start' | 'end';
+  curX: number;
+  curY: number;
+  hoverNodeId: string | null;
+  hoverPort: EdgePortSide;
+}
+
+interface GraphContextMenuState {
+  x: number;
+  y: number;
+  worldX: number;
+  worldY: number;
+  node: ConceptNode | null;
+  edge: ConceptEdge | null;
+}
+
+interface InlineNodeEditorState {
+  mode: 'create' | 'edit';
+  editingNodeId: string | null;
+  worldX: number;
+  worldY: number;
+  draft: NodeFromPdfRequest | null;
+  labelHtml: string;
+  summary: string;
+  colorHex: string;
+  shape: ConceptNodeShape;
+  fontSize: 'sm' | 'md' | 'lg';
+}
+
+interface InlineEdgeLabelEditorState {
+  edgeId: string;
+  worldX: number;
+  worldY: number;
+  labelHtml: string;
 }
 
 @Component({
   selector: 'app-concept-graph',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, RichNoteEditorComponent],
   template: `
-    <section class="graph-panel card">
+    <section #graphSection class="graph-panel card">
       <header class="graph-header no-print">
         <div class="graph-title-wrap">
           <span class="badge badge-emerald">Red Conceptual</span>
           <h3>Mapa de conceptos</h3>
-          <span class="graph-counts">{{ nodes().length }} nodos · {{ edges().length }} conexiones</span>
+          <span class="graph-counts">{{ nodes().length }} conceptos · {{ edges().length }} conexiones</span>
         </div>
 
         <div class="graph-header-actions">
-          <button
-            type="button"
-            class="btn btn-sm btn-emerald"
-            (click)="openBlankNodeForm()"
-          >
-            + Nuevo nodo
-          </button>
+          <div class="graph-tool-group" role="group" aria-label="Herramienta del mapa">
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="canvasTool() === 'select' && !spacePanning()"
+              (click)="canvasTool.set('select')"
+              title="Seleccionar, mover conceptos y arrastrar conectores"
+            >
+              Seleccionar
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="canvasTool() === 'pan' || spacePanning()"
+              (click)="canvasTool.set('pan')"
+              title="Desplazarse por el lienzo infinito con la mano (también puedes arrastrar el fondo vacío)"
+            >
+              ✋ Mover
+            </button>
+          </div>
+
+          <div class="graph-tool-group" role="group" aria-label="Zoom del mapa">
+            <button type="button" class="btn btn-sm" (click)="adjustZoom(-0.15)" title="Alejar">
+              −
+            </button>
+            <span class="graph-zoom-pct">{{ (zoom() * 100) | number: '1.0-0' }}%</span>
+            <button type="button" class="btn btn-sm" (click)="adjustZoom(0.15)" title="Acercar">
+              +
+            </button>
+            <button type="button" class="btn btn-sm" (click)="fitAllNodes()" title="Centrar todos los conceptos en pantalla">
+              Centrar
+            </button>
+          </div>
+
           <button
             type="button"
             class="btn btn-sm"
-            (click)="loadGraph()"
-            [disabled]="loading()"
+            [class.btn-primary]="showNodeOrigins()"
+            (click)="toggleNodeOrigins()"
+            title="Mostrar u ocultar las etiquetas de página de origen (PDF · pág. X) en los conceptos"
           >
-            Actualizar
+            {{ showNodeOrigins() ? 'Ocultar orígenes' : 'Mostrar orígenes' }}
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-sm btn-emerald"
+            (click)="openInlineCreateNode()"
+          >
+            + Nuevo concepto
           </button>
         </div>
       </header>
+
+      <div class="graph-tip-bar no-print">
+        @if (connectFromNodeId()) {
+          <span class="connect-mode-tip">
+            <strong>Modo conexión:</strong> haz clic sobre el concepto destino para conectar
+            (pulsa Esc para cancelar).
+          </span>
+          <button type="button" class="btn btn-sm" (click)="connectFromNodeId.set(null)">
+            Cancelar
+          </button>
+        } @else {
+          <span>
+            Arrastra el fondo para moverte por el mapa · Arrastra desde un punto azul hacia otro
+            concepto para conectar · Selecciona una conexión para mover sus puntas, curvarla o
+            cambiar su estilo · Doble clic en un concepto te lleva a su texto en el PDF · Clic
+            derecho abre opciones · Supr elimina.
+          </span>
+        }
+      </div>
 
       @if (errorMessage()) {
         <div class="graph-error">{{ errorMessage() }}</div>
       }
 
-      <!-- New Node Form (standalone or linked from PDF selection/annotation) -->
-      @if (showNewNodeForm()) {
-        <form class="node-form no-print" (ngSubmit)="submitNewNode()">
-          <div class="node-form-top">
-            <strong>
-              {{
-                activeDraft()
-                  ? 'Crear nodo desde PDF (pág. ' + activeDraft()!.sourcePageNumber + ')'
-                  : 'Crear nodo conceptual'
-              }}
-            </strong>
-            @if (activeDraft()) {
-              <span class="badge badge-primary">
-                Vinculado a pág. {{ activeDraft()!.sourcePageNumber }}
-              </span>
-            }
-          </div>
-
-          <div class="form-row">
-            <input
-              type="text"
-              class="input"
-              name="nodeLabel"
-              placeholder="Título corto del concepto (ej. Búsqueda binaria)"
-              [ngModel]="newNodeLabel()"
-              (ngModelChange)="newNodeLabel.set($event)"
-              required
-            />
-          </div>
-
-          <div class="form-row">
-            <textarea
-              class="textarea"
-              name="nodeSummary"
-              rows="2"
-              placeholder="Resumen o definición breve (opcional)"
-              [ngModel]="newNodeSummary()"
-              (ngModelChange)="newNodeSummary.set($event)"
-            ></textarea>
-          </div>
-
-          <div class="form-actions">
-            <button
-              type="submit"
-              class="btn btn-sm btn-emerald"
-              [disabled]="saving() || !newNodeLabel().trim()"
+      <!-- Infinite Interactive SVG Canvas + In-Place Floating Editors -->
+      <div
+        #canvasWrapper
+        class="svg-wrapper"
+        [class.is-panning]="isPanningCanvas()"
+        [class.pan-cursor]="canvasTool() === 'pan' || spacePanning()"
+      >
+        <svg
+          #graphSvg
+          class="graph-svg"
+          (pointerdown)="onCanvasPointerDown($event)"
+          (pointermove)="onSvgPointerMove($event)"
+          (pointerup)="onSvgPointerUp($event)"
+          (pointerleave)="onSvgPointerUp($event)"
+          (wheel)="onSvgWheel($event)"
+          (contextmenu)="onCanvasContextMenu($event)"
+        >
+          <defs>
+            <pattern
+              id="nodaria-infinite-grid"
+              [attr.x]="gridOffsetX()"
+              [attr.y]="gridOffsetY()"
+              [attr.width]="gridStep()"
+              [attr.height]="gridStep()"
+              patternUnits="userSpaceOnUse"
             >
-              Guardar nodo
-            </button>
-            <button type="button" class="btn btn-sm" (click)="cancelNewNodeForm()">
-              Cancelar
-            </button>
-          </div>
-        </form>
-      }
+              <circle cx="1.5" cy="1.5" r="1.15" class="grid-dot"></circle>
+            </pattern>
 
-      <!-- Interactive SVG Canvas -->
-      <div class="svg-wrapper">
-        @if (nodes().length === 0 && !loading()) {
-          <div class="graph-empty">
-            <p>
-              Todavía no hay nodos en esta lección. Selecciona texto o un diagrama en el PDF y
-              pulsa <strong>+ Nodo conceptual</strong>, o crea uno manualmente.
-            </p>
-          </div>
-        } @else {
-          <svg
-            #graphSvg
-            class="graph-svg"
-            viewBox="0 0 820 440"
-            preserveAspectRatio="xMidYMid meet"
-            (pointermove)="onSvgPointerMove($event)"
-            (pointerup)="onSvgPointerUp()"
-            (pointerleave)="onSvgPointerUp()"
-          >
-            <defs>
-              <marker
-                id="nodaria-arrow"
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="7"
-                markerHeight="7"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" class="edge-arrow"></path>
-              </marker>
-            </defs>
+            <!-- Context-stroke markers inherit each edge's exact color automatically! -->
+            <marker
+              id="nodaria-m-arrow"
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="context-stroke"></path>
+            </marker>
 
+            <marker
+              id="nodaria-m-open-arrow"
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="8"
+              markerHeight="8"
+              orient="auto-start-reverse"
+            >
+              <path
+                d="M 1 1.5 L 9 5 L 1 8.5"
+                fill="none"
+                stroke="context-stroke"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              ></path>
+            </marker>
+
+            <marker
+              id="nodaria-m-dot"
+              viewBox="0 0 10 10"
+              refX="5"
+              refY="5"
+              markerWidth="6.5"
+              markerHeight="6.5"
+            >
+              <circle cx="5" cy="5" r="3.6" fill="context-stroke"></circle>
+            </marker>
+
+            <marker
+              id="nodaria-m-diamond"
+              viewBox="0 0 12 12"
+              refX="6"
+              refY="6"
+              markerWidth="8"
+              markerHeight="8"
+              orient="auto-start-reverse"
+            >
+              <path d="M 1 6 L 6 1.5 L 11 6 L 6 10.5 z" fill="context-stroke"></path>
+            </marker>
+          </defs>
+
+          <rect
+            class="canvas-bg-rect"
+            x="0"
+            y="0"
+            width="100%"
+            height="100%"
+            fill="url(#nodaria-infinite-grid)"
+          ></rect>
+
+          <!-- Infinite World Viewport -->
+          <g [attr.transform]="'translate(' + panX() + ',' + panY() + ') scale(' + zoom() + ')'">
             <!-- Edges -->
             @for (item of renderedEdges(); track item.edge.id) {
-              <g class="edge-group">
-                <line
-                  [attr.x1]="item.x1"
-                  [attr.y1]="item.y1"
-                  [attr.x2]="item.x2"
-                  [attr.y2]="item.y2"
+              @let eStyle = getEdgeStyle(item.edge);
+              <g
+                class="edge-group"
+                [class.is-selected]="selectedEdgeId() === item.edge.id"
+                [class.is-related]="isEdgeRelated(item.edge.id)"
+                (click)="selectEdge(item.edge, $event)"
+                (dblclick)="openInlineEdgeLabelEditor(item.edge, $event)"
+                (contextmenu)="onEdgeContextMenu($event, item.edge)"
+              >
+                <path [attr.d]="item.pathD" class="edge-hit-path"></path>
+                <path
+                  [attr.d]="item.pathD"
                   class="edge-line"
-                  marker-end="url(#nodaria-arrow)"
-                ></line>
-                @if (item.edge.relationLabel) {
-                  <rect
-                    [attr.x]="item.midX - 48"
-                    [attr.y]="item.midY - 11"
-                    width="96"
-                    height="20"
-                    rx="10"
-                    class="edge-label-bg"
-                  ></rect>
-                  <text
-                    [attr.x]="item.midX"
-                    [attr.y]="item.midY + 3"
-                    text-anchor="middle"
-                    class="edge-label-text"
+                  [style.stroke]="eStyle.colorHex || null"
+                  [attr.stroke-dasharray]="getLineDashArray(eStyle.lineStyle)"
+                  [attr.marker-start]="markerUrl(eStyle.startMarker)"
+                  [attr.marker-end]="markerUrl(eStyle.endMarker)"
+                ></path>
+
+                <!-- Draggable & Formatted Edge Label ALWAYS glued onto the connection path -->
+                @if (item.edge.relationLabel || eStyle.labelHtml) {
+                  <g
+                    class="edge-label-group"
+                    [attr.transform]="'translate(' + item.labelX + ',' + item.labelY + ')'"
+                    (pointerdown)="onEdgeLabelPointerDown($event, item.edge)"
+                    (dblclick)="openInlineEdgeLabelEditor(item.edge, $event)"
                   >
-                    {{ truncate(item.edge.relationLabel, 14) }}
-                  </text>
+                    <foreignObject x="-78" y="-18" width="156" height="36" class="edge-label-fo">
+                      <div
+                        xmlns="http://www.w3.org/1999/xhtml"
+                        class="edge-label-pill"
+                        [class.is-selected]="selectedEdgeId() === item.edge.id"
+                        [innerHTML]="formatEdgeLabelHtml(item.edge)"
+                      ></div>
+                    </foreignObject>
+                  </g>
                 }
               </g>
             }
 
-            <!-- Nodes -->
+            <!-- Live Preview while dragging a new connection from a port -->
+            @if (pendingConnection(); as conn) {
+              <path
+                [attr.d]="buildCurvePath(conn.startX, conn.startY, conn.curX, conn.curY, 'curved', 0, 0)"
+                class="edge-preview-line"
+                marker-end="url(#nodaria-m-arrow)"
+              ></path>
+            }
+
+            <!-- Live Preview while re-attaching an existing edge tip -->
+            @if (endpointDrag(); as epDrag) {
+              @if (getEndpointDragCoords(epDrag); as coords) {
+                <path
+                  [attr.d]="buildCurvePath(coords.x1, coords.y1, coords.x2, coords.y2, 'curved', 0, 0)"
+                  class="edge-preview-line"
+                  marker-end="url(#nodaria-m-arrow)"
+                ></path>
+              }
+            }
+
+            <!-- Nodes (custom shapes, custom colors, rich formatted labels, 4 ports!) -->
             @for (node of nodes(); track node.id) {
+              @let nStyle = getNodeStyle(node);
               <g
                 class="node-group"
                 [class.is-selected]="selectedNodeId() === node.id"
+                [class.is-related]="isNodeRelated(node.id)"
                 [class.has-pdf-link]="node.sourcePageNumber !== null"
+                [class.is-connect-target]="
+                  pendingConnection()?.hoverTargetId === node.id ||
+                  endpointDrag()?.hoverNodeId === node.id ||
+                  (connectFromNodeId() !== null && connectFromNodeId() !== node.id)
+                "
                 [attr.transform]="'translate(' + getNodeX(node) + ',' + getNodeY(node) + ')'"
                 (pointerdown)="onNodePointerDown($event, node)"
+                (dblclick)="onNodeDblClick($event, node)"
+                (contextmenu)="onNodeContextMenu($event, node)"
               >
-                <rect
-                  x="-76"
-                  y="-28"
-                  width="152"
-                  height="56"
-                  rx="11"
-                  class="node-rect"
-                ></rect>
-                <text x="0" [attr.y]="node.sourcePageNumber !== null ? -3 : 4" text-anchor="middle" class="node-label">
-                  {{ truncate(node.label, 20) }}
-                </text>
-                @if (node.sourcePageNumber !== null) {
-                  <text x="0" y="16" text-anchor="middle" class="node-page-tag">
-                    PDF · pág. {{ node.sourcePageNumber }}
-                  </text>
+                @switch (nStyle.shape) {
+                  @case ('rect') {
+                    <rect
+                      x="-86"
+                      y="-32"
+                      width="172"
+                      height="64"
+                      rx="2"
+                      class="node-shape"
+                      [style.fill]="nStyle.colorHex || null"
+                    ></rect>
+                  }
+                  @case ('pill') {
+                    <rect
+                      x="-90"
+                      y="-32"
+                      width="180"
+                      height="64"
+                      rx="32"
+                      class="node-shape"
+                      [style.fill]="nStyle.colorHex || null"
+                    ></rect>
+                  }
+                  @case ('ellipse') {
+                    <ellipse
+                      cx="0"
+                      cy="0"
+                      rx="92"
+                      ry="36"
+                      class="node-shape"
+                      [style.fill]="nStyle.colorHex || null"
+                    ></ellipse>
+                  }
+                  @case ('diamond') {
+                    <polygon
+                      points="0,-42 102,0 0,42 -102,0"
+                      class="node-shape"
+                      [style.fill]="nStyle.colorHex || null"
+                    ></polygon>
+                  }
+                  @case ('hexagon') {
+                    <polygon
+                      points="-72,-34 72,-34 94,0 72,34 -72,34 -94,0"
+                      class="node-shape"
+                      [style.fill]="nStyle.colorHex || null"
+                    ></polygon>
+                  }
+                  @default {
+                    <rect
+                      x="-86"
+                      y="-32"
+                      width="172"
+                      height="64"
+                      rx="12"
+                      class="node-shape"
+                      [style.fill]="nStyle.colorHex || null"
+                    ></rect>
+                  }
                 }
+
+                <!-- Rich WYSIWYG label rendered directly inside the node -->
+                <foreignObject x="-74" y="-26" width="148" height="52" class="node-label-fo">
+                  <div
+                    xmlns="http://www.w3.org/1999/xhtml"
+                    class="node-label-box"
+                    [class.has-custom-bg]="!!nStyle.colorHex"
+                    [class.font-sm]="nStyle.fontSize === 'sm'"
+                    [class.font-lg]="nStyle.fontSize === 'lg'"
+                  >
+                    <div
+                      class="node-rich-title"
+                      [innerHTML]="formatNodeLabelHtml(node)"
+                    ></div>
+                    @if (showNodeOrigins() && node.sourcePageNumber !== null) {
+                      <div class="node-page-badge">PDF · pág. {{ node.sourcePageNumber }}</div>
+                    }
+                  </div>
+                </foreignObject>
+
+                <!-- 4 Connection Ports (drag from any port to connect) -->
+                <circle
+                  cx="0"
+                  [attr.cy]="getPortOffset(nStyle.shape, 'top').y"
+                  r="6"
+                  class="node-port"
+                  (pointerdown)="onPortPointerDown($event, node, 'top')"
+                >
+                  <title>Arrastra hacia otro concepto para conectar</title>
+                </circle>
+                <circle
+                  [attr.cx]="getPortOffset(nStyle.shape, 'right').x"
+                  cy="0"
+                  r="6"
+                  class="node-port"
+                  (pointerdown)="onPortPointerDown($event, node, 'right')"
+                >
+                  <title>Arrastra hacia otro concepto para conectar</title>
+                </circle>
+                <circle
+                  cx="0"
+                  [attr.cy]="getPortOffset(nStyle.shape, 'bottom').y"
+                  r="6"
+                  class="node-port"
+                  (pointerdown)="onPortPointerDown($event, node, 'bottom')"
+                >
+                  <title>Arrastra hacia otro concepto para conectar</title>
+                </circle>
+                <circle
+                  [attr.cx]="getPortOffset(nStyle.shape, 'left').x"
+                  cy="0"
+                  r="6"
+                  class="node-port"
+                  (pointerdown)="onPortPointerDown($event, node, 'left')"
+                >
+                  <title>Arrastra hacia otro concepto para conectar</title>
+                </circle>
               </g>
             }
-          </svg>
-        }
-      </div>
 
-      <!-- Connect Nodes Bar -->
-      @if (nodes().length >= 2) {
-        <form class="edge-creator no-print" (ngSubmit)="submitNewEdge()">
-          <select
-            class="select"
-            name="fromNodeId"
-            [ngModel]="edgeFromId()"
-            (ngModelChange)="edgeFromId.set($event)"
-            required
-          >
-            <option value="">Origen...</option>
-            @for (node of nodes(); track node.id) {
-              <option [value]="node.id">{{ node.label }}</option>
-            }
-          </select>
-
-          <input
-            type="text"
-            class="input relation-input"
-            name="relationLabel"
-            placeholder="Relación (ej. usa, depende de)"
-            [ngModel]="edgeRelation()"
-            (ngModelChange)="edgeRelation.set($event)"
-          />
-
-          <select
-            class="select"
-            name="toNodeId"
-            [ngModel]="edgeToId()"
-            (ngModelChange)="edgeToId.set($event)"
-            required
-          >
-            <option value="">Destino...</option>
-            @for (node of nodes(); track node.id) {
-              <option [value]="node.id">{{ node.label }}</option>
-            }
-          </select>
-
-          <button
-            type="submit"
-            class="btn btn-sm btn-primary"
-            [disabled]="saving() || !edgeFromId() || !edgeToId() || edgeFromId() === edgeToId()"
-          >
-            Conectar
-          </button>
-        </form>
-      }
-
-      <!-- Selected Node Inspector -->
-      @if (selectedNode(); as current) {
-        <div class="node-inspector no-print">
-          <div class="inspector-header">
-            <div>
-              <strong>{{ current.label }}</strong>
-              @if (current.sourcePageNumber !== null) {
-                <button
-                  type="button"
-                  class="btn btn-sm btn-primary jump-btn"
-                  (click)="emitJumpToPage(current)"
+            <!-- TOPMOST LAYER: Draggable Endpoint Tips & Bend Handle rendered ABOVE all nodes! -->
+            @if (selectedRenderedEdge(); as selItem) {
+              <g class="selected-edge-handles-layer">
+                <circle
+                  [attr.cx]="selItem.startHandleX"
+                  [attr.cy]="selItem.startHandleY"
+                  r="8.5"
+                  class="edge-tip-handle is-start"
+                  (pointerdown)="onEdgeTipPointerDown($event, selItem.edge, 'start')"
                 >
-                  Ir a pág. {{ current.sourcePageNumber }} del PDF
-                </button>
-              }
-            </div>
-            <button
-              type="button"
-              class="btn btn-sm btn-danger"
-              (click)="deleteNode(current)"
-            >
-              Eliminar nodo
-            </button>
-          </div>
+                  <title>Arrastra esta punta para mover el inicio a otro lado o a otro concepto</title>
+                </circle>
+                <circle
+                  [attr.cx]="selItem.endHandleX"
+                  [attr.cy]="selItem.endHandleY"
+                  r="8.5"
+                  class="edge-tip-handle is-end"
+                  (pointerdown)="onEdgeTipPointerDown($event, selItem.edge, 'end')"
+                >
+                  <title>Arrastra esta punta para mover el destino a otro lado o a otro concepto</title>
+                </circle>
+                <rect
+                  [attr.x]="selItem.bendX - 6"
+                  [attr.y]="selItem.bendY - 6"
+                  width="12"
+                  height="12"
+                  rx="2.5"
+                  [attr.transform]="'rotate(45 ' + selItem.bendX + ' ' + selItem.bendY + ')'"
+                  class="edge-bend-handle"
+                  (pointerdown)="onEdgeBendPointerDown($event, selItem.edge)"
+                >
+                  <title>Arrastra para curvar o reacomodar la trayectoria</title>
+                </rect>
+              </g>
+            }
+          </g>
+        </svg>
 
-          <div class="inspector-edit-row">
-            <input
-              type="text"
-              class="input"
-              [ngModel]="editNodeLabel()"
-              (ngModelChange)="editNodeLabel.set($event)"
-              placeholder="Etiqueta del nodo"
-            />
-            <textarea
-              class="textarea"
-              rows="2"
-              [ngModel]="editNodeSummary()"
-              (ngModelChange)="editNodeSummary.set($event)"
-              placeholder="Resumen o nota del concepto"
-            ></textarea>
-            <div class="inspector-actions">
+        <!-- Floating Edge Style Popover positioned RIGHT NEAR the Selected Connection! -->
+        @if (showEdgeStylePopover() && selectedRenderedEdge(); as selItem) {
+          @let selEdge = selItem.edge;
+          @let eStyle = getEdgeStyle(selEdge);
+          @let popPos = worldToCanvasPercentOrPx(selItem.bendX, selItem.bendY - 75, 340, 170);
+          <div
+            class="inline-edge-style-popover card no-print"
+            [style.left.px]="popPos.x"
+            [style.top.px]="popPos.y"
+            (pointerdown)="$event.stopPropagation()"
+            (click)="$event.stopPropagation()"
+          >
+            <div class="inline-editor-header">
+              <strong>Formato de conexión</strong>
               <button
                 type="button"
-                class="btn btn-sm btn-primary"
-                [disabled]="saving() || !editNodeLabel().trim()"
-                (click)="saveSelectedNodeEdits(current)"
+                class="inline-close-btn"
+                (click)="showEdgeStylePopover.set(false)"
+                title="Cerrar ventana"
               >
-                Guardar cambios
+                ×
+              </button>
+            </div>
+
+            <div class="edge-pop-row">
+              <div class="edge-bar-group">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="eStyle.curveType === 'curved'"
+                  (click)="updateEdgeStyle(selEdge, { curveType: 'curved' })"
+                >
+                  Curva
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="eStyle.curveType === 'straight'"
+                  (click)="updateEdgeStyle(selEdge, { curveType: 'straight' })"
+                >
+                  Recta
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="eStyle.curveType === 'orthogonal'"
+                  (click)="updateEdgeStyle(selEdge, { curveType: 'orthogonal' })"
+                >
+                  Codo
+                </button>
+              </div>
+
+              <div class="edge-bar-group">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="eStyle.lineStyle === 'solid'"
+                  (click)="updateEdgeStyle(selEdge, { lineStyle: 'solid' })"
+                >
+                  Llena
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="eStyle.lineStyle === 'dashed'"
+                  (click)="updateEdgeStyle(selEdge, { lineStyle: 'dashed' })"
+                >
+                  Guiones
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="eStyle.lineStyle === 'dotted'"
+                  (click)="updateEdgeStyle(selEdge, { lineStyle: 'dotted' })"
+                >
+                  Punteada
+                </button>
+              </div>
+            </div>
+
+            <div class="edge-pop-row">
+              <label class="edge-select-wrap">
+                <span>Inicio:</span>
+                <select
+                  class="select edge-mini-select"
+                  [ngModel]="eStyle.startMarker"
+                  (ngModelChange)="updateEdgeStyle(selEdge, { startMarker: $event })"
+                >
+                  <option value="none">Ninguna</option>
+                  <option value="arrow">Flecha</option>
+                  <option value="open_arrow">Flecha abierta</option>
+                  <option value="dot">Círculo</option>
+                  <option value="diamond">Rombo</option>
+                </select>
+              </label>
+
+              <label class="edge-select-wrap">
+                <span>Fin:</span>
+                <select
+                  class="select edge-mini-select"
+                  [ngModel]="eStyle.endMarker"
+                  (ngModelChange)="updateEdgeStyle(selEdge, { endMarker: $event })"
+                >
+                  <option value="arrow">Flecha</option>
+                  <option value="open_arrow">Flecha abierta</option>
+                  <option value="dot">Círculo</option>
+                  <option value="diamond">Rombo</option>
+                  <option value="none">Ninguna</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="edge-pop-row">
+              <div class="edge-bar-group">
+                @for (c of edgeColors; track c) {
+                  <button
+                    type="button"
+                    class="color-dot-sm"
+                    [style.backgroundColor]="c"
+                    [class.active]="(eStyle.colorHex || '') === c"
+                    (click)="updateEdgeStyle(selEdge, { colorHex: c })"
+                    [title]="'Color de conexión'"
+                  ></button>
+                }
+              </div>
+
+              <div class="edge-bar-group">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  (click)="reverseEdgeDirection(selEdge)"
+                  title="Intercambiar puntas"
+                >
+                  ⇄ Invertir
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  (click)="openInlineEdgeLabelEditor(selEdge)"
+                >
+                  Etiqueta
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-danger"
+                  (click)="deleteEdge(selEdge)"
+                >
+                  Eliminar
+                </button>
+              </div>
+            </div>
+          </div>
+        }
+
+        <!-- In-Place Floating WYSIWYG Node Creator / Editor right on the Canvas! -->
+        @if (inlineNodeEditor(); as editor) {
+          @let pos = worldToCanvasPercentOrPx(editor.worldX, editor.worldY, 320, 290);
+          <div
+            class="inline-canvas-editor card no-print"
+            [style.left.px]="pos.x"
+            [style.top.px]="pos.y"
+            (pointerdown)="$event.stopPropagation()"
+            (click)="$event.stopPropagation()"
+          >
+            <div class="inline-editor-header">
+              <strong>
+                {{
+                  editor.mode === 'create'
+                    ? editor.draft
+                      ? 'Nuevo concepto (pág. ' + editor.draft.sourcePageNumber + ')'
+                      : 'Nuevo concepto en el mapa'
+                    : 'Editar concepto'
+                }}
+              </strong>
+              <button type="button" class="inline-close-btn" (click)="closeInlineNodeEditor()">
+                ×
+              </button>
+            </div>
+
+            <!-- Live visual preview mimicking how the node will look! -->
+            <div
+              class="node-live-preview"
+              [class]="'node-live-preview shape-' + editor.shape"
+              [class.has-custom-bg]="!!editor.colorHex"
+              [class.font-sm]="editor.fontSize === 'sm'"
+              [class.font-lg]="editor.fontSize === 'lg'"
+              [style.backgroundColor]="editor.colorHex || null"
+            >
+              <div
+                class="preview-text"
+                [innerHTML]="formatHtmlPreview(editor.labelHtml, 'Vista previa del concepto')"
+              ></div>
+            </div>
+
+            <!-- Duplicate Conflict Notice inside the inline editor -->
+            @if (duplicateConflict(); as conflict) {
+              <div class="inline-dup-alert">
+                <span>Ya existe <strong>“{{ conflict.existingNode.label }}”</strong>.</span>
+                <div class="inline-dup-actions">
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    (click)="goToExistingDuplicate(conflict.existingNode)"
+                  >
+                    Ir al existente
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-emerald"
+                    (click)="saveInlineNodeEditor(true)"
+                  >
+                    Crear duplicado
+                  </button>
+                </div>
+              </div>
+            }
+
+            <!-- Node Color & Shape Pickers -->
+            <div class="node-style-controls">
+              <div class="style-palette-row">
+                <span class="style-mini-label">Color:</span>
+                <button
+                  type="button"
+                  class="color-dot-sm is-default-dot"
+                  [class.active]="!editor.colorHex"
+                  (click)="patchInlineNodeEditor({ colorHex: '' })"
+                  title="Color por defecto del tema"
+                ></button>
+                @for (color of nodeColors; track color) {
+                  <button
+                    type="button"
+                    class="color-dot-sm"
+                    [style.backgroundColor]="color"
+                    [class.active]="editor.colorHex === color"
+                    (click)="patchInlineNodeEditor({ colorHex: color })"
+                  ></button>
+                }
+              </div>
+
+              <div class="style-shapes-row">
+                <span class="style-mini-label">Forma:</span>
+                @for (sh of nodeShapes; track sh.id) {
+                  <button
+                    type="button"
+                    class="shape-btn"
+                    [class.active]="editor.shape === sh.id"
+                    (click)="patchInlineNodeEditor({ shape: sh.id })"
+                    [title]="sh.label"
+                  >
+                    {{ sh.icon }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <!-- WYSIWYG Rich Editor for the Node Title -->
+            <app-rich-note-editor
+              [value]="editor.labelHtml"
+              [fontSize]="editor.fontSize"
+              [showList]="false"
+              [singleLine]="true"
+              [compact]="true"
+              placeholder="Escribe el nombre del concepto…"
+              (valueChange)="patchInlineNodeEditor({ labelHtml: $event }); duplicateConflict.set(null)"
+              (fontSizeChange)="patchInlineNodeEditor({ fontSize: $event })"
+              (commit)="saveInlineNodeEditor(false)"
+              (cancel)="closeInlineNodeEditor()"
+            />
+
+            <textarea
+              class="textarea inline-summary-input"
+              rows="2"
+              placeholder="Nota o resumen breve (opcional)"
+              [ngModel]="editor.summary"
+              (ngModelChange)="patchInlineNodeEditor({ summary: $event })"
+            ></textarea>
+
+            <div class="inline-editor-footer">
+              <button type="button" class="btn btn-sm" (click)="closeInlineNodeEditor()">
+                Cancelar
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-emerald"
+                [disabled]="saving() || !hasPlainText(editor.labelHtml)"
+                (click)="saveInlineNodeEditor(false)"
+              >
+                {{ editor.mode === 'create' ? 'Crear concepto' : 'Guardar cambios' }}
               </button>
             </div>
           </div>
-        </div>
-      }
+        }
 
-      <!-- Edges List -->
-      @if (renderedEdges().length > 0) {
-        <div class="edges-list no-print">
-          <span class="edges-list-title">Conexiones:</span>
-          <div class="edges-chips">
-            @for (item of renderedEdges(); track item.edge.id) {
-              <span class="edge-chip">
-                <span>{{ item.fromLabel }}</span>
-                <strong class="edge-chip-rel">→ {{ item.edge.relationLabel || 'relacionado con' }} →</strong>
-                <span>{{ item.toLabel }}</span>
-                <button
-                  type="button"
-                  class="chip-delete"
-                  (click)="deleteEdge(item.edge)"
-                  aria-label="Eliminar conexión"
-                >
-                  ×
-                </button>
-              </span>
-            }
+        <!-- In-Place Floating WYSIWYG Edge Label Editor right on the Connection! -->
+        @if (inlineEdgeEditor(); as edgeEd) {
+          @let pos = worldToCanvasPercentOrPx(edgeEd.worldX, edgeEd.worldY, 270, 145);
+          <div
+            class="inline-edge-editor card no-print"
+            [style.left.px]="pos.x"
+            [style.top.px]="pos.y"
+            (pointerdown)="$event.stopPropagation()"
+            (click)="$event.stopPropagation()"
+          >
+            <div class="inline-editor-header">
+              <strong>Etiqueta de la relación</strong>
+              <button type="button" class="inline-close-btn" (click)="inlineEdgeEditor.set(null)">
+                ×
+              </button>
+            </div>
+            <app-rich-note-editor
+              [value]="edgeEd.labelHtml"
+              [showList]="false"
+              [showFontSize]="false"
+              [singleLine]="true"
+              [compact]="true"
+              placeholder="Ej. usa, depende de, optimiza…"
+              (valueChange)="patchInlineEdgeEditor($event)"
+              (commit)="saveInlineEdgeLabel()"
+              (cancel)="inlineEdgeEditor.set(null)"
+            />
+            <div class="inline-editor-footer">
+              <button type="button" class="btn btn-sm" (click)="inlineEdgeEditor.set(null)">
+                Cancelar
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                [disabled]="saving()"
+                (click)="saveInlineEdgeLabel()"
+              >
+                Guardar
+              </button>
+            </div>
           </div>
+        }
+
+        @if (nodes().length === 0 && !loading() && !inlineNodeEditor()) {
+          <div class="graph-empty-overlay">
+            <p>
+              Todavía no hay conceptos en este mapa. Selecciona texto en el PDF y pulsa
+              <strong>+ Nodo conceptual</strong>, o haz clic derecho aquí para crear uno.
+            </p>
+          </div>
+        }
+      </div>
+
+      <!-- Context Menu (Right-click on Node, Edge, or Empty Canvas) -->
+      @if (contextMenu(); as menu) {
+        <div
+          class="graph-context-menu no-print"
+          [style.left.px]="menu.x"
+          [style.top.px]="menu.y"
+          (click)="$event.stopPropagation()"
+          (contextmenu)="$event.preventDefault()"
+        >
+          @if (menu.node; as n) {
+            <div class="ctx-header">
+              <strong>{{ truncate(n.label, 28) }}</strong>
+            </div>
+            <button type="button" class="ctx-item" (click)="openInlineEditNode(n); closeContextMenu()">
+              Editar concepto, color y forma
+            </button>
+            @if (n.sourcePageNumber !== null) {
+              <button type="button" class="ctx-item" (click)="emitJumpToPage(n); closeContextMenu()">
+                Ir al origen en el PDF (p. {{ n.sourcePageNumber }})
+              </button>
+            }
+            <button type="button" class="ctx-item" (click)="startClickConnectMode(n); closeContextMenu()">
+              Conectar con otro concepto…
+            </button>
+            <button type="button" class="ctx-item" (click)="duplicateNode(n); closeContextMenu()">
+              Duplicar concepto
+            </button>
+            <div class="ctx-divider"></div>
+            <button type="button" class="ctx-item ctx-danger" (click)="requestDeleteNode(n); closeContextMenu()">
+              Eliminar concepto
+            </button>
+          } @else if (menu.edge) {
+            @let e = menu.edge!;
+            <div class="ctx-header">
+              <strong>Conexión</strong>
+            </div>
+            <button type="button" class="ctx-item" (click)="showEdgeStylePopover.set(true); closeContextMenu()">
+              Formato de conexión y puntas
+            </button>
+            <button type="button" class="ctx-item" (click)="openInlineEdgeLabelEditor(e); closeContextMenu()">
+              Editar etiqueta de relación
+            </button>
+            <button type="button" class="ctx-item" (click)="reverseEdgeDirection(e); closeContextMenu()">
+              ⇄ Invertir dirección
+            </button>
+            <button type="button" class="ctx-item" (click)="resetEdgeShape(e); closeContextMenu()">
+              Restablecer curvatura y posición
+            </button>
+            <div class="ctx-divider"></div>
+            <button type="button" class="ctx-item ctx-danger" (click)="deleteEdge(e); closeContextMenu()">
+              Eliminar conexión
+            </button>
+          } @else {
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="openInlineCreateNodeAt(menu.worldX, menu.worldY); closeContextMenu()"
+            >
+              + Crear concepto aquí
+            </button>
+            <button type="button" class="ctx-item" (click)="fitAllNodes(); closeContextMenu()">
+              Centrar todo el mapa
+            </button>
+          }
         </div>
       }
     </section>
@@ -349,16 +949,55 @@ interface RenderEdge {
 })
 export class ConceptGraphComponent implements OnChanges {
   private readonly graphApi = inject(GraphApiService);
+  private readonly annotationApi = inject(AnnotationApiService);
   private readonly mascot = inject(MascotService);
+  private readonly dialog = inject(NodariaDialogService);
+  private readonly sanitizer = inject(DomSanitizer);
+  readonly studyLink = inject(StudyLinkService);
 
   @Input({ required: true }) lessonId!: string;
   @Input() pendingNodeDraft: NodeFromPdfRequest | null = null;
   @Input() refreshToken = 0;
 
   @Output() draftConsumed = new EventEmitter<void>();
-  @Output() jumpToPdfPage = new EventEmitter<{ blockId: string | null; pageNumber: number }>();
+  @Output() jumpToPdfPage = new EventEmitter<{
+    blockId: string | null;
+    pageNumber: number;
+    annotationId: string | null;
+    nodeId: string;
+  }>();
 
+  @ViewChild('graphSection') sectionRef?: ElementRef<HTMLElement>;
   @ViewChild('graphSvg') svgRef?: ElementRef<SVGSVGElement>;
+  @ViewChild('canvasWrapper') wrapperRef?: ElementRef<HTMLDivElement>;
+
+  readonly nodeColors = [
+    '#FEF08A',
+    '#BFDBFE',
+    '#BBF7D0',
+    '#FBCFE8',
+    '#FED7AA',
+    '#DDD6FE',
+    '#E2E8F0',
+  ];
+
+  readonly edgeColors = [
+    '#64748B',
+    '#2563EB',
+    '#059669',
+    '#DC2626',
+    '#EA580C',
+    '#7C3AED',
+  ];
+
+  readonly nodeShapes: Array<{ id: ConceptNodeShape; label: string; icon: string }> = [
+    { id: 'rounded', label: 'Redondeado', icon: '▢' },
+    { id: 'rect', label: 'Rectángulo', icon: '▭' },
+    { id: 'pill', label: 'Cápsula', icon: '⬭' },
+    { id: 'ellipse', label: 'Óvalo', icon: '◯' },
+    { id: 'diamond', label: 'Rombo', icon: '◇' },
+    { id: 'hexagon', label: 'Hexágono', icon: '⬡' },
+  ];
 
   readonly nodes = signal<ConceptNode[]>([]);
   readonly edges = signal<ConceptEdge[]>([]);
@@ -366,22 +1005,49 @@ export class ConceptGraphComponent implements OnChanges {
   readonly saving = signal(false);
   readonly errorMessage = signal<string | null>(null);
 
-  readonly showNewNodeForm = signal(false);
-  readonly activeDraft = signal<NodeFromPdfRequest | null>(null);
-  readonly newNodeLabel = signal('');
-  readonly newNodeSummary = signal('');
+  // Infinite Canvas Viewport state
+  readonly panX = signal(40);
+  readonly panY = signal(30);
+  readonly zoom = signal(1.0);
+  readonly canvasTool = signal<'select' | 'pan'>('select');
+  readonly spacePanning = signal(false);
+  readonly isPanningCanvas = signal(false);
 
-  readonly edgeFromId = signal('');
-  readonly edgeToId = signal('');
-  readonly edgeRelation = signal('');
+  readonly gridStep = computed(() => Math.max(12, 24 * this.zoom()));
+  readonly gridOffsetX = computed(
+    () => ((this.panX() % this.gridStep()) + this.gridStep()) % this.gridStep(),
+  );
+  readonly gridOffsetY = computed(
+    () => ((this.panY() % this.gridStep()) + this.gridStep()) % this.gridStep(),
+  );
 
+  // Selection & In-Place Editors
   readonly selectedNodeId = signal<string | null>(null);
-  readonly editNodeLabel = signal('');
-  readonly editNodeSummary = signal('');
+  readonly selectedEdgeId = signal<string | null>(null);
+  readonly showEdgeStylePopover = signal(false);
+  readonly showNodeOrigins = signal<boolean>(this.readShowOriginsPref());
+  readonly inlineNodeEditor = signal<InlineNodeEditorState | null>(null);
+  readonly inlineEdgeEditor = signal<InlineEdgeLabelEditorState | null>(null);
+  readonly duplicateConflict = signal<{ existingNode: ConceptNode } | null>(null);
+
+  readonly pendingConnection = signal<PendingConnectionDrag | null>(null);
+  readonly endpointDrag = signal<EdgeEndpointDrag | null>(null);
+  readonly connectFromNodeId = signal<string | null>(null);
+  readonly contextMenu = signal<GraphContextMenuState | null>(null);
 
   readonly selectedNode = computed(() => {
     const id = this.selectedNodeId();
     return id ? (this.nodes().find((n) => n.id === id) ?? null) : null;
+  });
+
+  readonly selectedEdge = computed(() => {
+    const id = this.selectedEdgeId();
+    return id ? (this.edges().find((e) => e.id === id) ?? null) : null;
+  });
+
+  readonly selectedRenderedEdge = computed(() => {
+    const id = this.selectedEdgeId();
+    return id ? (this.renderedEdges().find((r) => r.edge.id === id) ?? null) : null;
   });
 
   readonly renderedEdges = computed<RenderEdge[]>(() => {
@@ -394,34 +1060,60 @@ export class ConceptGraphComponent implements OnChanges {
     for (const edge of this.edges()) {
       const from = nodeMap.get(edge.fromNodeId);
       const to = nodeMap.get(edge.toNodeId);
-      if (!from || !to) {
-        continue;
-      }
+      if (!from || !to) continue;
 
-      const fx = this.getNodeX(from);
-      const fy = this.getNodeY(from);
-      const tx = this.getNodeX(to);
-      const ty = this.getNodeY(to);
-
-      const dx = tx - fx;
-      const dy = ty - fy;
-      const dist = Math.hypot(dx, dy) || 1;
-      const startPad = 42;
-      const endPad = 48;
-
-      const x1 = fx + (dx / dist) * Math.min(startPad, dist / 2);
-      const y1 = fy + (dy / dist) * Math.min(startPad, dist / 2);
-      const x2 = tx - (dx / dist) * Math.min(endPad, dist / 2);
-      const y2 = ty - (dy / dist) * Math.min(endPad, dist / 2);
-
-      result.push({
-        edge,
+      const style = this.getEdgeStyle(edge);
+      const { x1, y1, x2, y2 } = this.computeEdgeEndpoints(from, to, style);
+      const bendOffsetX = style.controlOffsetX ?? 0;
+      const bendOffsetY = style.controlOffsetY ?? 0;
+      const curveType = style.curveType ?? 'curved';
+      const pathD = this.buildCurvePath(
         x1,
         y1,
         x2,
         y2,
-        midX: (x1 + x2) / 2,
-        midY: (y1 + y2) / 2,
+        curveType,
+        bendOffsetX,
+        bendOffsetY,
+      );
+
+      const midX = (x1 + x2) / 2;
+      const midY = (y1 + y2) / 2;
+      const bendX = midX + bendOffsetX;
+      const bendY = midY + bendOffsetY;
+
+      // Label is ALWAYS mathematically glued onto the connection path at parameter labelT ∈ [0.15, 0.85]
+      const labelT = Math.max(0.15, Math.min(0.85, style.labelT ?? 0.5));
+      const labelPt = this.pointOnEdgePath(
+        x1,
+        y1,
+        x2,
+        y2,
+        curveType,
+        bendOffsetX,
+        bendOffsetY,
+        labelT,
+      );
+
+      // Place start/end tip handles slightly along the line so they sit cleanly clear of node borders
+      const startPt = this.pointOnEdgePath(x1, y1, x2, y2, curveType, bendOffsetX, bendOffsetY, 0.04);
+      const endPt = this.pointOnEdgePath(x1, y1, x2, y2, curveType, bendOffsetX, bendOffsetY, 0.96);
+
+      result.push({
+        edge,
+        pathD,
+        x1,
+        y1,
+        x2,
+        y2,
+        startHandleX: startPt.x,
+        startHandleY: startPt.y,
+        endHandleX: endPt.x,
+        endHandleY: endPt.y,
+        bendX,
+        bendY,
+        labelX: labelPt.x,
+        labelY: labelPt.y,
         fromLabel: from.label,
         toLabel: to.label,
       });
@@ -431,7 +1123,11 @@ export class ConceptGraphComponent implements OnChanges {
   });
 
   private loadedLessonId: string | null = null;
-  private dragState: {
+  private lastFocusToken = 0;
+  private lastNodeSyncToken = 0;
+  private lastNodeDeleteToken = 0;
+
+  private nodeDragState: {
     nodeId: string;
     startClientX: number;
     startClientY: number;
@@ -440,27 +1136,135 @@ export class ConceptGraphComponent implements OnChanges {
     moved: boolean;
   } | null = null;
 
+  private canvasPanState: {
+    startClientX: number;
+    startClientY: number;
+    origPanX: number;
+    origPanY: number;
+    moved: boolean;
+  } | null = null;
+
+  private edgeBendDragState: {
+    edgeId: string;
+    startClientX: number;
+    startClientY: number;
+    origOffsetX: number;
+    origOffsetY: number;
+    moved: boolean;
+  } | null = null;
+
+  private edgeLabelDragState: {
+    edgeId: string;
+    moved: boolean;
+  } | null = null;
+
+  constructor() {
+    effect(
+      () => {
+        const req = this.studyLink.graphFocusRequest();
+        if (!req || req.token === this.lastFocusToken) return;
+        this.lastFocusToken = req.token;
+        const target = this.nodes().find((n) => n.id === req.nodeId);
+        if (target) {
+          this.selectNode(target, false);
+          this.centerOnNode(target);
+          setTimeout(() => {
+            this.sectionRef?.nativeElement.scrollIntoView({
+              behavior: 'smooth',
+              block: 'center',
+            });
+          }, 40);
+        }
+      },
+      { allowSignalWrites: true },
+    );
+
+    effect(
+      () => {
+        const synced = this.studyLink.nodeSynced();
+        if (!synced || synced.token === this.lastNodeSyncToken) return;
+        this.lastNodeSyncToken = synced.token;
+        const updated = synced.node;
+        if (this.nodes().some((n) => n.id === updated.id)) {
+          this.nodes.set(this.nodes().map((n) => (n.id === updated.id ? updated : n)));
+        }
+      },
+      { allowSignalWrites: true },
+    );
+
+    effect(
+      () => {
+        const del = this.studyLink.nodeDeleted();
+        if (!del || del.token === this.lastNodeDeleteToken) return;
+        this.lastNodeDeleteToken = del.token;
+        this.nodes.set(this.nodes().filter((n) => n.id !== del.nodeId));
+        this.edges.set(
+          this.edges().filter(
+            (e) => e.fromNodeId !== del.nodeId && e.toNodeId !== del.nodeId,
+          ),
+        );
+        if (this.selectedNodeId() === del.nodeId) {
+          this.selectedNodeId.set(null);
+        }
+      },
+      { allowSignalWrites: true },
+    );
+  }
+
+  @HostListener('window:keydown', ['$event'])
+  onWindowKeyDown(event: KeyboardEvent): void {
+    const isTyping = this.isEditableTarget(event.target);
+
+    if (event.key === 'Escape') {
+      this.closeContextMenu();
+      this.connectFromNodeId.set(null);
+      this.pendingConnection.set(null);
+      this.endpointDrag.set(null);
+      this.inlineEdgeEditor.set(null);
+      return;
+    }
+
+    if ((event.key === 'Delete' || event.key === 'Backspace') && !isTyping) {
+      const selNode = this.selectedNode();
+      if (selNode) {
+        event.preventDefault();
+        void this.requestDeleteNode(selNode);
+        return;
+      }
+      const selEdge = this.selectedEdge();
+      if (selEdge) {
+        event.preventDefault();
+        this.deleteEdge(selEdge);
+      }
+    }
+  }
+
+  @HostListener('window:click')
+  onWindowClick(): void {
+    if (this.contextMenu()) {
+      this.closeContextMenu();
+    }
+  }
+
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['lessonId'] && this.lessonId && this.lessonId !== this.loadedLessonId) {
       this.loadedLessonId = this.lessonId;
       this.selectedNodeId.set(null);
+      this.selectedEdgeId.set(null);
+      this.inlineNodeEditor.set(null);
+      this.inlineEdgeEditor.set(null);
       this.loadGraph();
     } else if (changes['refreshToken'] && this.refreshToken > 0 && this.lessonId) {
       this.loadGraph();
     }
 
     if (changes['pendingNodeDraft'] && this.pendingNodeDraft) {
-      this.activeDraft.set(this.pendingNodeDraft);
-      this.newNodeLabel.set(this.pendingNodeDraft.suggestedLabel);
-      this.newNodeSummary.set(this.pendingNodeDraft.suggestedSummary);
-      this.showNewNodeForm.set(true);
+      this.openInlineCreateNodeFromDraft(this.pendingNodeDraft);
     }
   }
 
   loadGraph(): void {
-    if (!this.lessonId) {
-      return;
-    }
+    if (!this.lessonId) return;
     this.loading.set(true);
     this.errorMessage.set(null);
 
@@ -468,107 +1272,573 @@ export class ConceptGraphComponent implements OnChanges {
       next: (graph) => {
         this.nodes.set(graph.nodes);
         this.edges.set(graph.edges);
+        this.studyLink.setGraphSnapshot(graph.nodes, graph.edges);
         this.loading.set(false);
+        if (graph.nodes.length > 0) {
+          setTimeout(() => this.fitAllNodes(), 0);
+        }
       },
       error: (err) => {
-        this.errorMessage.set(err?.error?.error ?? 'No se pudo cargar la red conceptual.');
+        this.errorMessage.set(err?.error?.error ?? 'No se pudo cargar el mapa de conceptos.');
         this.loading.set(false);
       },
     });
   }
 
-  openBlankNodeForm(): void {
-    this.activeDraft.set(null);
-    this.newNodeLabel.set('');
-    this.newNodeSummary.set('');
-    this.showNewNodeForm.set(true);
+  // --- Style Helpers ---
+  getNodeStyle(node: ConceptNode): Required<Pick<ConceptNodeStyle, 'shape' | 'fontSize'>> & ConceptNodeStyle {
+    const s = node.styleJson ?? {};
+    return {
+      shape: s.shape ?? 'rounded',
+      fontSize: s.fontSize ?? 'md',
+      colorHex: s.colorHex ?? '',
+      borderColorHex: s.borderColorHex,
+      labelHtml: s.labelHtml,
+    };
   }
 
-  cancelNewNodeForm(): void {
-    this.showNewNodeForm.set(false);
-    this.activeDraft.set(null);
+  getEdgeStyle(edge: ConceptEdge): ConceptEdgeStyle {
+    const s = edge.styleJson ?? {};
+    return {
+      fromPort: s.fromPort ?? 'auto',
+      toPort: s.toPort ?? 'auto',
+      lineStyle: s.lineStyle ?? 'solid',
+      curveType: s.curveType ?? 'curved',
+      startMarker: s.startMarker ?? 'none',
+      endMarker: s.endMarker ?? 'arrow',
+      colorHex: s.colorHex,
+      controlOffsetX: s.controlOffsetX ?? 0,
+      controlOffsetY: s.controlOffsetY ?? 0,
+      labelOffsetX: s.labelOffsetX ?? 0,
+      labelOffsetY: s.labelOffsetY ?? 0,
+      labelHtml: s.labelHtml,
+    };
+  }
+
+  getLineDashArray(lineStyle: EdgeLineStyle | undefined): string | null {
+    if (lineStyle === 'dashed') return '8 5';
+    if (lineStyle === 'dotted') return '2.5 4.5';
+    return null;
+  }
+
+  markerUrl(marker: EdgeMarkerType | undefined): string | null {
+    if (!marker || marker === 'none') return null;
+    if (marker === 'arrow') return 'url(#nodaria-m-arrow)';
+    if (marker === 'open_arrow') return 'url(#nodaria-m-open-arrow)';
+    if (marker === 'dot') return 'url(#nodaria-m-dot)';
+    if (marker === 'diamond') return 'url(#nodaria-m-diamond)';
+    return null;
+  }
+
+  formatNodeLabelHtml(node: ConceptNode): SafeHtml {
+    const html = node.styleJson?.labelHtml;
+    return this.sanitizer.bypassSecurityTrustHtml(renderFormattedNoteHtml(html || node.label));
+  }
+
+  formatEdgeLabelHtml(edge: ConceptEdge): SafeHtml {
+    const html = edge.styleJson?.labelHtml;
+    return this.sanitizer.bypassSecurityTrustHtml(
+      renderFormattedNoteHtml(html || edge.relationLabel || ''),
+    );
+  }
+
+  formatHtmlPreview(rawHtml: string, fallback: string): SafeHtml {
+    if (!stripNoteFormatting(rawHtml)) {
+      return this.sanitizer.bypassSecurityTrustHtml(
+        `<span style="opacity:0.55">${fallback}</span>`,
+      );
+    }
+    return this.sanitizer.bypassSecurityTrustHtml(renderFormattedNoteHtml(rawHtml));
+  }
+
+  toggleNodeOrigins(): void {
+    const next = !this.showNodeOrigins();
+    this.showNodeOrigins.set(next);
+    try {
+      localStorage.setItem('nodaria_graph_show_origins', next ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private readShowOriginsPref(): boolean {
+    try {
+      return localStorage.getItem('nodaria_graph_show_origins') !== '0';
+    } catch {
+      return true;
+    }
+  }
+
+  hasPlainText(rawHtml: string): boolean {
+    return stripNoteFormatting(rawHtml).length > 0;
+  }
+
+  isNodeRelated(nodeId: string): boolean {
+    return this.studyLink.relatedNodeIds().has(nodeId);
+  }
+
+  isEdgeRelated(edgeId: string): boolean {
+    return this.studyLink.relatedEdgeIds().has(edgeId);
+  }
+
+  // --- Zoom & Infinite Pan ---
+  adjustZoom(delta: number): void {
+    const next = Math.round(Math.max(0.3, Math.min(2.4, this.zoom() + delta)) * 100) / 100;
+    this.zoom.set(next);
+  }
+
+  onSvgWheel(event: WheelEvent): void {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    const svg = this.svgRef?.nativeElement;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    const mouseX = event.clientX - rect.left;
+    const mouseY = event.clientY - rect.top;
+
+    const oldZoom = this.zoom();
+    const factor = event.deltaY < 0 ? 1.12 : 0.89;
+    const nextZoom = Math.round(Math.max(0.3, Math.min(2.4, oldZoom * factor)) * 100) / 100;
+
+    const worldX = (mouseX - this.panX()) / oldZoom;
+    const worldY = (mouseY - this.panY()) / oldZoom;
+    this.panX.set(mouseX - worldX * nextZoom);
+    this.panY.set(mouseY - worldY * nextZoom);
+    this.zoom.set(nextZoom);
+  }
+
+  fitAllNodes(): void {
+    const list = this.nodes();
+    const svg = this.svgRef?.nativeElement;
+    if (!svg || list.length === 0) {
+      this.panX.set(40);
+      this.panY.set(30);
+      this.zoom.set(1.0);
+      return;
+    }
+
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    for (const n of list) {
+      const x = this.getNodeX(n);
+      const y = this.getNodeY(n);
+      minX = Math.min(minX, x - 110);
+      maxX = Math.max(maxX, x + 110);
+      minY = Math.min(minY, y - 50);
+      maxY = Math.max(maxY, y + 50);
+    }
+
+    const contentW = Math.max(220, maxX - minX);
+    const contentH = Math.max(140, maxY - minY);
+    const pad = 48;
+    const nextZoom = Math.max(
+      0.35,
+      Math.min(1.15, Math.min((rect.width - pad) / contentW, (rect.height - pad) / contentH)),
+    );
+
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    this.zoom.set(Math.round(nextZoom * 100) / 100);
+    this.panX.set(rect.width / 2 - centerX * this.zoom());
+    this.panY.set(rect.height / 2 - centerY * this.zoom());
+  }
+
+  centerOnNode(node: ConceptNode): void {
+    const svg = this.svgRef?.nativeElement;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = this.getNodeX(node);
+    const ny = this.getNodeY(node);
+    const z = Math.max(0.85, this.zoom());
+    this.zoom.set(z);
+    this.panX.set(rect.width / 2 - nx * z);
+    this.panY.set(rect.height / 2 - ny * z);
+  }
+
+  // --- In-Place Node Creation & Editing on Canvas ---
+  openInlineCreateNode(): void {
+    const svg = this.svgRef?.nativeElement;
+    let wx = 180;
+    let wy = 140;
+    if (svg) {
+      const rect = svg.getBoundingClientRect();
+      wx = Math.round((rect.width / 2 - this.panX()) / this.zoom());
+      wy = Math.round((rect.height / 2 - this.panY()) / this.zoom());
+    }
+    this.openInlineCreateNodeAt(wx, wy);
+  }
+
+  openInlineCreateNodeAt(worldX: number, worldY: number): void {
+    this.inlineEdgeEditor.set(null);
+    this.duplicateConflict.set(null);
+    this.inlineNodeEditor.set({
+      mode: 'create',
+      editingNodeId: null,
+      worldX: Math.round(worldX),
+      worldY: Math.round(worldY),
+      draft: null,
+      labelHtml: '',
+      summary: '',
+      colorHex: '',
+      shape: 'rounded',
+      fontSize: 'md',
+    });
+  }
+
+  openInlineCreateNodeFromDraft(draft: NodeFromPdfRequest): void {
+    const count = this.nodes().length;
+    const wx = 160 + (count % 4) * 220;
+    const wy = 120 + Math.floor(count / 4) * 140;
+    this.inlineEdgeEditor.set(null);
+    this.duplicateConflict.set(null);
+    this.inlineNodeEditor.set({
+      mode: 'create',
+      editingNodeId: null,
+      worldX: wx,
+      worldY: wy,
+      draft,
+      labelHtml: draft.suggestedLabel,
+      summary: draft.suggestedSummary,
+      colorHex: '',
+      shape: 'rounded',
+      fontSize: 'md',
+    });
+  }
+
+  openInlineEditNode(node: ConceptNode): void {
+    this.inlineEdgeEditor.set(null);
+    this.duplicateConflict.set(null);
+    const style = this.getNodeStyle(node);
+    this.inlineNodeEditor.set({
+      mode: 'edit',
+      editingNodeId: node.id,
+      worldX: this.getNodeX(node),
+      worldY: this.getNodeY(node),
+      draft: null,
+      labelHtml: style.labelHtml || node.label,
+      summary: node.summary ?? '',
+      colorHex: style.colorHex ?? '',
+      shape: style.shape,
+      fontSize: style.fontSize,
+    });
+  }
+
+  patchInlineNodeEditor(patch: Partial<InlineNodeEditorState>): void {
+    const current = this.inlineNodeEditor();
+    if (!current) return;
+    this.inlineNodeEditor.set({ ...current, ...patch });
+  }
+
+  closeInlineNodeEditor(): void {
+    this.inlineNodeEditor.set(null);
+    this.duplicateConflict.set(null);
     this.draftConsumed.emit();
   }
 
-  submitNewNode(): void {
-    const label = this.newNodeLabel().trim();
-    if (!label) {
+  saveInlineNodeEditor(allowDuplicate: boolean): void {
+    const ed = this.inlineNodeEditor();
+    if (!ed) return;
+    const plainLabel = stripNoteFormatting(ed.labelHtml).trim();
+    if (!plainLabel) return;
+
+    const styleJson: ConceptNodeStyle = {
+      ...(ed.colorHex ? { colorHex: ed.colorHex } : {}),
+      shape: ed.shape,
+      fontSize: ed.fontSize,
+      labelHtml: ed.labelHtml,
+    };
+
+    if (ed.mode === 'create') {
+      if (!allowDuplicate) {
+        const normalized = plainLabel.toLowerCase();
+        const existing = this.nodes().find((n) => n.label.trim().toLowerCase() === normalized);
+        if (existing) {
+          this.duplicateConflict.set({ existingNode: existing });
+          return;
+        }
+      }
+
+      this.saving.set(true);
+      this.errorMessage.set(null);
+      this.graphApi
+        .createNode(this.lessonId, {
+          label: plainLabel.slice(0, 200),
+          summary: ed.summary.trim() || null,
+          sourceBlockId: ed.draft?.sourceBlockId ?? null,
+          sourceAnnotationId: ed.draft?.sourceAnnotationId ?? null,
+          sourcePageNumber: ed.draft?.sourcePageNumber ?? null,
+          sourceRectsJson: ed.draft?.sourceRectsJson ?? null,
+          styleJson,
+          posX: ed.worldX,
+          posY: ed.worldY,
+        })
+        .subscribe({
+          next: (created) => {
+            const nextNodes = [...this.nodes(), created];
+            this.nodes.set(nextNodes);
+            this.studyLink.setGraphSnapshot(nextNodes, this.edges());
+            this.selectNode(created, true);
+            this.centerOnNode(created);
+            this.inlineNodeEditor.set(null);
+            this.duplicateConflict.set(null);
+            this.saving.set(false);
+            this.draftConsumed.emit();
+            this.mascot.onNodeCreated(created.label);
+          },
+          error: (err) => {
+            this.errorMessage.set(err?.error?.error ?? 'No se pudo crear el concepto.');
+            this.saving.set(false);
+          },
+        });
       return;
     }
 
-    const count = this.nodes().length;
-    const defaultX = 140 + (count % 4) * 180;
-    const defaultY = 90 + Math.floor(count / 4) * 120;
-    const draft = this.activeDraft();
+    // Edit mode (in-place!) + bidirectional sync to linked PDF note/annotation!
+    const existingNode = this.nodes().find((n) => n.id === ed.editingNodeId);
+    if (!existingNode) return;
+
+    const prevLabel = existingNode.label;
+    const prevSummary = existingNode.summary;
+    const nextSummary = ed.summary.trim() || null;
 
     this.saving.set(true);
-    this.errorMessage.set(null);
-
     this.graphApi
-      .createNode(this.lessonId, {
-        label,
-        summary: this.newNodeSummary().trim() || null,
-        sourceBlockId: draft?.sourceBlockId ?? null,
-        sourceAnnotationId: draft?.sourceAnnotationId ?? null,
-        sourcePageNumber: draft?.sourcePageNumber ?? null,
-        posX: defaultX,
-        posY: Math.min(390, defaultY),
+      .updateNode(existingNode.id, {
+        label: plainLabel.slice(0, 200),
+        summary: nextSummary,
+        styleJson,
       })
       .subscribe({
-        next: (created) => {
-          this.nodes.set([...this.nodes(), created]);
-          this.selectNode(created, false);
-          this.showNewNodeForm.set(false);
-          this.activeDraft.set(null);
-          this.newNodeLabel.set('');
-          this.newNodeSummary.set('');
+        next: (updated) => {
+          const nextNodes = this.nodes().map((n) => (n.id === updated.id ? updated : n));
+          this.nodes.set(nextNodes);
+          this.studyLink.setGraphSnapshot(nextNodes, this.edges());
+          this.inlineNodeEditor.set(null);
           this.saving.set(false);
-          this.draftConsumed.emit();
-          this.mascot.onNodeCreated(created.label);
+
+          if (
+            updated.sourceAnnotationId &&
+            (updated.label !== prevLabel || updated.summary !== prevSummary)
+          ) {
+            const syncedNoteText = updated.summary
+              ? updated.label !== prevLabel && !updated.summary.includes(updated.label)
+                ? `${updated.label}\n${updated.summary}`
+                : updated.summary
+              : updated.label;
+
+            this.annotationApi
+              .updateAnnotation(updated.sourceAnnotationId, {
+                noteText: syncedNoteText,
+              })
+              .subscribe({
+                next: (updatedAnn) => this.studyLink.notifyAnnotationUpdated(updatedAnn),
+              });
+          }
         },
         error: (err) => {
-          this.errorMessage.set(err?.error?.error ?? 'No se pudo crear el nodo conceptual.');
+          this.errorMessage.set(err?.error?.error ?? 'No se pudo actualizar el concepto.');
           this.saving.set(false);
         },
       });
   }
 
-  submitNewEdge(): void {
-    const fromNodeId = this.edgeFromId();
-    const toNodeId = this.edgeToId();
-    if (!fromNodeId || !toNodeId || fromNodeId === toNodeId) {
-      return;
-    }
+  goToExistingDuplicate(existingNode: ConceptNode): void {
+    this.duplicateConflict.set(null);
+    this.inlineNodeEditor.set(null);
+    this.draftConsumed.emit();
+    this.selectNode(existingNode, true);
+    this.centerOnNode(existingNode);
+  }
 
+  duplicateNode(node: ConceptNode): void {
+    const nextX = Math.round(this.getNodeX(node) + 45);
+    const nextY = Math.round(this.getNodeY(node) + 45);
     this.saving.set(true);
-    this.errorMessage.set(null);
-
     this.graphApi
-      .createEdge(this.lessonId, {
-        fromNodeId,
-        toNodeId,
-        relationLabel: this.edgeRelation().trim() || null,
+      .createNode(this.lessonId, {
+        label: `${node.label} (copia)`,
+        summary: node.summary,
+        sourceBlockId: node.sourceBlockId,
+        sourceAnnotationId: node.sourceAnnotationId,
+        sourcePageNumber: node.sourcePageNumber,
+        sourceRectsJson: node.sourceRectsJson ?? null,
+        styleJson: node.styleJson ?? null,
+        posX: nextX,
+        posY: nextY,
       })
       .subscribe({
         next: (created) => {
-          this.edges.set([...this.edges(), created]);
-          this.edgeRelation.set('');
+          const nextNodes = [...this.nodes(), created];
+          this.nodes.set(nextNodes);
+          this.studyLink.setGraphSnapshot(nextNodes, this.edges());
+          this.selectNode(created, true);
           this.saving.set(false);
-          this.mascot.onEdgeCreated();
         },
-        error: (err) => {
-          this.errorMessage.set(err?.error?.error ?? 'No se pudo crear la conexión.');
+        error: () => {
+          this.errorMessage.set('No se pudo duplicar el concepto.');
           this.saving.set(false);
         },
       });
+  }
+
+  // --- In-Place Edge Label Editor, Re-Attaching Tips, Bending & Styling ---
+  openInlineEdgeLabelEditor(edge: ConceptEdge, event?: MouseEvent): void {
+    event?.stopPropagation();
+    const renderItem = this.renderedEdges().find((r) => r.edge.id === edge.id);
+    const wx = renderItem?.labelX ?? 200;
+    const wy = renderItem?.labelY ?? 150;
+    const style = this.getEdgeStyle(edge);
+    this.inlineNodeEditor.set(null);
+    this.inlineEdgeEditor.set({
+      edgeId: edge.id,
+      worldX: wx,
+      worldY: wy,
+      labelHtml: style.labelHtml || edge.relationLabel || '',
+    });
+  }
+
+  patchInlineEdgeEditor(labelHtml: string): void {
+    const current = this.inlineEdgeEditor();
+    if (!current) return;
+    this.inlineEdgeEditor.set({ ...current, labelHtml });
+  }
+
+  saveInlineEdgeLabel(): void {
+    const ed = this.inlineEdgeEditor();
+    if (!ed) return;
+    const edge = this.edges().find((e) => e.id === ed.edgeId);
+    if (!edge) return;
+
+    const plainLabel = stripNoteFormatting(ed.labelHtml).trim() || null;
+    const nextStyle: ConceptEdgeStyle = {
+      ...this.getEdgeStyle(edge),
+      labelHtml: plainLabel ? ed.labelHtml : undefined,
+    };
+
+    this.saving.set(true);
+    this.graphApi
+      .updateEdge(edge.id, {
+        relationLabel: plainLabel,
+        styleJson: nextStyle,
+      })
+      .subscribe({
+        next: (updated) => {
+          const nextEdges = this.edges().map((e) => (e.id === updated.id ? updated : e));
+          this.edges.set(nextEdges);
+          this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+          this.inlineEdgeEditor.set(null);
+          this.saving.set(false);
+        },
+        error: () => {
+          this.errorMessage.set('No se pudo guardar la etiqueta de la conexión.');
+          this.saving.set(false);
+        },
+      });
+  }
+
+  updateEdgeStyle(edge: ConceptEdge, patch: Partial<ConceptEdgeStyle>): void {
+    const nextStyle: ConceptEdgeStyle = { ...this.getEdgeStyle(edge), ...patch };
+    const optimistic = this.edges().map((e) =>
+      e.id === edge.id ? { ...e, styleJson: nextStyle } : e,
+    );
+    this.edges.set(optimistic);
+    this.studyLink.setGraphSnapshot(this.nodes(), optimistic);
+
+    this.graphApi.updateEdge(edge.id, { styleJson: nextStyle }).subscribe({
+      next: (updated) => {
+        const nextEdges = this.edges().map((e) => (e.id === updated.id ? updated : e));
+        this.edges.set(nextEdges);
+        this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+      },
+    });
+  }
+
+  reverseEdgeDirection(edge: ConceptEdge): void {
+    const st = this.getEdgeStyle(edge);
+    const nextStyle: ConceptEdgeStyle = {
+      ...st,
+      fromPort: st.toPort ?? 'auto',
+      toPort: st.fromPort ?? 'auto',
+    };
+    this.graphApi
+      .updateEdge(edge.id, {
+        fromNodeId: edge.toNodeId,
+        toNodeId: edge.fromNodeId,
+        styleJson: nextStyle,
+      })
+      .subscribe({
+        next: (updated) => {
+          const nextEdges = this.edges().map((e) => (e.id === updated.id ? updated : e));
+          this.edges.set(nextEdges);
+          this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+        },
+      });
+  }
+
+  resetEdgeShape(edge: ConceptEdge): void {
+    this.updateEdgeStyle(edge, {
+      fromPort: 'auto',
+      toPort: 'auto',
+      controlOffsetX: 0,
+      controlOffsetY: 0,
+      labelT: 0.5,
+      labelOffsetX: 0,
+      labelOffsetY: 0,
+    });
+  }
+
+  // --- Pointer Interactions (Pan, Nodes, Ports, Edge Tips, Bend Handle, Edge Label Drag) ---
+  onCanvasPointerDown(event: PointerEvent): void {
+    if (event.button !== 0 && event.button !== 1) return;
+    this.closeContextMenu();
+    this.selectedEdgeId.set(null);
+    this.showEdgeStylePopover.set(false);
+
+    if (event.button === 0 && !this.connectFromNodeId()) {
+      this.selectedNodeId.set(null);
+      this.studyLink.clearFocus();
+    }
+
+    this.isPanningCanvas.set(true);
+    this.canvasPanState = {
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origPanX: this.panX(),
+      origPanY: this.panY(),
+      moved: false,
+    };
   }
 
   onNodePointerDown(event: PointerEvent, node: ConceptNode): void {
+    if (event.button !== 0) return;
     event.stopPropagation();
+    this.closeContextMenu();
+
+    const fromConnectId = this.connectFromNodeId();
+    if (fromConnectId) {
+      if (fromConnectId !== node.id) {
+        this.createConnectionBetween(fromConnectId, node.id, 'auto', 'auto');
+      }
+      this.connectFromNodeId.set(null);
+      return;
+    }
+
+    if (this.canvasTool() === 'pan' || this.spacePanning()) {
+      this.onCanvasPointerDown(event);
+      return;
+    }
+
     const target = event.currentTarget as Element;
     target.setPointerCapture?.(event.pointerId);
 
-    this.dragState = {
+    this.nodeDragState = {
       nodeId: node.id,
       startClientX: event.clientX,
       startClientY: event.clientY,
@@ -578,125 +1848,502 @@ export class ConceptGraphComponent implements OnChanges {
     };
   }
 
-  onSvgPointerMove(event: PointerEvent): void {
-    if (!this.dragState || !this.svgRef) {
-      return;
-    }
+  onPortPointerDown(event: PointerEvent, node: ConceptNode, port: EdgePortSide): void {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    this.closeContextMenu();
+    this.connectFromNodeId.set(null);
 
-    const svgEl = this.svgRef.nativeElement;
-    const rect = svgEl.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return;
-    }
+    const offset = this.getPortOffset(this.getNodeStyle(node).shape, port);
+    const startX = this.getNodeX(node) + offset.x;
+    const startY = this.getNodeY(node) + offset.y;
 
-    const scaleX = 820 / rect.width;
-    const scaleY = 440 / rect.height;
-    const dx = (event.clientX - this.dragState.startClientX) * scaleX;
-    const dy = (event.clientY - this.dragState.startClientY) * scaleY;
-
-    if (Math.hypot(dx, dy) > 4) {
-      this.dragState.moved = true;
-    }
-
-    if (!this.dragState.moved) {
-      return;
-    }
-
-    const nextX = Math.round(Math.max(82, Math.min(738, this.dragState.origX + dx)));
-    const nextY = Math.round(Math.max(36, Math.min(404, this.dragState.origY + dy)));
-    const draggingId = this.dragState.nodeId;
-
-    this.nodes.set(
-      this.nodes().map((n) => (n.id === draggingId ? { ...n, posX: nextX, posY: nextY } : n)),
-    );
-  }
-
-  onSvgPointerUp(): void {
-    if (!this.dragState) {
-      return;
-    }
-
-    const state = this.dragState;
-    this.dragState = null;
-
-    const node = this.nodes().find((n) => n.id === state.nodeId);
-    if (!node) {
-      return;
-    }
-
-    if (state.moved) {
-      this.graphApi
-        .updateNode(node.id, {
-          posX: this.getNodeX(node),
-          posY: this.getNodeY(node),
-        })
-        .subscribe({
-          error: () => {
-            this.errorMessage.set('No se pudo guardar la nueva posición del nodo.');
-          },
-        });
-    } else {
-      this.selectNode(node, true);
-    }
-  }
-
-  selectNode(node: ConceptNode, triggerJump: boolean): void {
-    this.selectedNodeId.set(node.id);
-    this.editNodeLabel.set(node.label);
-    this.editNodeSummary.set(node.summary ?? '');
-
-    if (triggerJump && node.sourcePageNumber !== null) {
-      this.emitJumpToPage(node);
-    }
-  }
-
-  emitJumpToPage(node: ConceptNode): void {
-    if (node.sourcePageNumber === null) {
-      return;
-    }
-    this.jumpToPdfPage.emit({
-      blockId: node.sourceBlockId,
-      pageNumber: node.sourcePageNumber,
+    this.pendingConnection.set({
+      fromNodeId: node.id,
+      fromPort: port,
+      startX,
+      startY,
+      curX: startX,
+      curY: startY,
+      hoverTargetId: null,
+      hoverTargetPort: 'auto',
     });
   }
 
-  saveSelectedNodeEdits(node: ConceptNode): void {
-    const label = this.editNodeLabel().trim();
-    if (!label) {
+  onEdgeTipPointerDown(
+    event: PointerEvent,
+    edge: ConceptEdge,
+    end: 'start' | 'end',
+  ): void {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    this.svgRef?.nativeElement.setPointerCapture?.(event.pointerId);
+    const world = this.clientToWorld(event.clientX, event.clientY);
+    if (!world) return;
+    this.endpointDrag.set({
+      edge,
+      end,
+      curX: world.x,
+      curY: world.y,
+      hoverNodeId: null,
+      hoverPort: 'auto',
+    });
+  }
+
+  onEdgeBendPointerDown(event: PointerEvent, edge: ConceptEdge): void {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    this.svgRef?.nativeElement.setPointerCapture?.(event.pointerId);
+    const st = this.getEdgeStyle(edge);
+    this.edgeBendDragState = {
+      edgeId: edge.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origOffsetX: st.controlOffsetX ?? 0,
+      origOffsetY: st.controlOffsetY ?? 0,
+      moved: false,
+    };
+  }
+
+  onEdgeLabelPointerDown(event: PointerEvent, edge: ConceptEdge): void {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    this.svgRef?.nativeElement.setPointerCapture?.(event.pointerId);
+    this.selectedEdgeId.set(edge.id);
+    this.selectedNodeId.set(null);
+    this.edgeLabelDragState = {
+      edgeId: edge.id,
+      moved: false,
+    };
+  }
+
+  onSvgPointerMove(event: PointerEvent): void {
+    // 1. Re-attaching an existing edge tip
+    const epDrag = this.endpointDrag();
+    if (epDrag) {
+      const world = this.clientToWorld(event.clientX, event.clientY);
+      if (world) {
+        const forbiddenId = epDrag.end === 'start' ? epDrag.edge.toNodeId : epDrag.edge.fromNodeId;
+        const hit = this.findNodeAndNearestPort(world.x, world.y, forbiddenId);
+        this.endpointDrag.set({
+          ...epDrag,
+          curX: world.x,
+          curY: world.y,
+          hoverNodeId: hit?.node.id ?? null,
+          hoverPort: hit?.port ?? 'auto',
+        });
+      }
       return;
     }
 
+    // 2. Dragging edge bend/curve control handle
+    if (this.edgeBendDragState) {
+      const z = this.zoom();
+      const dx = (event.clientX - this.edgeBendDragState.startClientX) / z;
+      const dy = (event.clientY - this.edgeBendDragState.startClientY) / z;
+      if (Math.hypot(dx, dy) > 2) this.edgeBendDragState.moved = true;
+      const nextX = Math.round(this.edgeBendDragState.origOffsetX + dx);
+      const nextY = Math.round(this.edgeBendDragState.origOffsetY + dy);
+      const id = this.edgeBendDragState.edgeId;
+      this.edges.set(
+        this.edges().map((e) =>
+          e.id === id
+            ? { ...e, styleJson: { ...this.getEdgeStyle(e), controlOffsetX: nextX, controlOffsetY: nextY } }
+            : e,
+        ),
+      );
+      return;
+    }
+
+    // 3. Sliding edge label strictly ALONG the connection path (never detaches!)
+    if (this.edgeLabelDragState) {
+      const world = this.clientToWorld(event.clientX, event.clientY);
+      if (!world) return;
+      const id = this.edgeLabelDragState.edgeId;
+      const item = this.renderedEdges().find((r) => r.edge.id === id);
+      if (!item) return;
+
+      const style = this.getEdgeStyle(item.edge);
+      const bestT = this.projectPointOntoEdgeT(
+        world.x,
+        world.y,
+        item.x1,
+        item.y1,
+        item.x2,
+        item.y2,
+        style.curveType ?? 'curved',
+        style.controlOffsetX ?? 0,
+        style.controlOffsetY ?? 0,
+      );
+      this.edgeLabelDragState.moved = true;
+
+      this.edges.set(
+        this.edges().map((e) =>
+          e.id === id
+            ? { ...e, styleJson: { ...this.getEdgeStyle(e), labelT: bestT } }
+            : e,
+        ),
+      );
+      return;
+    }
+
+    // 4. Dragging a brand new connection from a node port
+    const conn = this.pendingConnection();
+    if (conn) {
+      const world = this.clientToWorld(event.clientX, event.clientY);
+      if (world) {
+        const hit = this.findNodeAndNearestPort(world.x, world.y, conn.fromNodeId);
+        this.pendingConnection.set({
+          ...conn,
+          curX: world.x,
+          curY: world.y,
+          hoverTargetId: hit?.node.id ?? null,
+          hoverTargetPort: hit?.port ?? 'auto',
+        });
+      }
+      return;
+    }
+
+    // 5. Dragging a node anywhere on the infinite canvas
+    if (this.nodeDragState) {
+      const z = this.zoom();
+      const dx = (event.clientX - this.nodeDragState.startClientX) / z;
+      const dy = (event.clientY - this.nodeDragState.startClientY) / z;
+      if (Math.hypot(dx, dy) > 4) this.nodeDragState.moved = true;
+      if (!this.nodeDragState.moved) return;
+
+      const nextX = Math.round(this.nodeDragState.origX + dx);
+      const nextY = Math.round(this.nodeDragState.origY + dy);
+      const draggingId = this.nodeDragState.nodeId;
+      this.nodes.set(
+        this.nodes().map((n) => (n.id === draggingId ? { ...n, posX: nextX, posY: nextY } : n)),
+      );
+      return;
+    }
+
+    // 6. Panning infinite canvas
+    if (this.canvasPanState) {
+      const dx = event.clientX - this.canvasPanState.startClientX;
+      const dy = event.clientY - this.canvasPanState.startClientY;
+      if (Math.hypot(dx, dy) > 2) this.canvasPanState.moved = true;
+      this.panX.set(this.canvasPanState.origPanX + dx);
+      this.panY.set(this.canvasPanState.origPanY + dy);
+    }
+  }
+
+  onSvgPointerUp(event?: PointerEvent): void {
+    // Finish re-attaching edge endpoint
+    const epDrag = this.endpointDrag();
+    if (epDrag) {
+      this.endpointDrag.set(null);
+      if (epDrag.hoverNodeId) {
+        const st = this.getEdgeStyle(epDrag.edge);
+        if (epDrag.end === 'start') {
+          this.graphApi
+            .updateEdge(epDrag.edge.id, {
+              fromNodeId: epDrag.hoverNodeId,
+              styleJson: { ...st, fromPort: epDrag.hoverPort },
+            })
+            .subscribe({
+              next: (updated) => {
+                const nextEdges = this.edges().map((e) => (e.id === updated.id ? updated : e));
+                this.edges.set(nextEdges);
+                this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+              },
+            });
+        } else {
+          this.graphApi
+            .updateEdge(epDrag.edge.id, {
+              toNodeId: epDrag.hoverNodeId,
+              styleJson: { ...st, toPort: epDrag.hoverPort },
+            })
+            .subscribe({
+              next: (updated) => {
+                const nextEdges = this.edges().map((e) => (e.id === updated.id ? updated : e));
+                this.edges.set(nextEdges);
+                this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+              },
+            });
+        }
+      }
+      return;
+    }
+
+    // Finish bending edge
+    if (this.edgeBendDragState) {
+      const st = this.edgeBendDragState;
+      this.edgeBendDragState = null;
+      if (st.moved) {
+        const edge = this.edges().find((e) => e.id === st.edgeId);
+        if (edge) {
+          this.graphApi.updateEdge(edge.id, { styleJson: this.getEdgeStyle(edge) }).subscribe();
+        }
+      }
+      return;
+    }
+
+    // Finish dragging edge label
+    if (this.edgeLabelDragState) {
+      const st = this.edgeLabelDragState;
+      this.edgeLabelDragState = null;
+      if (st.moved) {
+        const edge = this.edges().find((e) => e.id === st.edgeId);
+        if (edge) {
+          this.graphApi.updateEdge(edge.id, { styleJson: this.getEdgeStyle(edge) }).subscribe();
+        }
+      }
+      return;
+    }
+
+    // Finish new port-drag connection
+    const conn = this.pendingConnection();
+    if (conn) {
+      this.pendingConnection.set(null);
+      let targetId = conn.hoverTargetId;
+      let targetPort = conn.hoverTargetPort;
+      if (!targetId && event) {
+        const world = this.clientToWorld(event.clientX, event.clientY);
+        if (world) {
+          const hit = this.findNodeAndNearestPort(world.x, world.y, conn.fromNodeId);
+          targetId = hit?.node.id ?? null;
+          targetPort = hit?.port ?? 'auto';
+        }
+      }
+      if (targetId && targetId !== conn.fromNodeId) {
+        this.createConnectionBetween(conn.fromNodeId, targetId, conn.fromPort, targetPort);
+      }
+      return;
+    }
+
+    if (this.canvasPanState) {
+      this.canvasPanState = null;
+      this.isPanningCanvas.set(false);
+    }
+
+    if (this.nodeDragState) {
+      const state = this.nodeDragState;
+      this.nodeDragState = null;
+      const node = this.nodes().find((n) => n.id === state.nodeId);
+      if (!node) return;
+
+      if (state.moved) {
+        this.studyLink.setGraphSnapshot(this.nodes(), this.edges());
+        this.graphApi
+          .updateNode(node.id, { posX: this.getNodeX(node), posY: this.getNodeY(node) })
+          .subscribe({
+            error: () => {
+              this.errorMessage.set('No se pudo guardar la nueva posición del concepto.');
+            },
+          });
+      } else {
+        this.selectNode(node, true);
+      }
+    }
+  }
+
+  onNodeDblClick(event: MouseEvent, node: ConceptNode): void {
+    event.stopPropagation();
+    this.selectNode(node, true);
+    if (node.sourcePageNumber !== null) {
+      this.emitJumpToPage(node);
+    } else {
+      this.openInlineEditNode(node);
+    }
+  }
+
+  // --- Context Menus ---
+  onNodeContextMenu(event: MouseEvent, node: ConceptNode): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.selectNode(node, true);
+    const pos = this.clampMenuPosition(event.clientX, event.clientY, 240, 220);
+    this.contextMenu.set({
+      x: pos.x,
+      y: pos.y,
+      worldX: this.getNodeX(node),
+      worldY: this.getNodeY(node),
+      node,
+      edge: null,
+    });
+  }
+
+  onEdgeContextMenu(event: MouseEvent, edge: ConceptEdge): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.selectedEdgeId.set(edge.id);
+    this.selectedNodeId.set(null);
+    const pos = this.clampMenuPosition(event.clientX, event.clientY, 230, 160);
+    this.contextMenu.set({
+      x: pos.x,
+      y: pos.y,
+      worldX: 0,
+      worldY: 0,
+      node: null,
+      edge,
+    });
+  }
+
+  onCanvasContextMenu(event: MouseEvent): void {
+    event.preventDefault();
+    const world = this.clientToWorld(event.clientX, event.clientY) ?? { x: 160, y: 120 };
+    const pos = this.clampMenuPosition(event.clientX, event.clientY, 210, 110);
+    this.contextMenu.set({
+      x: pos.x,
+      y: pos.y,
+      worldX: world.x,
+      worldY: world.y,
+      node: null,
+      edge: null,
+    });
+  }
+
+  closeContextMenu(): void {
+    this.contextMenu.set(null);
+  }
+
+  // --- Selection, Navigation & Smart Deletion ---
+  selectNode(node: ConceptNode, syncFocus = true): void {
+    this.selectedNodeId.set(node.id);
+    this.selectedEdgeId.set(null);
+    this.showEdgeStylePopover.set(false);
+    if (syncFocus) {
+      this.studyLink.focusNode(node);
+    }
+  }
+
+  selectEdge(edge: ConceptEdge, event: MouseEvent): void {
+    event.stopPropagation();
+    this.closeContextMenu();
+    this.selectedEdgeId.set(edge.id);
+    this.selectedNodeId.set(null);
+    this.showEdgeStylePopover.set(true);
+  }
+
+  startClickConnectMode(node: ConceptNode): void {
+    this.connectFromNodeId.set(node.id);
+    this.selectNode(node, true);
+  }
+
+  emitJumpToPage(node: ConceptNode): void {
+    if (node.sourcePageNumber === null) return;
+    this.studyLink.requestJumpToPdfAnnotation(
+      node.sourceBlockId,
+      node.sourcePageNumber,
+      node.sourceAnnotationId,
+      node.id,
+      node.label,
+      node.sourceRectsJson ?? null,
+    );
+    this.jumpToPdfPage.emit({
+      blockId: node.sourceBlockId,
+      pageNumber: node.sourcePageNumber,
+      annotationId: node.sourceAnnotationId,
+      nodeId: node.id,
+    });
+  }
+
+  createConnectionBetween(
+    fromNodeId: string,
+    toNodeId: string,
+    fromPort: EdgePortSide,
+    toPort: EdgePortSide,
+  ): void {
+    if (!fromNodeId || !toNodeId || fromNodeId === toNodeId) return;
+
     this.saving.set(true);
+    this.errorMessage.set(null);
+
+    const styleJson: ConceptEdgeStyle = {
+      fromPort,
+      toPort,
+      lineStyle: 'solid',
+      curveType: 'curved',
+      startMarker: 'none',
+      endMarker: 'arrow',
+    };
+
     this.graphApi
-      .updateNode(node.id, {
-        label,
-        summary: this.editNodeSummary().trim() || null,
+      .createEdge(this.lessonId, {
+        fromNodeId,
+        toNodeId,
+        relationLabel: null,
+        styleJson,
       })
       .subscribe({
-        next: (updated) => {
-          this.nodes.set(this.nodes().map((n) => (n.id === updated.id ? updated : n)));
+        next: (created) => {
+          const nextEdges = [...this.edges(), created];
+          this.edges.set(nextEdges);
+          this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+          this.selectedEdgeId.set(created.id);
           this.saving.set(false);
+          setTimeout(() => this.openInlineEdgeLabelEditor(created), 20);
+          this.mascot.onEdgeCreated();
         },
         error: (err) => {
-          this.errorMessage.set(err?.error?.error ?? 'No se pudo actualizar el nodo.');
+          this.errorMessage.set(err?.error?.error ?? 'No se pudo crear la conexión.');
           this.saving.set(false);
         },
       });
   }
 
-  deleteNode(node: ConceptNode): void {
+  async requestDeleteNode(node: ConceptNode): Promise<void> {
+    const linkedAnn = this.studyLink.findAnnotationById(node.sourceAnnotationId);
+    let alsoDeleteAnnotation = false;
+
+    if (linkedAnn) {
+      const res = await this.dialog.checklist({
+        title: 'Eliminar concepto vinculado al PDF',
+        message: `El concepto “${node.label}” está vinculado a una anotación en el PDF (pág. ${linkedAnn.pageNumber ?? '?'}). Elige si deseas eliminar también esa anotación:`,
+        items: [
+          {
+            id: linkedAnn.id,
+            label:
+              linkedAnn.annotationType === 'highlight'
+                ? 'Resaltado en el PDF'
+                : linkedAnn.annotationType === 'underline'
+                  ? 'Subrayado en el PDF'
+                  : 'Nota / texto libre en el PDF',
+            subtitle: stripNoteFormatting(linkedAnn.noteText || linkedAnn.selectedText).slice(0, 70),
+            checked: false,
+          },
+        ],
+        onlyPrimaryLabel: 'Solo el concepto',
+        confirmLabel: 'Eliminar selección',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+
+      if (!res.confirmed) {
+        return;
+      }
+      alsoDeleteAnnotation = res.selectedIds.includes(linkedAnn.id);
+    }
+
     this.graphApi.deleteNode(node.id).subscribe({
       next: () => {
-        this.nodes.set(this.nodes().filter((n) => n.id !== node.id));
-        this.edges.set(
-          this.edges().filter((e) => e.fromNodeId !== node.id && e.toNodeId !== node.id),
+        const nextNodes = this.nodes().filter((n) => n.id !== node.id);
+        const nextEdges = this.edges().filter(
+          (e) => e.fromNodeId !== node.id && e.toNodeId !== node.id,
         );
+        this.nodes.set(nextNodes);
+        this.edges.set(nextEdges);
+        this.studyLink.setGraphSnapshot(nextNodes, nextEdges);
         if (this.selectedNodeId() === node.id) {
           this.selectedNodeId.set(null);
+          this.studyLink.clearFocus();
+        }
+        if (alsoDeleteAnnotation && linkedAnn) {
+          this.annotationApi.deleteAnnotation(linkedAnn.id).subscribe({
+            next: () => this.studyLink.notifyAnnotationDeleted(linkedAnn.id),
+          });
         }
       },
       error: (err) => {
-        this.errorMessage.set(err?.error?.error ?? 'No se pudo eliminar el nodo.');
+        this.errorMessage.set(err?.error?.error ?? 'No se pudo eliminar el concepto.');
       },
     });
   }
@@ -704,7 +2351,15 @@ export class ConceptGraphComponent implements OnChanges {
   deleteEdge(edge: ConceptEdge): void {
     this.graphApi.deleteEdge(edge.id).subscribe({
       next: () => {
-        this.edges.set(this.edges().filter((e) => e.id !== edge.id));
+        const nextEdges = this.edges().filter((e) => e.id !== edge.id);
+        this.edges.set(nextEdges);
+        this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+        if (this.selectedEdgeId() === edge.id) {
+          this.selectedEdgeId.set(null);
+        }
+        if (this.inlineEdgeEditor()?.edgeId === edge.id) {
+          this.inlineEdgeEditor.set(null);
+        }
       },
       error: (err) => {
         this.errorMessage.set(err?.error?.error ?? 'No se pudo eliminar la conexión.');
@@ -712,20 +2367,272 @@ export class ConceptGraphComponent implements OnChanges {
     });
   }
 
-  getNodeX(node: ConceptNode): number {
-    if (typeof node.posX === 'number' && Number.isFinite(node.posX)) {
-      return node.posX;
+  // --- Geometry Helpers ---
+  getPortOffset(shape: ConceptNodeShape, port: EdgePortSide): { x: number; y: number } {
+    const rx = shape === 'diamond' ? 102 : shape === 'hexagon' ? 94 : shape === 'ellipse' ? 92 : shape === 'pill' ? 90 : 86;
+    const ry = shape === 'diamond' ? 42 : shape === 'ellipse' ? 36 : shape === 'hexagon' ? 34 : 32;
+    if (port === 'top') return { x: 0, y: -ry };
+    if (port === 'right') return { x: rx, y: 0 };
+    if (port === 'bottom') return { x: 0, y: ry };
+    if (port === 'left') return { x: -rx, y: 0 };
+    return { x: 0, y: 0 };
+  }
+
+  getEndpointDragCoords(
+    epDrag: EdgeEndpointDrag,
+  ): { x1: number; y1: number; x2: number; y2: number } | null {
+    const from = this.nodes().find((n) => n.id === epDrag.edge.fromNodeId);
+    const to = this.nodes().find((n) => n.id === epDrag.edge.toNodeId);
+    if (!from || !to) return null;
+    const style = this.getEdgeStyle(epDrag.edge);
+    const base = this.computeEdgeEndpoints(from, to, style);
+    if (epDrag.end === 'start') {
+      return { x1: epDrag.curX, y1: epDrag.curY, x2: base.x2, y2: base.y2 };
     }
+    return { x1: base.x1, y1: base.y1, x2: epDrag.curX, y2: epDrag.curY };
+  }
+
+  buildCurvePath(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    curveType: EdgeCurveType,
+    bendXOffset: number,
+    bendYOffset: number,
+  ): string {
+    const midX = (x1 + x2) / 2 + bendXOffset;
+    const midY = (y1 + y2) / 2 + bendYOffset;
+
+    if (curveType === 'straight') {
+      if (bendXOffset !== 0 || bendYOffset !== 0) {
+        return `M ${x1} ${y1} L ${midX} ${midY} L ${x2} ${y2}`;
+      }
+      return `M ${x1} ${y1} L ${x2} ${y2}`;
+    }
+
+    if (curveType === 'orthogonal') {
+      return `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`;
+    }
+
+    // Smooth quadratic curve controlled by midpoint bend handle
+    const qx = 2 * midX - 0.5 * (x1 + x2);
+    const qy = 2 * midY - 0.5 * (y1 + y2);
+    return `M ${x1} ${y1} Q ${qx} ${qy} ${x2} ${y2}`;
+  }
+
+  private pointOnEdgePath(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    curveType: EdgeCurveType,
+    bendXOffset: number,
+    bendYOffset: number,
+    t: number,
+  ): { x: number; y: number } {
+    const midX = (x1 + x2) / 2 + bendXOffset;
+    const midY = (y1 + y2) / 2 + bendYOffset;
+
+    if (curveType === 'straight') {
+      if (bendXOffset !== 0 || bendYOffset !== 0) {
+        return this.interpolatePolyline(
+          [
+            { x: x1, y: y1 },
+            { x: midX, y: midY },
+            { x: x2, y: y2 },
+          ],
+          t,
+        );
+      }
+      return { x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t };
+    }
+
+    if (curveType === 'orthogonal') {
+      return this.interpolatePolyline(
+        [
+          { x: x1, y: y1 },
+          { x: midX, y: y1 },
+          { x: midX, y: y2 },
+          { x: x2, y: y2 },
+        ],
+        t,
+      );
+    }
+
+    // Quadratic Bézier B(t) = (1-t)^2 P0 + 2(1-t)t Q + t^2 P2
+    const qx = 2 * midX - 0.5 * (x1 + x2);
+    const qy = 2 * midY - 0.5 * (y1 + y2);
+    const u = 1 - t;
+    return {
+      x: u * u * x1 + 2 * u * t * qx + t * t * x2,
+      y: u * u * y1 + 2 * u * t * qy + t * t * y2,
+    };
+  }
+
+  private interpolatePolyline(
+    pts: Array<{ x: number; y: number }>,
+    t: number,
+  ): { x: number; y: number } {
+    const segLens: number[] = [];
+    let total = 0;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+      segLens.push(len);
+      total += len;
+    }
+    if (total <= 0.001) return pts[0];
+    let target = Math.max(0, Math.min(1, t)) * total;
+    for (let i = 0; i < segLens.length; i += 1) {
+      if (target <= segLens[i] || i === segLens.length - 1) {
+        const localT = segLens[i] > 0.001 ? target / segLens[i] : 0;
+        return {
+          x: pts[i].x + (pts[i + 1].x - pts[i].x) * localT,
+          y: pts[i].y + (pts[i + 1].y - pts[i].y) * localT,
+        };
+      }
+      target -= segLens[i];
+    }
+    return pts[pts.length - 1];
+  }
+
+  private projectPointOntoEdgeT(
+    px: number,
+    py: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    curveType: EdgeCurveType,
+    bendXOffset: number,
+    bendYOffset: number,
+  ): number {
+    let bestT = 0.5;
+    let bestDist = Infinity;
+    for (let step = 15; step <= 85; step += 1) {
+      const t = step / 100;
+      const pt = this.pointOnEdgePath(x1, y1, x2, y2, curveType, bendXOffset, bendYOffset, t);
+      const d = Math.hypot(px - pt.x, py - pt.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestT = t;
+      }
+    }
+    return Number(bestT.toFixed(2));
+  }
+
+  private computeEdgeEndpoints(
+    from: ConceptNode,
+    to: ConceptNode,
+    style: ConceptEdgeStyle,
+  ): { x1: number; y1: number; x2: number; y2: number } {
+    const fx = this.getNodeX(from);
+    const fy = this.getNodeY(from);
+    const tx = this.getNodeX(to);
+    const ty = this.getNodeY(to);
+    const dx = tx - fx;
+    const dy = ty - fy;
+
+    const fromShape = this.getNodeStyle(from).shape;
+    const toShape = this.getNodeStyle(to).shape;
+
+    const autoFromPort: EdgePortSide =
+      Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : dy >= 0 ? 'bottom' : 'top';
+    const autoToPort: EdgePortSide =
+      Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'left' : 'right') : dy >= 0 ? 'top' : 'bottom';
+
+    const fromPort = style.fromPort && style.fromPort !== 'auto' ? style.fromPort : autoFromPort;
+    const toPort = style.toPort && style.toPort !== 'auto' ? style.toPort : autoToPort;
+
+    const p1 = this.getPortOffset(fromShape, fromPort);
+    const p2 = this.getPortOffset(toShape, toPort);
+
+    return {
+      x1: fx + p1.x,
+      y1: fy + p1.y,
+      x2: tx + p2.x,
+      y2: ty + p2.y,
+    };
+  }
+
+  worldToCanvasPercentOrPx(
+    worldX: number,
+    worldY: number,
+    boxW: number,
+    boxH: number,
+  ): { x: number; y: number } {
+    const wrapper = this.wrapperRef?.nativeElement;
+    const maxW = wrapper ? wrapper.clientWidth : 800;
+    const maxH = wrapper ? wrapper.clientHeight : 520;
+    const screenX = worldX * this.zoom() + this.panX() - boxW / 2;
+    const screenY = worldY * this.zoom() + this.panY() - boxH / 2;
+    return {
+      x: Math.max(10, Math.min(maxW - boxW - 10, Math.round(screenX))),
+      y: Math.max(10, Math.min(maxH - boxH - 10, Math.round(screenY))),
+    };
+  }
+
+  private clientToWorld(clientX: number, clientY: number): { x: number; y: number } | null {
+    const svg = this.svgRef?.nativeElement;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    return {
+      x: (clientX - rect.left - this.panX()) / this.zoom(),
+      y: (clientY - rect.top - this.panY()) / this.zoom(),
+    };
+  }
+
+  private findNodeAndNearestPort(
+    wx: number,
+    wy: number,
+    excludeId: string,
+  ): { node: ConceptNode; port: EdgePortSide } | null {
+    for (const n of this.nodes()) {
+      if (n.id === excludeId) continue;
+      const nx = this.getNodeX(n);
+      const ny = this.getNodeY(n);
+      if (wx >= nx - 108 && wx <= nx + 108 && wy >= ny - 48 && wy <= ny + 48) {
+        const shape = this.getNodeStyle(n).shape;
+        const ports: EdgePortSide[] = ['top', 'right', 'bottom', 'left'];
+        let bestPort: EdgePortSide = 'auto';
+        let bestDist = Infinity;
+        for (const p of ports) {
+          const off = this.getPortOffset(shape, p);
+          const d = Math.hypot(wx - (nx + off.x), wy - (ny + off.y));
+          if (d < bestDist) {
+            bestDist = d;
+            bestPort = p;
+          }
+        }
+        return { node: n, port: bestPort };
+      }
+    }
+    return null;
+  }
+
+  private clampMenuPosition(x: number, y: number, w: number, h: number): { x: number; y: number } {
+    return {
+      x: Math.max(8, Math.min(x, window.innerWidth - w - 12)),
+      y: Math.max(8, Math.min(y, window.innerHeight - h - 12)),
+    };
+  }
+
+  private isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName.toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+  }
+
+  getNodeX(node: ConceptNode): number {
+    if (typeof node.posX === 'number' && Number.isFinite(node.posX)) return node.posX;
     const idx = this.nodes().findIndex((n) => n.id === node.id);
-    return 140 + (Math.max(0, idx) % 4) * 180;
+    return 160 + (Math.max(0, idx) % 4) * 220;
   }
 
   getNodeY(node: ConceptNode): number {
-    if (typeof node.posY === 'number' && Number.isFinite(node.posY)) {
-      return node.posY;
-    }
+    if (typeof node.posY === 'number' && Number.isFinite(node.posY)) return node.posY;
     const idx = this.nodes().findIndex((n) => n.id === node.id);
-    return 90 + Math.floor(Math.max(0, idx) / 4) * 120;
+    return 110 + Math.floor(Math.max(0, idx) / 4) * 140;
   }
 
   truncate(text: string, maxLen: number): string {

@@ -251,6 +251,8 @@ model TextAnnotation {
   selectedText   String?       @map("selected_text")
   externalUid    String?       @map("external_uid") @db.VarChar(120)
   noteText       String?       @map("note_text")
+  groupTitle     String?       @map("group_title") @db.VarChar(120)
+  noteFormatJson Json?         @map("note_format_json")
   createdAt      DateTime      @default(now()) @map("created_at")
   updatedAt      DateTime      @updatedAt @map("updated_at")
   block          LessonBlock   @relation(fields: [blockId], references: [id], onDelete: Cascade)
@@ -260,6 +262,7 @@ model TextAnnotation {
   @@index([blockId, startOffset])
   @@index([blockId, pageNumber])
   @@index([blockId, externalUid])
+  @@index([blockId, groupTitle])
   @@map("text_annotations")
 }
 
@@ -272,6 +275,8 @@ model ConceptNode {
   sourceAnnotationId   BigInt?         @map("source_annotation_id")
   sourcePageNumber     Int?            @map("source_page_number")
   sourcePdfFingerprint String?         @map("source_pdf_fingerprint") @db.VarChar(120)
+  sourceRectsJson      Json?           @map("source_rects_json")
+  styleJson            Json?           @map("style_json")
   posX                 Float?          @map("pos_x")
   posY                 Float?          @map("pos_y")
   createdAt            DateTime        @default(now()) @map("created_at")
@@ -293,7 +298,8 @@ model ConceptEdge {
   lessonId      BigInt      @map("lesson_id")
   fromNodeId    BigInt      @map("from_node_id")
   toNodeId      BigInt      @map("to_node_id")
-  relationLabel String?     @map("relation_label") @db.VarChar(120)
+  relationLabel String?     @map("relation_label") @db.VarChar(240)
+  styleJson     Json?       @map("style_json")
   createdAt     DateTime    @default(now()) @map("created_at")
   lesson        Lesson      @relation(fields: [lessonId], references: [id], onDelete: Cascade)
   fromNode      ConceptNode @relation("ConceptEdgeFrom", fields: [fromNodeId], references: [id], onDelete: Cascade)
@@ -405,8 +411,8 @@ model ConceptEdge {
 | Método | Ruta | Descripción |
 | :--- | :--- | :--- |
 | `GET` | `/api/blocks/:blockId/annotations` | Lista anotaciones del bloque (acepta filtro opcional `?pageNumber=` para `pdf_document`). |
-| `POST` | `/api/blocks/:blockId/annotations` | Crea un resaltado, subrayado o nota. Exige `startOffset`/`endOffset` en `rich_text` o `pageNumber`/`rectsJson` (y guarda `selectedText` opcional) en `pdf_document`. |
-| `PATCH` | `/api/annotations/:annotationId` | Edita `noteText`, `colorHex`, `annotationType` (y `pageNumber`/`rectsJson`/`selectedText` en `pdf_document`). |
+| `POST` | `/api/blocks/:blockId/annotations` | Crea un resaltado, subrayado o nota. Exige `startOffset`/`endOffset` en `rich_text` o `pageNumber`/`rectsJson` (y guarda `selectedText`, `groupTitle` y `noteFormatJson` opcionales) en `pdf_document`. |
+| `PATCH` | `/api/annotations/:annotationId` | Edita `noteText`, `colorHex`, `annotationType`, `groupTitle`, `noteFormatJson` (y `pageNumber`/`rectsJson`/`selectedText` en `pdf_document`). |
 | `DELETE` | `/api/annotations/:annotationId` | Elimina la anotación (los nodos conceptuales vinculados quedan con `sourceAnnotationId = null`). |
 
 **Ejemplo `POST /api/blocks/:blockId/annotations` (`rich_text`):**
@@ -438,10 +444,11 @@ model ConceptEdge {
 | Método | Ruta | Descripción |
 | :--- | :--- | :--- |
 | `GET` | `/api/lessons/:lessonId/graph` | Devuelve `{ "nodes": [...], "edges": [...] }` de la lección con IDs en `string`. |
-| `POST` | `/api/lessons/:lessonId/nodes` | Crea un nodo (`label`, `summary?`, `sourceBlockId?`, `sourceAnnotationId?`, `sourcePageNumber?`, `posX?`, `posY?`). Si se envía `sourceAnnotationId`, completa automáticamente `sourceBlockId` y `sourcePageNumber` si no fueron especificados. |
-| `PATCH` | `/api/nodes/:nodeId` | Actualiza `label`, `summary`, `posX`, `posY` o `sourcePageNumber`. |
+| `POST` | `/api/lessons/:lessonId/nodes` | Crea un nodo (`label`, `summary?`, `sourceBlockId?`, `sourceAnnotationId?`, `sourcePageNumber?`, `sourceRectsJson?`, `styleJson?`, `posX?`, `posY?`). Si se envía `sourceAnnotationId`, completa automáticamente `sourceBlockId`, `sourcePageNumber` y `sourceRectsJson`. |
+| `PATCH` | `/api/nodes/:nodeId` | Actualiza `label`, `summary`, `posX`, `posY`, `sourcePageNumber`, `sourceAnnotationId`, `sourceRectsJson` o `styleJson` (color, forma, formato de texto). |
 | `DELETE` | `/api/nodes/:nodeId` | Elimina el nodo y sus aristas conectadas en cascada. |
-| `POST` | `/api/lessons/:lessonId/edges` | Crea una conexión entre `fromNodeId` y `toNodeId` (de la misma lección, sin auto-lazos) con `relationLabel` opcional. |
+| `POST` | `/api/lessons/:lessonId/edges` | Crea una conexión entre `fromNodeId` y `toNodeId` con `relationLabel` y `styleJson` opcionales. |
+| `PATCH` | `/api/edges/:edgeId` | Actualiza `relationLabel`, `styleJson` (curva/recta/codo, línea llena/guiones/punteada, puntas, color, desplazamiento de curva y etiqueta) y/o reasigna `fromNodeId`/`toNodeId`. |
 | `DELETE` | `/api/edges/:edgeId` | Elimina la conexión. |
 
 ---

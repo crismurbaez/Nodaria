@@ -8,6 +8,7 @@ import {
   CreateEdgePayload,
   CreateNodePayload,
   LessonGraph,
+  UpdateEdgePayload,
   UpdateNodePayload,
 } from '../models/graph.model';
 
@@ -34,6 +35,10 @@ export class GraphApiService {
 
   createEdge(lessonId: string, payload: CreateEdgePayload): Observable<ConceptEdge> {
     return this.http.post<ConceptEdge>(`${this.apiUrl}/lessons/${lessonId}/edges`, payload);
+  }
+
+  updateEdge(edgeId: string, payload: UpdateEdgePayload): Observable<ConceptEdge> {
+    return this.http.patch<ConceptEdge>(`${this.apiUrl}/edges/${edgeId}`, payload);
   }
 
   deleteEdge(edgeId: string): Observable<void> {

@@ -3,6 +3,7 @@ import {
   AfterViewInit,
   Component,
   computed,
+  effect,
   ElementRef,
   EventEmitter,
   HostListener,
@@ -17,18 +18,22 @@ import {
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { firstValueFrom } from 'rxjs';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api';
 import {
   AnnotationType,
+  NoteFormatConfig,
   PdfAnnotationRect,
   TextAnnotation,
 } from '../../core/models/annotation.model';
 import { LessonBlock, PdfDocumentContent } from '../../core/models/block.model';
 import { AnnotationApiService } from '../../core/services/annotation-api.service';
+import { GraphApiService } from '../../core/services/graph-api.service';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { MascotService } from '../../core/services/mascot.service';
+import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
 import {
   ExternalPdfAnnotation,
   PdfAnnotationInteropService,
@@ -39,6 +44,13 @@ import {
   NodariaFileSystemFileHandle,
   PdfStorageService,
 } from '../../core/services/pdf-storage.service';
+import { PdfViewPrefsService } from '../../core/services/pdf-view-prefs.service';
+import { StudyLinkService } from '../../core/services/study-link.service';
+import {
+  renderFormattedNoteHtml,
+  stripNoteFormatting,
+} from '../../core/utils/note-format.util';
+import { RichNoteEditorComponent } from '../../shared/rich-note-editor/rich-note-editor.component';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdfjs/pdf.worker.min.mjs';
 
@@ -46,9 +58,14 @@ export interface NodeFromPdfRequest {
   sourceBlockId: string;
   sourceAnnotationId: string | null;
   sourcePageNumber: number;
+  sourceRectsJson?: PdfAnnotationRect[] | null;
   suggestedLabel: string;
   suggestedSummary: string;
 }
+
+type ViewerToolMode = 'text' | 'box' | 'free_note' | 'free_text' | 'pan';
+type TrayScopeMode = 'visible' | 'all' | 'range';
+type TrayGroupByMode = 'custom' | 'color' | 'type' | 'page';
 
 interface PendingSelection {
   pageNumber: number;
@@ -64,10 +81,53 @@ interface PageSlot {
   height: number;
 }
 
+interface PdfContextMenuState {
+  x: number;
+  y: number;
+  pageNumber: number | null;
+  normX: number;
+  normY: number;
+  annotations: TextAnnotation[];
+  externalTargets: ExternalPdfAnnotation[];
+  ghostTarget: GhostOriginHighlight | null;
+  fromTray: boolean;
+}
+
+interface OverlapPickerState {
+  x: number;
+  y: number;
+  annotations: TextAnnotation[];
+}
+
+interface GroupIndexEntry {
+  key: string;
+  label: string;
+  count: number;
+  isCustom: boolean;
+  dotColor?: string;
+}
+
+interface GhostOriginHighlight {
+  nodeId: string;
+  nodeLabel: string;
+  pageNumber: number;
+  rects: PdfAnnotationRect[];
+}
+
+const UNDERLINE_COLOR_MAP: Record<string, string> = {
+  '#FEF08A': '#CA8A04',
+  '#BFDBFE': '#2563EB',
+  '#BBF7D0': '#059669',
+  '#FBCFE8': '#DB2777',
+  '#FED7AA': '#EA580C',
+  '#DDD6FE': '#7C3AED',
+  '#FECACA': '#DC2626',
+};
+
 @Component({
   selector: 'app-pdf-viewer',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, RichNoteEditorComponent],
   template: `
     <section class="pdf-viewer card">
       <header class="pdf-toolbar no-print">
@@ -78,7 +138,10 @@ interface PageSlot {
             <div class="pdf-meta-line">
               <span class="pdf-filename">{{ pdfContent().fileName }}</span>
               @if (canWriteDirect()) {
-                <span class="badge badge-emerald" title="Archivo conectado directamente desde tu equipo sin duplicar espacio">
+                <span
+                  class="badge badge-emerald"
+                  title="Archivo conectado directamente desde tu equipo sin duplicar espacio"
+                >
                   Conectado a tu archivo
                 </span>
               } @else if (pdfLoaded()) {
@@ -114,25 +177,52 @@ interface PageSlot {
             </button>
           </div>
 
-          <!-- Selection mode -->
-          <div class="control-group" role="group" aria-label="Modo de selección">
+          <!-- Interactive tool mode -->
+          <div class="control-group" role="group" aria-label="Herramienta del visor">
             <button
               type="button"
               class="btn btn-sm"
-              [class.btn-primary]="selectionMode() === 'text'"
-              (click)="setSelectionMode('text')"
-              title="Seleccionar texto del PDF"
+              [class.btn-primary]="toolMode() === 'text'"
+              (click)="setToolMode('text')"
+              title="Seleccionar texto del PDF (incluso sobre textos ya resaltados)"
             >
               Texto
             </button>
             <button
               type="button"
               class="btn btn-sm"
-              [class.btn-primary]="selectionMode() === 'box'"
-              (click)="setSelectionMode('box')"
+              [class.btn-primary]="toolMode() === 'box'"
+              (click)="setToolMode('box')"
               title="Arrastrar caja sobre diagramas o ilustraciones"
             >
               Caja / Diagrama
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="toolMode() === 'free_note'"
+              (click)="setToolMode('free_note')"
+              title="Hacer clic en cualquier parte del PDF para agregar una tarjeta de nota"
+            >
+              + Nota
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="toolMode() === 'free_text'"
+              (click)="setToolMode('free_text')"
+              title="Escribir texto libre directamente sobre cualquier zona del PDF"
+            >
+              + Texto libre
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="toolMode() === 'pan' || spacePanning()"
+              (click)="setToolMode('pan')"
+              title="Mover el documento arrastrando con la mano (también puedes mantener Espacio)"
+            >
+              ✋ Mover
             </button>
           </div>
 
@@ -173,7 +263,7 @@ interface PageSlot {
             </button>
           </div>
 
-          <!-- Zoom & Fit Width -->
+          <!-- Zoom (editable percentage!) & Fit Width -->
           <div class="control-group" role="group" aria-label="Zoom">
             <button
               type="button"
@@ -184,12 +274,27 @@ interface PageSlot {
             >
               −
             </button>
-            <span class="zoom-label">{{ (scale() * 100) | number: '1.0-0' }}%</span>
+            <label class="zoom-input-wrap" title="Escribe el porcentaje de zoom y pulsa Enter">
+              <span class="sr-only">Porcentaje de zoom</span>
+              <input
+                type="number"
+                class="input zoom-input"
+                min="45"
+                max="300"
+                step="5"
+                [ngModel]="zoomInput()"
+                (ngModelChange)="zoomInput.set($event)"
+                (keydown.enter)="applyZoomInput()"
+                (blur)="applyZoomInput()"
+                [disabled]="!pdfLoaded()"
+              />
+              <span class="zoom-suffix">%</span>
+            </label>
             <button
               type="button"
               class="btn btn-sm"
               (click)="changeZoom(0.15)"
-              [disabled]="!pdfLoaded() || scale() >= 2.8"
+              [disabled]="!pdfLoaded() || scale() >= 3.0"
               title="Acercar"
             >
               +
@@ -206,7 +311,7 @@ interface PageSlot {
             </button>
           </div>
 
-          <!-- Interop & Relink (separate from deleting the block!) -->
+          <!-- Interop & Relink -->
           <div class="control-group" role="group" aria-label="Sincronización PDF">
             <button
               type="button"
@@ -260,7 +365,6 @@ interface PageSlot {
         </div>
       </header>
 
-      <!-- Hidden fallback input for Firefox / browsers without File System Access API -->
       <input
         #fallbackFileInput
         type="file"
@@ -268,6 +372,35 @@ interface PageSlot {
         (change)="onFallbackRelinkSelected($event)"
         hidden
       />
+
+      @if ((toolMode() === 'free_note' || toolMode() === 'free_text') && pdfLoaded()) {
+        <div class="pdf-mode-hint no-print">
+          <span>
+            @if (toolMode() === 'free_text') {
+              <strong>Modo texto libre activo:</strong> haz clic en cualquier parte del documento
+              para escribir texto directamente sobre la página (luego podrás moverlo o editarlo).
+            } @else {
+              <strong>Modo nota activo:</strong> haz clic en cualquier lugar de la página para
+              crear una nota con formato y luego arrástrala donde quieras.
+            }
+          </span>
+          <button type="button" class="btn btn-sm" (click)="setToolMode('text')">
+            Volver a Texto
+          </button>
+        </div>
+      }
+
+      @if (studyLink.relatedAnnotationIds().size > 0 && pdfLoaded()) {
+        <div class="pdf-related-banner no-print">
+          <span>
+            Mostrando objetos relacionados ({{ studyLink.relatedAnnotationIds().size }}
+            anotación(es) y {{ studyLink.relatedNodeIds().size }} concepto(s) vinculados).
+          </span>
+          <button type="button" class="btn btn-sm" (click)="clearSelectionAndFocus()">
+            Limpiar resaltado de relación
+          </button>
+        </div>
+      }
 
       @if (errorMessage()) {
         <div class="pdf-alert pdf-alert-error">
@@ -338,11 +471,7 @@ interface PageSlot {
             acceso una vez en esta sesión.
           </p>
           <div class="relink-actions">
-            <button
-              type="button"
-              class="btn btn-emerald"
-              (click)="authorizeStoredHandle()"
-            >
+            <button type="button" class="btn btn-emerald" (click)="authorizeStoredHandle()">
               Autorizar y abrir {{ pdfContent().fileName }}
             </button>
             <button type="button" class="btn" (click)="relinkPdfFile()">
@@ -373,11 +502,17 @@ interface PageSlot {
         <div class="pdf-loading">Cargando documento PDF…</div>
       }
 
-      <!-- Full-width responsive PDF pages viewport -->
+      <!-- Full vertical height PDF viewport (horizontal scroll only when zoomed wider than viewport!) -->
       <div
         #canvasScroll
         class="pdf-canvas-scroll"
         [class.hidden-stage]="!pdfLoaded()"
+        [class.pan-mode]="isPanActive()"
+        [class.is-panning]="isPanDragging()"
+        (mousedown)="onScrollContainerMouseDown($event)"
+        (mousemove)="onScrollContainerMouseMove($event)"
+        (mouseup)="onScrollContainerMouseUp()"
+        (mouseleave)="onScrollContainerMouseUp()"
       >
         <div
           #pagesHost
@@ -388,12 +523,17 @@ interface PageSlot {
             <div
               class="pdf-page-stage"
               [attr.data-slot-page]="slot.pageNumber"
-              [class.box-mode]="selectionMode() === 'box'"
+              [class.box-mode]="toolMode() === 'box' && !spacePanning()"
+              [class.free-note-mode]="(toolMode() === 'free_note' || toolMode() === 'free_text') && !spacePanning()"
+              [class.pan-mode]="isPanActive()"
               [style.width.px]="slot.width"
               [style.height.px]="slot.height"
               (mousedown)="onStageMouseDown($event, slot.pageNumber)"
               (mousemove)="onStageMouseMove($event, slot.pageNumber)"
               (mouseup)="onStageMouseUp($event, slot.pageNumber)"
+              (click)="onStageClick($event, slot.pageNumber)"
+              (dblclick)="onStageDblClick($event, slot.pageNumber)"
+              (contextmenu)="onStageContextMenu($event, slot.pageNumber)"
             >
               <span class="page-corner-badge no-print">Pág. {{ slot.pageNumber }}</span>
 
@@ -401,16 +541,63 @@ interface PageSlot {
 
               <div
                 class="pdf-text-layer"
-                [class.disable-text]="selectionMode() === 'box'"
+                [class.disable-text]="toolMode() !== 'text' || spacePanning()"
                 (mouseup)="onTextSelectionEnd(slot.pageNumber)"
               ></div>
 
-              <!-- Annotations Overlay Layer (Nodaria + External PDF annotations) -->
+              <!-- Passive Visual Layer for Highlights, Underlines, Ghost Origins & Subtle Connector Lines -->
               <div class="pdf-annotation-layer">
+                <!-- Subtle dashed connector line between a selected note and its highlighted text anchor -->
+                <svg class="pdf-connector-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  @for (note of noteAnnotationsForPage(slot.pageNumber); track note.id) {
+                    @if (shouldShowNoteConnector(note)) {
+                      @if (getConnectorPoints(note); as pts) {
+                        <line
+                          [attr.x1]="pts.x1"
+                          [attr.y1]="pts.y1"
+                          [attr.x2]="pts.x2"
+                          [attr.y2]="pts.y2"
+                          class="note-connector-line"
+                        ></line>
+                      }
+                    }
+                  }
+                </svg>
+
+                <!-- Ghost origin highlight when a node has no active highlight in the PDF (right-click right here!) -->
+                @if (ghostOrigin(); as ghost) {
+                  @if (ghost.pageNumber === slot.pageNumber) {
+                    @if (ghost.rects.length > 0) {
+                      @for (gRect of ghost.rects; track $index) {
+                        <div
+                          class="pdf-ghost-origin-rect"
+                          [attr.data-ghost-node]="ghost.nodeId"
+                          [style.left.%]="gRect.x * 100"
+                          [style.top.%]="gRect.y * 100"
+                          [style.width.%]="gRect.width * 100"
+                          [style.height.%]="gRect.height * 100"
+                          [title]="'Origen del concepto «' + ghost.nodeLabel + '» — clic derecho para volver a resaltar o subrayar'"
+                          (click)="onGhostOriginContextMenu($event, ghost)"
+                          (contextmenu)="onGhostOriginContextMenu($event, ghost)"
+                        ></div>
+                      }
+                    } @else {
+                      <div
+                        class="pdf-ghost-page-pill no-print"
+                        [attr.data-ghost-node]="ghost.nodeId"
+                        (click)="onGhostOriginContextMenu($event, ghost)"
+                        (contextmenu)="onGhostOriginContextMenu($event, ghost)"
+                      >
+                        Origen de “{{ ghost.nodeLabel }}” (clic derecho para opciones)
+                      </div>
+                    }
+                  }
+                }
+
+                <!-- Unimported external marks (only if auto-import is disabled and not deleted) -->
                 @for (ext of externalAnnotationsForPage(slot.pageNumber); track ext.externalId) {
                   @for (rect of ext.rectsJson; track $index) {
-                    <button
-                      type="button"
+                    <div
                       class="pdf-ann-rect is-external"
                       [class.is-highlight]="ext.annotationType === 'highlight'"
                       [class.is-underline]="ext.annotationType === 'underline'"
@@ -420,32 +607,195 @@ interface PageSlot {
                       [style.width.%]="rect.width * 100"
                       [style.height.%]="rect.height * 100"
                       [style.--ann-color]="ext.colorHex"
-                      (click)="showAnnotationsTray.set(true); $event.stopPropagation()"
-                      [title]="
-                        'Anotación de otro lector' +
-                        (ext.noteText ? ': ' + ext.noteText : '')
-                      "
-                    ></button>
+                      [style.--underline-color]="resolveUnderlineColor(ext.colorHex)"
+                    ></div>
                   }
                 }
 
-                @for (ann of annotationsForPage(slot.pageNumber); track ann.id) {
+                <!-- Highlights & Underlines (never block textLayer selection!) -->
+                @for (ann of textMarkupAnnotationsForPage(slot.pageNumber); track ann.id) {
                   @for (rect of ann.rectsJson ?? []; track $index) {
-                    <button
-                      type="button"
+                    <div
                       class="pdf-ann-rect"
+                      [attr.data-ann-id]="ann.id"
                       [class.is-highlight]="ann.annotationType === 'highlight'"
                       [class.is-underline]="ann.annotationType === 'underline'"
-                      [class.is-note]="ann.annotationType === 'note'"
                       [class.is-selected]="selectedAnnotationId() === ann.id"
+                      [class.is-related]="isAnnotationRelated(ann.id)"
+                      [class.is-draggable-box]="isDraggableBoxAnnotation(ann)"
                       [style.left.%]="rect.x * 100"
                       [style.top.%]="rect.y * 100"
                       [style.width.%]="rect.width * 100"
                       [style.height.%]="rect.height * 100"
                       [style.--ann-color]="ann.colorHex"
-                      (click)="selectAnnotation(ann); $event.stopPropagation()"
-                      [title]="ann.noteText || ann.selectedText || 'Anotación'"
-                    ></button>
+                      [style.--underline-color]="resolveUnderlineColor(ann.colorHex)"
+                      (mousedown)="isDraggableBoxAnnotation(ann) ? startDraggingBoxAnnotation($event, ann, slot.pageNumber) : null"
+                    ></div>
+                  }
+                }
+
+                <!-- Highlight Anchors for Notes attached to selected text (stay fixed when note moves!) -->
+                @for (note of noteAnnotationsForPage(slot.pageNumber); track note.id) {
+                  @if (hasAnchoredHighlight(note)) {
+                    @for (rect of note.rectsJson ?? []; track $index) {
+                      <div
+                        class="pdf-ann-rect is-note-anchor"
+                        [attr.data-ann-id]="note.id"
+                        [class.is-selected]="selectedAnnotationId() === note.id"
+                        [class.is-related]="isAnnotationRelated(note.id)"
+                        [style.left.%]="rect.x * 100"
+                        [style.top.%]="rect.y * 100"
+                        [style.width.%]="rect.width * 100"
+                        [style.height.%]="rect.height * 100"
+                        [style.--ann-color]="note.colorHex"
+                      ></div>
+                    }
+                  }
+                }
+
+                <!-- Free Text Items on PDF (transparent, clean, WYSIWYG editable in-place, draggable!) -->
+                @for (ft of freeTextAnnotationsForPage(slot.pageNumber); track ft.id) {
+                  @if (getNoteCardPosition(ft); as ftPos) {
+                    <div
+                      class="pdf-free-text-box"
+                      [attr.data-ann-id]="ft.id"
+                      [class.is-selected]="selectedAnnotationId() === ft.id"
+                      [class.is-related]="isAnnotationRelated(ft.id)"
+                      [class.is-editing]="editingAnnotationId() === ft.id"
+                      [class.is-dragging]="draggingNoteId() === ft.id"
+                      [class.font-sm]="ft.noteFormatJson?.fontSize === 'sm'"
+                      [class.font-lg]="ft.noteFormatJson?.fontSize === 'lg'"
+                      [style.left.%]="ftPos.x * 100"
+                      [style.top.%]="ftPos.y * 100"
+                      (mousedown)="editingAnnotationId() !== ft.id ? startDraggingNoteCard($event, ft, slot.pageNumber) : $event.stopPropagation()"
+                      (click)="onFloatingNoteClick($event, ft)"
+                      (dblclick)="onFreeTextDblClick($event, ft)"
+                      (contextmenu)="onFloatingNoteContextMenu($event, ft, slot.pageNumber)"
+                    >
+                      @if (editingAnnotationId() === ft.id) {
+                        <div class="inline-wysiwyg-card" (click)="$event.stopPropagation()" (mousedown)="$event.stopPropagation()">
+                          <app-rich-note-editor
+                            [value]="editingNoteText()"
+                            [fontSize]="editingNoteFormat().fontSize || 'md'"
+                            placeholder="Escribe tu texto libre…"
+                            (valueChange)="editingNoteText.set($event)"
+                            (fontSizeChange)="setEditingFontSize($event)"
+                            (commit)="saveEditedAnnotation(ft)"
+                            (cancel)="cancelEditAnnotation()"
+                          />
+                          <div class="pdf-note-editor-actions">
+                            <button type="button" class="btn btn-sm btn-primary" (click)="saveEditedAnnotation(ft)">
+                              Guardar
+                            </button>
+                            <button type="button" class="btn btn-sm" (click)="cancelEditAnnotation()">
+                              Cancelar
+                            </button>
+                          </div>
+                        </div>
+                      } @else {
+                        <span class="free-text-drag-pill no-print" title="Arrastra para mover este texto libre">⋮⋮</span>
+                        <div
+                          class="pdf-free-text-content"
+                          [innerHTML]="formatNoteHtml(ft.noteText)"
+                        ></div>
+                      }
+                    </div>
+                  }
+                }
+
+                <!-- Draggable Sticky Note Cards (decoupled from text highlight!) -->
+                @for (note of noteAnnotationsForPage(slot.pageNumber); track note.id) {
+                  @if (getNoteCardPosition(note); as nPos) {
+                    <div
+                      class="pdf-floating-note"
+                      [attr.data-ann-id]="note.id"
+                      [class.is-expanded]="expandedNoteId() === note.id || editingAnnotationId() === note.id"
+                      [class.is-selected]="selectedAnnotationId() === note.id"
+                      [class.is-related]="isAnnotationRelated(note.id)"
+                      [class.is-dragging]="draggingNoteId() === note.id"
+                      [class.font-sm]="note.noteFormatJson?.fontSize === 'sm'"
+                      [class.font-lg]="note.noteFormatJson?.fontSize === 'lg'"
+                      [style.left.%]="nPos.x * 100"
+                      [style.top.%]="nPos.y * 100"
+                      [style.--note-bg]="note.colorHex"
+                      (mousedown)="$event.stopPropagation()"
+                      (click)="onFloatingNoteClick($event, note)"
+                      (dblclick)="onFloatingNoteDblClick($event, note)"
+                      (contextmenu)="onFloatingNoteContextMenu($event, note, slot.pageNumber)"
+                    >
+                      <div
+                        class="pdf-note-drag-bar"
+                        (mousedown)="startDraggingNoteCard($event, note, slot.pageNumber)"
+                        title="Arrastra para mover esta nota (el resaltado del texto queda en su lugar)"
+                      >
+                        <span class="note-drag-grip">⋮⋮ Nota</span>
+                        @if (hasLinkedNode(note.id)) {
+                          <span class="note-node-dot" title="Vinculada a un concepto en el mapa">●</span>
+                        }
+                        <button
+                          type="button"
+                          class="note-mini-toggle"
+                          (mousedown)="$event.stopPropagation()"
+                          (click)="toggleNoteExpanded(note, $event)"
+                          [title]="expandedNoteId() === note.id ? 'Plegar nota' : 'Ver / editar nota'"
+                        >
+                          {{ expandedNoteId() === note.id || editingAnnotationId() === note.id ? '−' : '+' }}
+                        </button>
+                      </div>
+
+                      @if (editingAnnotationId() === note.id) {
+                        <div class="pdf-note-editor" (click)="$event.stopPropagation()">
+                          <div class="note-color-row">
+                            @for (color of notePalette; track color) {
+                              <button
+                                type="button"
+                                class="color-dot"
+                                [style.backgroundColor]="color"
+                                [class.active]="editingColorHex() === color"
+                                (click)="editingColorHex.set(color)"
+                                [attr.aria-label]="'Color de nota ' + color"
+                              ></button>
+                            }
+                          </div>
+
+                          <app-rich-note-editor
+                            [value]="editingNoteText()"
+                            [fontSize]="editingNoteFormat().fontSize || 'md'"
+                            placeholder="Escribe tu nota…"
+                            (valueChange)="editingNoteText.set($event)"
+                            (fontSizeChange)="setEditingFontSize($event)"
+                            (commit)="saveEditedAnnotation(note)"
+                            (cancel)="cancelEditAnnotation()"
+                          />
+
+                          <div class="pdf-note-editor-actions">
+                            <button
+                              type="button"
+                              class="btn btn-sm btn-primary"
+                              (click)="saveEditedAnnotation(note)"
+                            >
+                              Guardar
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              (click)="cancelEditAnnotation()"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </div>
+                      } @else if (expandedNoteId() === note.id) {
+                        <div
+                          class="pdf-note-body"
+                          [innerHTML]="formatNoteHtml(note.noteText)"
+                        ></div>
+                      } @else {
+                        <div class="pdf-note-preview">
+                          {{ plainPreview(note.noteText, 48) }}
+                        </div>
+                      }
+                    </div>
                   }
                 }
 
@@ -460,7 +810,7 @@ interface PageSlot {
                 }
               </div>
 
-              <!-- Floating Annotation Toolbar anchored on the exact selected page -->
+              <!-- Floating Annotation / Free-Text Composer anchored on exact page -->
               @if (pendingSelection() && pendingSelection()!.pageNumber === slot.pageNumber) {
                 <div
                   class="floating-toolbar no-print"
@@ -468,82 +818,128 @@ interface PageSlot {
                   [style.top.%]="pendingSelection()!.anchorYPercent"
                   (mousedown)="$event.stopPropagation()"
                   (mouseup)="$event.stopPropagation()"
+                  (click)="$event.stopPropagation()"
                 >
-                  <div class="floating-colors">
-                    @for (color of palette; track color) {
-                      <button
-                        type="button"
-                        class="color-dot"
-                        [style.backgroundColor]="color"
-                        [class.active]="activeColor() === color"
-                        (click)="activeColor.set(color)"
-                        [attr.aria-label]="'Color ' + color"
-                      ></button>
+                  <div class="floating-top-row">
+                    @if (pendingKind() !== 'free_text') {
+                      <div class="floating-colors">
+                        @for (color of palette; track color) {
+                          <button
+                            type="button"
+                            class="color-dot"
+                            [style.backgroundColor]="color"
+                            [class.active]="activeColor() === color"
+                            (click)="activeColor.set(color)"
+                            [attr.aria-label]="'Color ' + color"
+                          ></button>
+                        }
+                      </div>
+                    } @else {
+                      <strong class="floating-ft-title">Texto libre en el PDF</strong>
+                    }
+
+                    @if (customGroups().length > 0) {
+                      <select
+                        class="select floating-group-select"
+                        [ngModel]="pendingGroupTitle()"
+                        (ngModelChange)="pendingGroupTitle.set($event)"
+                        title="Asignar a un subgrupo (opcional)"
+                      >
+                        <option value="">Sin subgrupo</option>
+                        @for (g of customGroups(); track g) {
+                          <option [value]="g">{{ g }}</option>
+                        }
+                      </select>
                     }
                   </div>
 
-                  <div class="floating-actions">
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      [disabled]="savingAnnotation()"
-                      (click)="savePendingAnnotation('highlight')"
-                    >
-                      Resaltar
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      [disabled]="savingAnnotation()"
-                      (click)="savePendingAnnotation('underline')"
-                    >
-                      Subrayar
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      [class.btn-primary]="showNoteComposer()"
-                      [disabled]="savingAnnotation()"
-                      (click)="showNoteComposer.set(!showNoteComposer())"
-                    >
-                      Nota
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-emerald"
-                      [disabled]="savingAnnotation()"
-                      (click)="saveAndCreateNode()"
-                    >
-                      + Nodo conceptual
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      (click)="clearPendingSelection()"
-                      aria-label="Cancelar selección"
-                    >
-                      ✕
-                    </button>
-                  </div>
+                  @if (pendingKind() === 'selection') {
+                    <div class="floating-actions">
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        [disabled]="savingAnnotation()"
+                        (click)="savePendingAnnotation('highlight')"
+                      >
+                        Resaltar
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        [disabled]="savingAnnotation()"
+                        (click)="savePendingAnnotation('underline')"
+                      >
+                        Subrayar
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        [class.btn-primary]="showNoteComposer()"
+                        [disabled]="savingAnnotation()"
+                        (click)="showNoteComposer.set(!showNoteComposer())"
+                      >
+                        Nota
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-emerald"
+                        [disabled]="savingAnnotation()"
+                        (click)="saveAndCreateNode()"
+                      >
+                        + Nodo conceptual
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        (click)="clearPendingSelection()"
+                        aria-label="Cancelar selección"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  }
 
-                  @if (showNoteComposer()) {
+                  @if (showNoteComposer() || pendingKind() !== 'selection') {
                     <div class="floating-note-box">
-                      <textarea
-                        class="textarea"
-                        rows="2"
-                        placeholder="Escribe tu anotación sobre esta selección…"
-                        [ngModel]="pendingNoteText()"
-                        (ngModelChange)="pendingNoteText.set($event)"
-                      ></textarea>
+                      <app-rich-note-editor
+                        [value]="pendingNoteText()"
+                        [fontSize]="pendingNoteFontSize()"
+                        [placeholder]="
+                          pendingKind() === 'free_text'
+                            ? 'Escribe tu texto libre…'
+                            : 'Escribe tu nota con formato…'
+                        "
+                        (valueChange)="pendingNoteText.set($event)"
+                        (fontSizeChange)="pendingNoteFontSize.set($event)"
+                        (commit)="savePendingAnnotation('note')"
+                        (cancel)="clearPendingSelection()"
+                      />
                       <div class="floating-note-footer">
                         <button
                           type="button"
+                          class="btn btn-sm btn-emerald"
+                          [disabled]="savingAnnotation() || !hasPlainContent(pendingNoteText())"
+                          (click)="saveAndCreateNode()"
+                        >
+                          Guardar y + Nodo
+                        </button>
+                        <button
+                          type="button"
                           class="btn btn-sm btn-primary"
-                          [disabled]="savingAnnotation() || !pendingNoteText().trim()"
+                          [disabled]="savingAnnotation() || !hasPlainContent(pendingNoteText())"
                           (click)="savePendingAnnotation('note')"
                         >
-                          Guardar anotación
+                          {{ pendingKind() === 'free_text' ? 'Guardar texto' : 'Guardar nota' }}
                         </button>
+                        @if (pendingKind() !== 'selection') {
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            (click)="clearPendingSelection()"
+                          >
+                            Cancelar
+                          </button>
+                        }
                       </div>
                     </div>
                   }
@@ -554,13 +950,264 @@ interface PageSlot {
         </div>
       </div>
 
-      <!-- Compact Annotations Tray Below PDF (never squeezes PDF width) -->
+      <!-- Overlap Quick Picker -->
+      @if (overlapPicker(); as picker) {
+        <div
+          class="overlap-picker no-print"
+          [style.left.px]="picker.x"
+          [style.top.px]="picker.y"
+          (click)="$event.stopPropagation()"
+        >
+          <div class="overlap-picker-title">
+            {{ picker.annotations.length }} anotaciones en esta zona
+          </div>
+          @for (ann of picker.annotations; track ann.id) {
+            <button
+              type="button"
+              class="overlap-picker-item"
+              [class.is-active]="selectedAnnotationId() === ann.id"
+              (click)="selectFromOverlapPicker(ann)"
+            >
+              <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
+              <span>{{ formatAnnotationKind(ann) }}</span>
+              <span class="overlap-preview">{{ plainPreview(ann.noteText || ann.selectedText, 24) }}</span>
+            </button>
+          }
+          <div class="overlap-picker-hint">Pulsa Supr para eliminar la seleccionada o clic derecho para más opciones.</div>
+        </div>
+      }
+
+      <!-- Context Menu (Right-click on PDF annotations, external marks, empty page, or Tray items) -->
+      @if (contextMenu(); as menu) {
+        <div
+          class="pdf-context-menu no-print"
+          [style.left.px]="menu.x"
+          [style.top.px]="menu.y"
+          (click)="$event.stopPropagation()"
+          (contextmenu)="$event.preventDefault()"
+        >
+          @if (menu.ghostTarget; as ghost) {
+            <div class="ctx-header">
+              <strong>Origen de “{{ ghost.nodeLabel }}”</strong>
+              <span class="ctx-page">p. {{ ghost.pageNumber }}</span>
+            </div>
+            @if (ghost.rects.length > 0) {
+              <div class="ctx-colors">
+                @for (color of palette; track color) {
+                  <button
+                    type="button"
+                    class="color-dot"
+                    [style.backgroundColor]="color"
+                    [class.active]="activeColor() === color"
+                    (click)="activeColor.set(color)"
+                    [attr.aria-label]="'Color ' + color"
+                  ></button>
+                }
+              </div>
+              <button
+                type="button"
+                class="ctx-item"
+                (click)="recreateMarkFromGhost(ghost, 'highlight'); closeContextMenu()"
+              >
+                Volver a resaltar y vincular
+              </button>
+              <button
+                type="button"
+                class="ctx-item"
+                (click)="recreateMarkFromGhost(ghost, 'underline'); closeContextMenu()"
+              >
+                Volver a subrayar y vincular
+              </button>
+            } @else {
+              <div class="ctx-hint-line">
+                Selecciona cualquier texto en esta página para volver a resaltarlo.
+              </div>
+            }
+            <div class="ctx-divider"></div>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="ghostOrigin.set(null); closeContextMenu()"
+            >
+              Ocultar indicador de origen
+            </button>
+          } @else if (menu.annotations.length === 0 && menu.externalTargets.length === 0) {
+            @if (menu.pageNumber !== null) {
+              <button
+                type="button"
+                class="ctx-item"
+                (click)="openFreeItemAt(menu.pageNumber, menu.normX, menu.normY, 'free_text')"
+              >
+                + Agregar texto libre aquí
+              </button>
+              <button
+                type="button"
+                class="ctx-item"
+                (click)="openFreeItemAt(menu.pageNumber, menu.normX, menu.normY, 'free_note')"
+              >
+                + Agregar nota aquí
+              </button>
+            }
+            <button type="button" class="ctx-item" (click)="enableFitWidth(); closeContextMenu()">
+              Ajustar al ancho
+            </button>
+          } @else if (menu.annotations.length === 0 && menu.externalTargets.length > 0) {
+            @let ext = menu.externalTargets[0];
+            <div class="ctx-header">
+              <span class="ann-dot" [style.backgroundColor]="ext.colorHex"></span>
+              <strong>Anotación de otro lector</strong>
+            </div>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="importSingleExternalAnnotation(ext, false); closeContextMenu()"
+            >
+              Integrar a Nodaria
+            </button>
+            <div class="ctx-divider"></div>
+            <button
+              type="button"
+              class="ctx-item ctx-danger"
+              (click)="dismissExternalAnnotation(ext); closeContextMenu()"
+            >
+              Eliminar esta anotación
+            </button>
+          } @else if (menu.annotations.length === 1) {
+            @let target = menu.annotations[0];
+            <div class="ctx-header">
+              <span class="ann-dot" [style.backgroundColor]="target.colorHex"></span>
+              <strong>{{ formatAnnotationKind(target) }}</strong>
+              @if (target.pageNumber) {
+                <span class="ctx-page">p. {{ target.pageNumber }}</span>
+              }
+            </div>
+
+            @if (target.noteFormatJson?.kind !== 'free_text') {
+              <div class="ctx-colors">
+                @for (color of palette; track color) {
+                  <button
+                    type="button"
+                    class="color-dot"
+                    [style.backgroundColor]="color"
+                    [class.active]="target.colorHex.toUpperCase() === color"
+                    (click)="changeAnnotationColor(target, color)"
+                    [attr.aria-label]="'Cambiar color a ' + color"
+                  ></button>
+                }
+              </div>
+            }
+
+            <button type="button" class="ctx-item" (click)="openEditorFromMenu(target)">
+              {{ target.noteText ? 'Editar texto y formato' : 'Agregar nota' }}
+            </button>
+
+            @if (hasLinkedNode(target.id)) {
+              <button type="button" class="ctx-item" (click)="jumpToLinkedNode(target); closeContextMenu()">
+                Ir al concepto en el mapa
+              </button>
+            } @else {
+              <button type="button" class="ctx-item" (click)="emitNodeFromExistingAnnotation(target); closeContextMenu()">
+                + Crear concepto en el mapa
+              </button>
+            }
+
+            @if (menu.fromTray && target.pageNumber !== null) {
+              <button type="button" class="ctx-item" (click)="jumpToAnnotationInPdf(target); closeContextMenu()">
+                Ver en el documento (p. {{ target.pageNumber }})
+              </button>
+            }
+
+            <div class="ctx-submenu-group">
+              <span class="ctx-sub-label">Subgrupo:</span>
+              <select
+                class="select ctx-group-select"
+                [ngModel]="target.groupTitle || ''"
+                (ngModelChange)="assignAnnotationToGroup(target, $event)"
+              >
+                <option value="">Sin subgrupo</option>
+                @for (g of customGroups(); track g) {
+                  <option [value]="g">{{ g }}</option>
+                }
+              </select>
+            </div>
+
+            <div class="ctx-divider"></div>
+            <button
+              type="button"
+              class="ctx-item ctx-danger"
+              (click)="requestDeleteAnnotation(target); closeContextMenu()"
+            >
+              Eliminar {{ formatAnnotationKind(target).toLowerCase() }}
+            </button>
+          } @else {
+            <div class="ctx-header">
+              <strong>{{ menu.annotations.length }} anotaciones superpuestas</strong>
+            </div>
+            <div class="ctx-multi-list">
+              @for (item of menu.annotations; track item.id) {
+                <div class="ctx-multi-row">
+                  <div class="ctx-multi-info">
+                    <span class="ann-dot" [style.backgroundColor]="item.colorHex"></span>
+                    <span class="ctx-multi-name">{{ formatAnnotationKind(item) }}</span>
+                    @if (item.groupTitle) {
+                      <span class="badge">{{ item.groupTitle }}</span>
+                    }
+                  </div>
+                  <div class="ctx-multi-actions">
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      (click)="openEditorFromMenu(item)"
+                    >
+                      Editar
+                    </button>
+                    @if (hasLinkedNode(item.id)) {
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        (click)="jumpToLinkedNode(item); closeContextMenu()"
+                      >
+                        Mapa
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        (click)="emitNodeFromExistingAnnotation(item); closeContextMenu()"
+                      >
+                        + Nodo
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      (click)="requestDeleteAnnotation(item); closeContextMenu()"
+                    >
+                      Eliminar
+                    </button>
+                  </div>
+                </div>
+              }
+            </div>
+            <div class="ctx-divider"></div>
+            <button
+              type="button"
+              class="ctx-item ctx-danger"
+              (click)="requestDeleteMultipleAnnotations(menu.annotations); closeContextMenu()"
+            >
+              Eliminar todas en esta zona ({{ menu.annotations.length }})
+            </button>
+          }
+        </div>
+      }
+
+      <!-- Annotations & Highlights Tray Below PDF -->
       @if (pdfLoaded()) {
         <section class="pdf-annotations-tray no-print">
           <div class="tray-header">
             <div class="tray-title-group">
-              <h4>Anotaciones y resaltados ({{ visiblePageRangeLabel() }})</h4>
-              <span class="badge">{{ visiblePageAnnotations().length }}</span>
+              <h4>Anotaciones y resaltados</h4>
+              <span class="badge">{{ filteredTrayAnnotations().length }}</span>
               @if (pdfSettings.settings().storagePolicy === 'pdf_priority') {
                 <span class="badge" title="Guardando anotaciones únicamente dentro del archivo PDF">
                   Solo en el PDF
@@ -572,78 +1219,281 @@ interface PageSlot {
                 </span>
               }
             </div>
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="showAnnotationsTray.set(!showAnnotationsTray())"
-            >
-              {{ showAnnotationsTray() ? 'Ocultar lista' : 'Mostrar lista' }}
-            </button>
+
+            <div class="tray-header-controls">
+              <div class="control-group" role="group" aria-label="Alcance de anotaciones">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="trayScope() === 'visible'"
+                  (click)="trayScope.set('visible')"
+                >
+                  {{ visiblePageRangeLabel() }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="trayScope() === 'all'"
+                  (click)="trayScope.set('all')"
+                >
+                  Todo el PDF ({{ annotations().length }})
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="trayScope() === 'range'"
+                  (click)="trayScope.set('range')"
+                >
+                  Sector
+                </button>
+              </div>
+
+              @if (trayScope() === 'range') {
+                <div class="tray-range-inputs">
+                  <span>Págs.</span>
+                  <input
+                    type="number"
+                    class="input range-num-input"
+                    min="1"
+                    [max]="totalPages()"
+                    [ngModel]="rangeStartPage()"
+                    (ngModelChange)="rangeStartPage.set(+$event || 1)"
+                  />
+                  <span>a</span>
+                  <input
+                    type="number"
+                    class="input range-num-input"
+                    min="1"
+                    [max]="totalPages()"
+                    [ngModel]="rangeEndPage()"
+                    (ngModelChange)="rangeEndPage.set(+$event || totalPages())"
+                  />
+                </div>
+              }
+
+              <button
+                type="button"
+                class="btn btn-sm"
+                (click)="showAnnotationsTray.set(!showAnnotationsTray())"
+              >
+                {{ showAnnotationsTray() ? 'Ocultar lista' : 'Mostrar lista' }}
+              </button>
+            </div>
           </div>
 
           @if (showAnnotationsTray()) {
+            <div class="subgroups-index-bar">
+              <div class="group-by-row">
+                <span class="subgroups-index-label">Agrupar por:</span>
+                <div class="control-group" role="group" aria-label="Modo de agrupación rápida">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="trayGroupBy() === 'custom'"
+                    (click)="setTrayGroupBy('custom')"
+                  >
+                    Subgrupos
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="trayGroupBy() === 'color'"
+                    (click)="setTrayGroupBy('color')"
+                  >
+                    Color
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="trayGroupBy() === 'type'"
+                    (click)="setTrayGroupBy('type')"
+                  >
+                    Tipo
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="trayGroupBy() === 'page'"
+                    (click)="setTrayGroupBy('page')"
+                  >
+                    Página
+                  </button>
+                </div>
+
+                @if (trayGroupBy() !== 'custom' && activeGroupFilter() !== '__all__' && filteredTrayAnnotations().length > 0) {
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-emerald"
+                    (click)="saveFilteredAsCustomSubgroup()"
+                    title="Guardar todas las anotaciones filtradas en un subgrupo con tu propio título"
+                  >
+                    + Guardar vista como subgrupo ({{ filteredTrayAnnotations().length }})
+                  </button>
+                }
+              </div>
+
+              <div class="subgroups-chips">
+                @for (entry of groupIndexEntries(); track entry.key) {
+                  <div class="subgroup-chip-wrap">
+                    <button
+                      type="button"
+                      class="subgroup-chip"
+                      [class.is-active]="activeGroupFilter() === entry.key"
+                      (click)="activeGroupFilter.set(entry.key)"
+                    >
+                      @if (entry.dotColor) {
+                        <span class="ann-dot" [style.backgroundColor]="entry.dotColor"></span>
+                      }
+                      <span>{{ entry.label }}</span>
+                      <span class="subgroup-count">{{ entry.count }}</span>
+                    </button>
+                    @if (entry.isCustom) {
+                      <button
+                        type="button"
+                        class="subgroup-chip-action"
+                        title="Renombrar subgrupo"
+                        (click)="renameCustomGroup(entry.label)"
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        class="subgroup-chip-action"
+                        title="Quitar subgrupo (sin borrar anotaciones)"
+                        (click)="removeCustomGroup(entry.label)"
+                      >
+                        ×
+                      </button>
+                    }
+                  </div>
+                }
+
+                @if (trayGroupBy() === 'custom') {
+                  @if (showNewGroupForm()) {
+                    <form class="new-group-inline" (ngSubmit)="createCustomGroup()">
+                      <input
+                        type="text"
+                        class="input new-group-input"
+                        name="newGroupTitle"
+                        placeholder="Nombre del subgrupo…"
+                        [ngModel]="newGroupTitleInput()"
+                        (ngModelChange)="newGroupTitleInput.set($event)"
+                        required
+                      />
+                      <button type="submit" class="btn btn-sm btn-emerald">Crear</button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        (click)="showNewGroupForm.set(false); newGroupTitleInput.set('')"
+                      >
+                        ✕
+                      </button>
+                    </form>
+                  } @else {
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-emerald"
+                      (click)="showNewGroupForm.set(true)"
+                    >
+                      + Nuevo subgrupo
+                    </button>
+                  }
+                }
+              </div>
+            </div>
+
+            <p class="tray-gesture-tip">
+              Haz clic derecho sobre cualquier anotación (o pulsa ⋮) para editarla, asignarla a un
+              subgrupo, crear un concepto o eliminarla. Doble clic te lleva al concepto vinculado.
+            </p>
+
             @if (
-              visiblePageAnnotations().length === 0 &&
-              unimportedExternalOnVisiblePages().length === 0
+              filteredTrayAnnotations().length === 0 &&
+              (trayScope() !== 'visible' || unimportedExternalOnVisiblePages().length === 0)
             ) {
               <p class="empty-hint">
-                Selecciona texto en el documento o cambia al modo <strong>Caja / Diagrama</strong>
-                para resaltar, subrayar, anotar o crear un nodo conceptual.
+                No hay anotaciones en esta vista. Selecciona texto en el documento, usa
+                <strong>Caja / Diagrama</strong>, <strong>+ Nota</strong> o
+                <strong>+ Texto libre</strong>.
               </p>
             } @else {
               <div class="annotation-grid">
-                <!-- External PDF Annotations (when auto-import is disabled or pending) -->
-                @for (ext of unimportedExternalOnVisiblePages(); track ext.externalId) {
-                  <article class="annotation-item is-external-card">
-                    <div class="annotation-meta">
-                      <span class="ann-dot" [style.backgroundColor]="ext.colorHex"></span>
-                      <span class="ann-type">De otro lector de PDF</span>
-                      <span class="ann-page">p. {{ ext.pageNumber }}</span>
-                    </div>
+                @if (trayScope() === 'visible' && activeGroupFilter() === '__all__') {
+                  @for (ext of unimportedExternalOnVisiblePages(); track ext.externalId) {
+                    <article class="annotation-item is-external-card">
+                      <div class="annotation-meta">
+                        <span class="ann-dot" [style.backgroundColor]="ext.colorHex"></span>
+                        <span class="ann-type">De otro lector de PDF</span>
+                        <span class="ann-page">p. {{ ext.pageNumber }}</span>
+                      </div>
 
-                    @if (ext.noteText) {
-                      <p class="ann-note-text">{{ ext.noteText }}</p>
-                    } @else {
-                      <p class="ann-external-hint">
-                        Resaltado o anotación detectada en el archivo PDF original.
-                      </p>
-                    }
+                      @if (ext.noteText) {
+                        <p class="ann-note-text">{{ ext.noteText }}</p>
+                      } @else {
+                        <p class="ann-external-hint">
+                          Resaltado o anotación detectada en el archivo PDF original.
+                        </p>
+                      }
 
-                    <div class="ann-item-actions">
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-primary"
-                        [disabled]="interopBusy()"
-                        (click)="importSingleExternalAnnotation(ext, false)"
-                      >
-                        Integrar a Nodaria
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-emerald"
-                        [disabled]="interopBusy()"
-                        (click)="importSingleExternalAnnotation(ext, true)"
-                      >
-                        Integrar y + Nodo
-                      </button>
-                    </div>
-                  </article>
+                      <div class="ann-item-actions">
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-primary"
+                          [disabled]="interopBusy()"
+                          (click)="importSingleExternalAnnotation(ext, false)"
+                        >
+                          Integrar a Nodaria
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-emerald"
+                          [disabled]="interopBusy()"
+                          (click)="importSingleExternalAnnotation(ext, true)"
+                        >
+                          Integrar y + Nodo
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-danger"
+                          [disabled]="interopBusy()"
+                          (click)="dismissExternalAnnotation(ext)"
+                        >
+                          Eliminar
+                        </button>
+                      </div>
+                    </article>
+                  }
                 }
 
-                <!-- Saved / Active Annotations -->
-                @for (ann of visiblePageAnnotations(); track ann.id) {
+                @for (ann of filteredTrayAnnotations(); track ann.id) {
                   <article
                     class="annotation-item"
                     [class.is-selected]="selectedAnnotationId() === ann.id"
-                    (click)="selectAnnotation(ann)"
+                    [class.is-related]="isAnnotationRelated(ann.id)"
+                    (click)="onTrayItemClick(ann)"
+                    (dblclick)="onTrayItemDblClick(ann)"
+                    (contextmenu)="onTrayItemContextMenu($event, ann)"
                   >
                     <div class="annotation-meta">
                       <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
-                      <span class="ann-type">{{ formatAnnotationType(ann.annotationType) }}</span>
-                      @if (ann.externalUid?.startsWith('pdfext:')) {
-                        <span class="badge">Desde PDF</span>
+                      <span class="ann-type">{{ formatAnnotationKind(ann) }}</span>
+                      @if (ann.groupTitle) {
+                        <span class="badge">{{ ann.groupTitle }}</span>
+                      }
+                      @if (hasLinkedNode(ann.id)) {
+                        <span class="badge badge-emerald" title="Vinculada al mapa de conceptos">
+                          Concepto
+                        </span>
                       }
                       <span class="ann-page">p. {{ ann.pageNumber }}</span>
+                      <button
+                        type="button"
+                        class="ann-more-btn"
+                        title="Opciones (o clic derecho)"
+                        (click)="onTrayItemContextMenu($event, ann)"
+                      >
+                        ⋮
+                      </button>
                     </div>
 
                     @if (ann.selectedText) {
@@ -652,13 +1502,27 @@ interface PageSlot {
 
                     @if (editingAnnotationId() === ann.id) {
                       <div class="ann-edit-box" (click)="$event.stopPropagation()">
-                        <textarea
-                          class="textarea"
-                          rows="2"
-                          [ngModel]="editingNoteText()"
-                          (ngModelChange)="editingNoteText.set($event)"
-                          placeholder="Editar texto de nota..."
-                        ></textarea>
+                        <app-rich-note-editor
+                          [value]="editingNoteText()"
+                          [fontSize]="editingNoteFormat().fontSize || 'md'"
+                          placeholder="Editar texto de nota…"
+                          (valueChange)="editingNoteText.set($event)"
+                          (fontSizeChange)="setEditingFontSize($event)"
+                          (commit)="saveEditedAnnotation(ann)"
+                          (cancel)="cancelEditAnnotation()"
+                        />
+
+                        <select
+                          class="select"
+                          [ngModel]="editingGroupTitle()"
+                          (ngModelChange)="editingGroupTitle.set($event)"
+                        >
+                          <option value="">Sin subgrupo</option>
+                          @for (g of customGroups(); track g) {
+                            <option [value]="g">{{ g }}</option>
+                          }
+                        </select>
+
                         <div class="ann-item-actions">
                           <button
                             type="button"
@@ -670,40 +1534,17 @@ interface PageSlot {
                           <button
                             type="button"
                             class="btn btn-sm"
-                            (click)="editingAnnotationId.set(null)"
+                            (click)="cancelEditAnnotation()"
                           >
                             Cancelar
                           </button>
                         </div>
                       </div>
-                    } @else {
-                      @if (ann.noteText) {
-                        <p class="ann-note-text">{{ ann.noteText }}</p>
-                      }
-                      <div class="ann-item-actions" (click)="$event.stopPropagation()">
-                        <button
-                          type="button"
-                          class="btn btn-sm btn-emerald"
-                          (click)="emitNodeFromExistingAnnotation(ann)"
-                          title="Crear nodo conceptual vinculado a esta anotación"
-                        >
-                          + Nodo
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-sm"
-                          (click)="startEditAnnotation(ann)"
-                        >
-                          {{ ann.noteText ? 'Editar nota' : 'Agregar nota' }}
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-sm btn-danger"
-                          (click)="deleteAnnotation(ann)"
-                        >
-                          Eliminar
-                        </button>
-                      </div>
+                    } @else if (ann.noteText) {
+                      <div
+                        class="ann-note-text"
+                        [innerHTML]="formatNoteHtml(ann.noteText)"
+                      ></div>
                     }
                   </article>
                 }
@@ -719,11 +1560,16 @@ interface PageSlot {
 export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private readonly pdfStorage = inject(PdfStorageService);
   private readonly annotationApi = inject(AnnotationApiService);
+  private readonly graphApi = inject(GraphApiService);
   private readonly lessonApi = inject(LessonApiService);
   private readonly mascot = inject(MascotService);
+  private readonly dialog = inject(NodariaDialogService);
   private readonly interop = inject(PdfAnnotationInteropService);
   private readonly pdfRepair = inject(PdfRepairService);
+  private readonly pdfViewPrefs = inject(PdfViewPrefsService);
   readonly pdfSettings = inject(PdfSettingsService);
+  readonly studyLink = inject(StudyLinkService);
+  private readonly sanitizer = inject(DomSanitizer);
   private readonly ngZone = inject(NgZone);
 
   @Input({ required: true }) block!: LessonBlock;
@@ -739,7 +1585,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   @ViewChild('pagesHost') pagesHostRef?: ElementRef<HTMLDivElement>;
   @ViewChild('fallbackFileInput') fallbackFileInputRef?: ElementRef<HTMLInputElement>;
 
-  readonly palette = ['#FEF08A', '#BFDBFE', '#BBF7D0', '#FBCFE8'];
+  readonly palette = [
+    '#FEF08A',
+    '#BFDBFE',
+    '#BBF7D0',
+    '#FBCFE8',
+    '#FED7AA',
+    '#DDD6FE',
+    '#FECACA',
+  ];
+  readonly notePalette = ['#FEF08A', '#BFDBFE', '#BBF7D0', '#FBCFE8', '#FFFCF5'];
 
   readonly pdfLoaded = signal(false);
   readonly loadingPdf = signal(false);
@@ -759,12 +1614,54 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly pageLayout = signal<'single' | 'double'>('single');
   readonly fitWidth = signal(true);
   readonly scale = signal(1.0);
-  readonly selectionMode = signal<'text' | 'box'>('text');
+  readonly zoomInput = signal(100);
+  readonly toolMode = signal<ViewerToolMode>('text');
+  readonly spacePanning = signal(false);
+  readonly isPanDragging = signal(false);
   readonly showAnnotationsTray = signal(true);
 
   readonly visiblePageSlots = signal<PageSlot[]>([]);
   readonly annotations = signal<TextAnnotation[]>([]);
   readonly rawExternalVisibleAnnotations = signal<ExternalPdfAnnotation[]>([]);
+  readonly deletedExternalUids = signal<string[]>([]);
+  readonly ghostOrigin = signal<GhostOriginHighlight | null>(null);
+
+  // Tray scope & quick/custom grouping
+  readonly trayScope = signal<TrayScopeMode>('visible');
+  readonly trayGroupBy = signal<TrayGroupByMode>('custom');
+  readonly rangeStartPage = signal(1);
+  readonly rangeEndPage = signal(10);
+  readonly activeGroupFilter = signal<string>('__all__');
+  readonly savedEmptyGroups = signal<string[]>([]);
+  readonly showNewGroupForm = signal(false);
+  readonly newGroupTitleInput = signal('');
+
+  // Floating menus & note states
+  readonly contextMenu = signal<PdfContextMenuState | null>(null);
+  readonly overlapPicker = signal<OverlapPickerState | null>(null);
+  readonly expandedNoteId = signal<string | null>(null);
+  readonly draggingNoteId = signal<string | null>(null);
+
+  readonly activeColor = signal('#FEF08A');
+  readonly pendingSelection = signal<PendingSelection | null>(null);
+  readonly pendingKind = signal<'selection' | 'free_note' | 'free_text'>('selection');
+  readonly pendingGroupTitle = signal('');
+  readonly pendingNoteFontSize = signal<'sm' | 'md' | 'lg'>('md');
+  readonly showNoteComposer = signal(false);
+  readonly pendingNoteText = signal('');
+  readonly savingAnnotation = signal(false);
+
+  readonly selectedAnnotationId = signal<string | null>(null);
+  readonly editingAnnotationId = signal<string | null>(null);
+  readonly editingNoteText = signal('');
+  readonly editingGroupTitle = signal('');
+  readonly editingColorHex = signal('#FEF08A');
+  readonly editingNoteFormat = signal<NoteFormatConfig>({});
+
+  readonly draftBox = signal<PdfAnnotationRect | null>(null);
+  readonly draftBoxPage = signal<number | null>(null);
+
+  readonly isPanActive = computed(() => this.toolMode() === 'pan' || this.spacePanning());
 
   readonly shouldWriteDirectToDisk = computed(
     () =>
@@ -773,39 +1670,164 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.activeFileHandle !== null,
   );
 
-  readonly visiblePageAnnotations = computed(() => {
+  readonly customGroups = computed<string[]>(() => {
+    const set = new Set<string>(this.savedEmptyGroups());
+    for (const ann of this.annotations()) {
+      if (ann.groupTitle && ann.groupTitle.trim()) {
+        set.add(ann.groupTitle.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  });
+
+  readonly scopedTrayAnnotations = computed<TextAnnotation[]>(() => {
+    const scope = this.trayScope();
+    const all = this.annotations();
+    if (scope === 'all') {
+      return [...all].sort((a, b) => (a.pageNumber ?? 0) - (b.pageNumber ?? 0));
+    }
+    if (scope === 'range') {
+      const lo = Math.min(this.rangeStartPage(), this.rangeEndPage());
+      const hi = Math.max(this.rangeStartPage(), this.rangeEndPage());
+      return all
+        .filter((ann) => ann.pageNumber !== null && ann.pageNumber >= lo && ann.pageNumber <= hi)
+        .sort((a, b) => (a.pageNumber ?? 0) - (b.pageNumber ?? 0));
+    }
     const visibleNums = new Set(this.visiblePageSlots().map((s) => s.pageNumber));
-    return this.annotations().filter(
-      (ann) => ann.pageNumber !== null && visibleNums.has(ann.pageNumber),
-    );
+    return all.filter((ann) => ann.pageNumber !== null && visibleNums.has(ann.pageNumber));
+  });
+
+  readonly groupIndexEntries = computed<GroupIndexEntry[]>(() => {
+    const scoped = this.scopedTrayAnnotations();
+    const mode = this.trayGroupBy();
+
+    if (mode === 'color') {
+      const counts = new Map<string, { label: string; color: string; count: number }>();
+      for (const ann of scoped) {
+        const key = this.normalizeColorGroupKey(ann.colorHex);
+        const existing = counts.get(key.key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          counts.set(key.key, { label: key.label, color: key.dotColor, count: 1 });
+        }
+      }
+      const entries: GroupIndexEntry[] = [
+        { key: '__all__', label: 'Todos los colores', count: scoped.length, isCustom: false },
+      ];
+      for (const [key, info] of counts.entries()) {
+        entries.push({
+          key,
+          label: info.label,
+          count: info.count,
+          isCustom: false,
+          dotColor: info.color,
+        });
+      }
+      return entries;
+    }
+
+    if (mode === 'type') {
+      const highlightCount = scoped.filter((a) => a.annotationType === 'highlight').length;
+      const underlineCount = scoped.filter((a) => a.annotationType === 'underline').length;
+      const noteCount = scoped.filter(
+        (a) => a.annotationType === 'note' && a.noteFormatJson?.kind !== 'free_text',
+      ).length;
+      const freeTextCount = scoped.filter(
+        (a) => a.annotationType === 'note' && a.noteFormatJson?.kind === 'free_text',
+      ).length;
+      return [
+        { key: '__all__', label: 'Todos los tipos', count: scoped.length, isCustom: false },
+        { key: 'type:highlight', label: 'Resaltados', count: highlightCount, isCustom: false },
+        { key: 'type:underline', label: 'Subrayados', count: underlineCount, isCustom: false },
+        { key: 'type:note', label: 'Notas', count: noteCount, isCustom: false },
+        { key: 'type:free_text', label: 'Textos libres', count: freeTextCount, isCustom: false },
+      ];
+    }
+
+    if (mode === 'page') {
+      const pageCounts = new Map<number, number>();
+      for (const ann of scoped) {
+        if (ann.pageNumber !== null) {
+          pageCounts.set(ann.pageNumber, (pageCounts.get(ann.pageNumber) ?? 0) + 1);
+        }
+      }
+      const entries: GroupIndexEntry[] = [
+        { key: '__all__', label: 'Todas las páginas', count: scoped.length, isCustom: false },
+      ];
+      for (const [page, count] of Array.from(pageCounts.entries()).sort((a, b) => a[0] - b[0])) {
+        entries.push({
+          key: `page:${page}`,
+          label: `Pág. ${page}`,
+          count,
+          isCustom: false,
+        });
+      }
+      return entries;
+    }
+
+    const ungroupedCount = scoped.filter((a) => !a.groupTitle || !a.groupTitle.trim()).length;
+    const entries: GroupIndexEntry[] = [
+      { key: '__all__', label: 'Todas', count: scoped.length, isCustom: false },
+      { key: '__ungrouped__', label: 'Sin subgrupo', count: ungroupedCount, isCustom: false },
+    ];
+    for (const group of this.customGroups()) {
+      const count = scoped.filter((a) => (a.groupTitle ?? '').trim() === group).length;
+      entries.push({ key: group, label: group, count, isCustom: true });
+    }
+    return entries;
+  });
+
+  readonly filteredTrayAnnotations = computed<TextAnnotation[]>(() => {
+    const scoped = this.scopedTrayAnnotations();
+    const filter = this.activeGroupFilter();
+    const mode = this.trayGroupBy();
+
+    if (filter === '__all__') {
+      return scoped;
+    }
+    if (mode === 'color') {
+      return scoped.filter((a) => this.normalizeColorGroupKey(a.colorHex).key === filter);
+    }
+    if (mode === 'type') {
+      if (filter === 'type:highlight') return scoped.filter((a) => a.annotationType === 'highlight');
+      if (filter === 'type:underline') return scoped.filter((a) => a.annotationType === 'underline');
+      if (filter === 'type:free_text') {
+        return scoped.filter(
+          (a) => a.annotationType === 'note' && a.noteFormatJson?.kind === 'free_text',
+        );
+      }
+      if (filter === 'type:note') {
+        return scoped.filter(
+          (a) => a.annotationType === 'note' && a.noteFormatJson?.kind !== 'free_text',
+        );
+      }
+      return scoped;
+    }
+    if (mode === 'page') {
+      const pageNum = Number(filter.replace('page:', ''));
+      return scoped.filter((a) => a.pageNumber === pageNum);
+    }
+    if (filter === '__ungrouped__') {
+      return scoped.filter((a) => !a.groupTitle || !a.groupTitle.trim());
+    }
+    return scoped.filter((a) => (a.groupTitle ?? '').trim() === filter);
   });
 
   readonly unimportedExternalOnVisiblePages = computed(() =>
     this.interop.filterUnimportedExternal(
       this.rawExternalVisibleAnnotations(),
       this.annotations(),
+      this.deletedExternalUids(),
     ),
   );
 
   readonly visiblePageRangeLabel = computed(() => {
     const slots = this.visiblePageSlots();
-    if (slots.length === 0) return `pág. ${this.currentPage()}`;
-    if (slots.length === 1) return `pág. ${slots[0].pageNumber}`;
-    return `págs. ${slots[0].pageNumber}–${slots[1].pageNumber}`;
+    if (slots.length === 0) return `Pág. ${this.currentPage()}`;
+    if (slots.length === 1) return `Pág. ${slots[0].pageNumber}`;
+    return `Págs. ${slots[0].pageNumber}–${slots[1].pageNumber}`;
   });
-
-  readonly activeColor = signal('#FEF08A');
-  readonly pendingSelection = signal<PendingSelection | null>(null);
-  readonly showNoteComposer = signal(false);
-  readonly pendingNoteText = signal('');
-  readonly savingAnnotation = signal(false);
-
-  readonly selectedAnnotationId = signal<string | null>(null);
-  readonly editingAnnotationId = signal<string | null>(null);
-  readonly editingNoteText = signal('');
-
-  readonly draftBox = signal<PdfAnnotationRect | null>(null);
-  readonly draftBoxPage = signal<number | null>(null);
 
   private pdfDoc: PDFDocumentProxy | null = null;
   private activeBlob: Blob | null = null;
@@ -818,12 +1840,126 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private renderVersion = 0;
   private loadedBlockId: string | null = null;
   private lastHandledJumpToken = 0;
+  private lastHandledFocusToken = 0;
+  private lastHandledSyncToken = 0;
+  private lastHandledDeleteToken = 0;
   private boxStartPoint: { pageNumber: number; x: number; y: number } | null = null;
+  private panDragState: { startX: number; startY: number; scrollLeft: number; windowY: number } | null = null;
+  private noteCardDragState: {
+    ann: TextAnnotation;
+    pageNumber: number;
+    startClientX: number;
+    startClientY: number;
+    origPos: { x: number; y: number };
+    moved: boolean;
+  } | null = null;
+  private boxDragState: {
+    ann: TextAnnotation;
+    pageNumber: number;
+    startClientX: number;
+    startClientY: number;
+    origRects: PdfAnnotationRect[];
+    moved: boolean;
+  } | null = null;
   private autoImportedPages = new Set<number>();
   private touchedPages = new Set<number>();
+  private pendingScrollToAnnId: string | null = null;
+  private pendingScrollToGhostNodeId: string | null = null;
+
+  constructor() {
+    // React to double-click jump requests from the Concept Graph (including ghost origin when highlight was deleted!)
+    effect(
+      () => {
+        const req = this.studyLink.pdfFocusRequest();
+        if (!req || req.token === this.lastHandledFocusToken) {
+          return;
+        }
+        if (req.blockId && this.block && req.blockId !== this.block.id) {
+          return;
+        }
+        this.lastHandledFocusToken = req.token;
+
+        let existingAnn = req.annotationId
+          ? this.annotations().find((a) => a.id === req.annotationId) ?? null
+          : null;
+
+        // Fallback matching for pre-existing/re-imported PDF highlights when node lost exact ID or matched by text/rects
+        if (!existingAnn) {
+          existingAnn = this.findMatchingAnnotationForNode(
+            req.pageNumber,
+            req.sourceRectsJson ?? null,
+            req.nodeLabel ?? null,
+          );
+        }
+
+        if (existingAnn) {
+          this.ghostOrigin.set(null);
+          this.selectedAnnotationId.set(existingAnn.id);
+          this.studyLink.focusedAnnotationId.set(existingAnn.id);
+          this.pendingScrollToAnnId = existingAnn.id;
+        } else if (req.nodeId) {
+          this.selectedAnnotationId.set(null);
+          this.ghostOrigin.set({
+            nodeId: req.nodeId,
+            nodeLabel: req.nodeLabel || 'Concepto',
+            pageNumber: req.pageNumber,
+            rects: req.sourceRectsJson ?? [],
+          });
+          this.pendingScrollToGhostNodeId = req.nodeId;
+        }
+
+        this.goToPage(req.pageNumber, true);
+      },
+      { allowSignalWrites: true },
+    );
+
+    // React to live edits pushed from the Concept Graph (Node -> Note sync)
+    effect(
+      () => {
+        const synced = this.studyLink.annotationSynced();
+        if (!synced || synced.token === this.lastHandledSyncToken) {
+          return;
+        }
+        if (!this.block || synced.annotation.blockId !== this.block.id) {
+          return;
+        }
+        this.lastHandledSyncToken = synced.token;
+        const nextList = this.annotations().map((item) =>
+          item.id === synced.annotation.id ? synced.annotation : item,
+        );
+        this.setAnnotationsAndBroadcast(nextList);
+        this.unsavedPdfChanges.update((c) => c + 1);
+      },
+      { allowSignalWrites: true },
+    );
+
+    // React when an annotation was deleted from the Concept Graph's smart-delete dialog
+    effect(
+      () => {
+        const del = this.studyLink.annotationDeleted();
+        if (!del || del.token === this.lastHandledDeleteToken) {
+          return;
+        }
+        this.lastHandledDeleteToken = del.token;
+        const found = this.annotations().find((a) => a.id === del.annotationId);
+        if (found) {
+          this.registerExternalDeletionIfNeeded(found);
+          const nextList = this.annotations().filter((a) => a.id !== del.annotationId);
+          this.setAnnotationsAndBroadcast(nextList);
+          if (found.pageNumber !== null) {
+            this.touchedPages.add(found.pageNumber);
+          }
+          this.unsavedPdfChanges.update((c) => c + 1);
+        }
+      },
+      { allowSignalWrites: true },
+    );
+  }
 
   @HostListener('window:keydown', ['$event'])
   onWindowKeyDown(event: KeyboardEvent): void {
+    const isTyping = this.isEditableTarget(event.target);
+
     if (
       (event.ctrlKey || event.metaKey) &&
       event.key.toLowerCase() === 's' &&
@@ -832,6 +1968,216 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     ) {
       event.preventDefault();
       void this.saveOrExportPdf();
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      this.closeContextMenu();
+      this.overlapPicker.set(null);
+      this.clearPendingSelection();
+      return;
+    }
+
+    if (event.code === 'Space' && !isTyping && this.pdfLoaded() && !this.spacePanning()) {
+      event.preventDefault();
+      this.spacePanning.set(true);
+      return;
+    }
+
+    if ((event.key === 'Delete' || event.key === 'Backspace') && !isTyping && this.pdfLoaded()) {
+      const selectedId = this.selectedAnnotationId();
+      if (selectedId) {
+        const ann = this.annotations().find((a) => a.id === selectedId);
+        if (ann) {
+          event.preventDefault();
+          void this.requestDeleteAnnotation(ann);
+        }
+      }
+    }
+  }
+
+  @HostListener('window:keyup', ['$event'])
+  onWindowKeyUp(event: KeyboardEvent): void {
+    if (event.code === 'Space' && this.spacePanning()) {
+      this.spacePanning.set(false);
+      this.onScrollContainerMouseUp();
+    }
+  }
+
+  @HostListener('window:click')
+  onWindowClick(): void {
+    if (this.contextMenu()) {
+      this.closeContextMenu();
+    }
+    if (this.overlapPicker()) {
+      this.overlapPicker.set(null);
+    }
+  }
+
+  @HostListener('window:mousemove', ['$event'])
+  onWindowMouseMove(event: MouseEvent): void {
+    // 1. Dragging decoupled Note Card or Free Text (NEVER moves the text highlight!)
+    if (this.noteCardDragState) {
+      const drag = this.noteCardDragState;
+      const stageEl = this.findStageElement(drag.pageNumber);
+      if (!stageEl) return;
+      const stageRect = stageEl.getBoundingClientRect();
+      if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+      const dxPx = event.clientX - drag.startClientX;
+      const dyPx = event.clientY - drag.startClientY;
+      if (Math.hypot(dxPx, dyPx) > 3) {
+        drag.moved = true;
+      }
+      if (!drag.moved) return;
+
+      const nextX = Number(
+        this.clamp01(Math.min(0.92, Math.max(0.01, drag.origPos.x + dxPx / stageRect.width))).toFixed(4),
+      );
+      const nextY = Number(
+        this.clamp01(Math.min(0.95, Math.max(0.01, drag.origPos.y + dyPx / stageRect.height))).toFixed(4),
+      );
+
+      const dragId = drag.ann.id;
+      this.annotations.set(
+        this.annotations().map((item) => {
+          if (item.id !== dragId) return item;
+          const nextFormat: NoteFormatConfig = {
+            ...(item.noteFormatJson ?? {}),
+            notePos: { x: nextX, y: nextY },
+          };
+          // For independent free_note/free_text (no text highlight), keep rectsJson synced with card pos too
+          const isAnchored = this.hasAnchoredHighlight(item);
+          const nextRects = isAnchored
+            ? item.rectsJson
+            : (item.rectsJson ?? [{ x: nextX, y: nextY, width: 0.22, height: 0.06 }]).map((r, idx) =>
+                idx === 0 ? { ...r, x: nextX, y: nextY } : r,
+              );
+          return { ...item, noteFormatJson: nextFormat, rectsJson: nextRects };
+        }),
+      );
+      return;
+    }
+
+    // 2. Dragging a standalone Diagram Box
+    if (this.boxDragState) {
+      const drag = this.boxDragState;
+      const stageEl = this.findStageElement(drag.pageNumber);
+      if (!stageEl) return;
+      const stageRect = stageEl.getBoundingClientRect();
+      if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+      const dxPx = event.clientX - drag.startClientX;
+      const dyPx = event.clientY - drag.startClientY;
+      if (Math.hypot(dxPx, dyPx) > 3) {
+        drag.moved = true;
+      }
+      if (!drag.moved) return;
+
+      const dxNorm = dxPx / stageRect.width;
+      const dyNorm = dyPx / stageRect.height;
+
+      const movedRects: PdfAnnotationRect[] = drag.origRects.map((r) => ({
+        x: Number(this.clamp01(Math.min(1 - r.width, Math.max(0, r.x + dxNorm))).toFixed(4)),
+        y: Number(this.clamp01(Math.min(1 - r.height, Math.max(0, r.y + dyNorm))).toFixed(4)),
+        width: r.width,
+        height: r.height,
+      }));
+
+      this.annotations.set(
+        this.annotations().map((item) =>
+          item.id === drag.ann.id ? { ...item, rectsJson: movedRects } : item,
+        ),
+      );
+    }
+  }
+
+  @HostListener('window:mouseup')
+  onWindowMouseUp(): void {
+    if (this.noteCardDragState) {
+      const drag = this.noteCardDragState;
+      this.noteCardDragState = null;
+      this.draggingNoteId.set(null);
+
+      if (!drag.moved) return;
+
+      const updatedLocal = this.annotations().find((a) => a.id === drag.ann.id);
+      if (!updatedLocal) return;
+
+      // If this was an external PDF note/free_text that was moved, retire its old external copy on save
+      if (updatedLocal.externalUid?.startsWith('pdfext:')) {
+        this.registerExternalDeletionIfNeeded(drag.ann);
+      }
+      const nextExternalUid = updatedLocal.externalUid?.startsWith('pdfext:')
+        ? null
+        : updatedLocal.externalUid;
+
+      if (updatedLocal.id.startsWith('local-')) {
+        this.setAnnotationsAndBroadcast(this.annotations());
+        this.unsavedPdfChanges.update((c) => c + 1);
+        return;
+      }
+
+      this.annotationApi
+        .updateAnnotation(updatedLocal.id, {
+          rectsJson: updatedLocal.rectsJson ?? undefined,
+          noteFormatJson: updatedLocal.noteFormatJson ?? null,
+          externalUid: nextExternalUid ?? null,
+        })
+        .subscribe({
+          next: (saved) => {
+            const nextList = this.annotations().map((item) =>
+              item.id === saved.id ? saved : item,
+            );
+            this.setAnnotationsAndBroadcast(nextList);
+            this.unsavedPdfChanges.update((c) => c + 1);
+          },
+          error: () => {
+            this.errorMessage.set('No se pudo guardar la nueva ubicación.');
+          },
+        });
+      return;
+    }
+
+    if (this.boxDragState) {
+      const drag = this.boxDragState;
+      this.boxDragState = null;
+      this.draggingNoteId.set(null);
+      if (!drag.moved) return;
+
+      const updatedLocal = this.annotations().find((a) => a.id === drag.ann.id);
+      if (!updatedLocal || !updatedLocal.rectsJson) return;
+
+      if (updatedLocal.externalUid?.startsWith('pdfext:')) {
+        this.registerExternalDeletionIfNeeded(drag.ann);
+      }
+      const nextExternalUid = updatedLocal.externalUid?.startsWith('pdfext:')
+        ? null
+        : updatedLocal.externalUid;
+
+      if (updatedLocal.id.startsWith('local-')) {
+        this.setAnnotationsAndBroadcast(this.annotations());
+        this.unsavedPdfChanges.update((c) => c + 1);
+        return;
+      }
+
+      this.annotationApi
+        .updateAnnotation(updatedLocal.id, {
+          rectsJson: updatedLocal.rectsJson,
+          externalUid: nextExternalUid ?? null,
+        })
+        .subscribe({
+          next: (saved) => {
+            const nextList = this.annotations().map((item) =>
+              item.id === saved.id ? saved : item,
+            );
+            this.setAnnotationsAndBroadcast(nextList);
+            this.unsavedPdfChanges.update((c) => c + 1);
+          },
+          error: () => {
+            this.errorMessage.set('No se pudo guardar la nueva ubicación.');
+          },
+        });
     }
   }
 
@@ -861,7 +2207,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['block'] && this.block) {
       const content = this.pdfContent();
-      this.annotations.set(this.block.annotations ?? []);
+      const incomingAnns = this.block.annotations ?? [];
+      this.annotations.set(incomingAnns);
+      this.studyLink.setAnnotationsSnapshot(incomingAnns);
       this.totalPages.set(content.totalPages || 1);
 
       if (this.loadedBlockId !== this.block.id) {
@@ -870,10 +2218,35 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.touchedPages.clear();
         this.needsRepairNotice.set(false);
         this.unsavedPdfChanges.set(0);
-        const initialPage = Math.max(
-          1,
-          Math.min(content.lastPage || 1, content.totalPages || 1),
+        this.ghostOrigin.set(null);
+        this.loadSavedGroupsForBlock(this.block.id);
+
+        // Restore saved per-PDF preferences (zoom, 1/2 pages, lastPage, deleted external UIDs)
+        const savedPrefs = this.pdfViewPrefs.getPrefs(this.getPdfPrefKeys());
+        const mergedDeleted = Array.from(
+          new Set([
+            ...(content.deletedExternalUids ?? []),
+            ...(savedPrefs?.deletedExternalUids ?? []),
+          ]),
         );
+        this.deletedExternalUids.set(mergedDeleted);
+
+        if (savedPrefs) {
+          this.pageLayout.set(savedPrefs.pageLayout);
+          this.fitWidth.set(savedPrefs.fitWidth);
+          if (!savedPrefs.fitWidth) {
+            this.scale.set(savedPrefs.scale);
+            this.zoomInput.set(Math.round(savedPrefs.scale * 100));
+          }
+        }
+
+        this.rangeStartPage.set(1);
+        this.rangeEndPage.set(Math.min(content.totalPages || 1, 20));
+        const preferredPage =
+          content.lastPage && content.lastPage > 1
+            ? content.lastPage
+            : (savedPrefs?.lastPage ?? content.lastPage ?? 1);
+        const initialPage = Math.max(1, Math.min(preferredPage, content.totalPages || 1));
         this.currentPage.set(initialPage);
         this.pageInput.set(initialPage);
         void this.loadStoredPdf();
@@ -886,7 +2259,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.jumpToken !== this.lastHandledJumpToken
     ) {
       this.lastHandledJumpToken = this.jumpToken;
-      this.goToPage(this.targetPage);
+      this.goToPage(this.targetPage, true);
     }
   }
 
@@ -901,14 +2274,111 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.cleanupPdfInstance();
   }
 
-  annotationsForPage(pageNumber: number): TextAnnotation[] {
-    return this.annotations().filter((ann) => ann.pageNumber === pageNumber);
+  // --- Filtered Page Layers ---
+  textMarkupAnnotationsForPage(pageNumber: number): TextAnnotation[] {
+    return this.annotations().filter(
+      (ann) => ann.pageNumber === pageNumber && ann.annotationType !== 'note',
+    );
+  }
+
+  noteAnnotationsForPage(pageNumber: number): TextAnnotation[] {
+    return this.annotations().filter(
+      (ann) =>
+        ann.pageNumber === pageNumber &&
+        ann.annotationType === 'note' &&
+        ann.noteFormatJson?.kind !== 'free_text',
+    );
+  }
+
+  freeTextAnnotationsForPage(pageNumber: number): TextAnnotation[] {
+    return this.annotations().filter(
+      (ann) =>
+        ann.pageNumber === pageNumber &&
+        ann.annotationType === 'note' &&
+        ann.noteFormatJson?.kind === 'free_text',
+    );
   }
 
   externalAnnotationsForPage(pageNumber: number): ExternalPdfAnnotation[] {
     return this.unimportedExternalOnVisiblePages().filter(
       (ext) => ext.pageNumber === pageNumber,
     );
+  }
+
+  resolveUnderlineColor(colorHex: string): string {
+    return UNDERLINE_COLOR_MAP[colorHex.toUpperCase()] ?? colorHex;
+  }
+
+  hasAnchoredHighlight(note: TextAnnotation): boolean {
+    if (note.noteFormatJson?.kind === 'free_text' || note.noteFormatJson?.isFreeNote) {
+      return false;
+    }
+    return Boolean(note.selectedText || (note.rectsJson && note.rectsJson.length > 0));
+  }
+
+  getNoteCardPosition(ann: TextAnnotation): { x: number; y: number } | null {
+    if (ann.noteFormatJson?.notePos) {
+      return ann.noteFormatJson.notePos;
+    }
+    const primary = ann.rectsJson && ann.rectsJson.length > 0 ? ann.rectsJson[0] : null;
+    if (!primary) return null;
+
+    // For anchored notes without explicit notePos, place slightly aside so it doesn't cover text!
+    if (this.hasAnchoredHighlight(ann)) {
+      const rightEdge = primary.x + primary.width + 0.015;
+      const x = rightEdge <= 0.72 ? rightEdge : Math.min(0.72, Math.max(0.02, primary.x));
+      const y = rightEdge <= 0.72 ? primary.y : Math.min(0.88, primary.y + primary.height + 0.012);
+      return { x, y };
+    }
+    return { x: primary.x, y: primary.y };
+  }
+
+  shouldShowNoteConnector(note: TextAnnotation): boolean {
+    if (!this.hasAnchoredHighlight(note)) {
+      return false;
+    }
+    return (
+      this.selectedAnnotationId() === note.id ||
+      this.isAnnotationRelated(note.id) ||
+      this.draggingNoteId() === note.id
+    );
+  }
+
+  getConnectorPoints(
+    note: TextAnnotation,
+  ): { x1: number; y1: number; x2: number; y2: number } | null {
+    const anchor = note.rectsJson && note.rectsJson.length > 0 ? note.rectsJson[0] : null;
+    const cardPos = this.getNoteCardPosition(note);
+    if (!anchor || !cardPos) return null;
+
+    const anchorCenterX = (anchor.x + anchor.width / 2) * 100;
+    const anchorCenterY = (anchor.y + anchor.height / 2) * 100;
+    const noteX = (cardPos.x + 0.04) * 100;
+    const noteY = (cardPos.y + 0.015) * 100;
+    return { x1: anchorCenterX, y1: anchorCenterY, x2: noteX, y2: noteY };
+  }
+
+  isAnnotationRelated(annotationId: string): boolean {
+    return this.studyLink.relatedAnnotationIds().has(annotationId);
+  }
+
+  hasLinkedNode(annotationId: string): boolean {
+    return this.studyLink.findNodesForAnnotation(annotationId).length > 0;
+  }
+
+  isDraggableBoxAnnotation(ann: TextAnnotation): boolean {
+    return (
+      ann.annotationType === 'highlight' &&
+      !ann.selectedText &&
+      Array.isArray(ann.rectsJson) &&
+      ann.rectsJson.length === 1 &&
+      ann.rectsJson[0].height >= 0.04 &&
+      this.toolMode() !== 'text'
+    );
+  }
+
+  hasPlainContent(html: string): boolean {
+    return stripNoteFormatting(html).length > 0;
   }
 
   canGoNext(): boolean {
@@ -924,25 +2394,777 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
     this.pageLayout.set(layout);
     this.fitWidth.set(true);
+    this.saveCurrentViewPrefs();
     this.clearPendingSelection();
     if (this.pdfDoc) {
       void this.renderVisiblePages();
     }
   }
 
-  setSelectionMode(mode: 'text' | 'box'): void {
-    this.selectionMode.set(mode);
+  setToolMode(mode: ViewerToolMode): void {
+    this.toolMode.set(mode);
     this.clearPendingSelection();
     this.draftBox.set(null);
     this.draftBoxPage.set(null);
     this.boxStartPoint = null;
   }
 
-  async authorizeStoredHandle(): Promise<void> {
-    const handle = this.needsPermissionHandle();
-    if (!handle) {
+  clearSelectionAndFocus(): void {
+    this.selectedAnnotationId.set(null);
+    this.ghostOrigin.set(null);
+    this.studyLink.clearFocus();
+    this.overlapPicker.set(null);
+    this.closeContextMenu();
+    this.clearPendingSelection();
+  }
+
+  // --- Recreate Mark from Node Ghost Origin ---
+  recreateMarkFromGhost(ghost: GhostOriginHighlight, type: 'highlight' | 'underline'): void {
+    if (ghost.rects.length === 0) return;
+
+    this.annotationApi
+      .createAnnotation(this.block.id, {
+        annotationType: type,
+        colorHex: this.activeColor(),
+        pageNumber: ghost.pageNumber,
+        rectsJson: ghost.rects,
+        selectedText: ghost.nodeLabel,
+        noteText: null,
+      })
+      .subscribe({
+        next: (created) => {
+          const updated = this.mergeAnnotationIntoList(this.annotations(), created);
+          this.setAnnotationsAndBroadcast(updated);
+          this.unsavedPdfChanges.update((c) => c + 1);
+          this.ghostOrigin.set(null);
+          this.selectedAnnotationId.set(created.id);
+          // Re-link node to the newly created annotation!
+          this.graphApi
+            .updateNode(ghost.nodeId, { sourceAnnotationId: created.id })
+            .subscribe({
+              next: (updatedNode) => {
+                this.studyLink.notifyNodeUpdated(updatedNode);
+                this.studyLink.focusAnnotation(created.id);
+              },
+            });
+          this.mascot.onAnnotationSaved(type);
+        },
+        error: () => {
+          this.errorMessage.set('No se pudo recrear la marca sobre el documento.');
+        },
+      });
+  }
+
+  // --- Hand Pan on Scroll Container (horizontal in container + vertical on window) ---
+  onScrollContainerMouseDown(event: MouseEvent): void {
+    if (!this.isPanActive() && event.button !== 1) {
       return;
     }
+    if (event.button !== 0 && event.button !== 1) {
+      return;
+    }
+    const el = this.canvasScrollRef?.nativeElement;
+    if (!el) return;
+    event.preventDefault();
+    this.isPanDragging.set(true);
+    this.panDragState = {
+      startX: event.clientX,
+      startY: event.clientY,
+      scrollLeft: el.scrollLeft,
+      windowY: window.scrollY,
+    };
+  }
+
+  onScrollContainerMouseMove(event: MouseEvent): void {
+    if (!this.panDragState || !this.canvasScrollRef) {
+      return;
+    }
+    const el = this.canvasScrollRef.nativeElement;
+    const dx = event.clientX - this.panDragState.startX;
+    const dy = event.clientY - this.panDragState.startY;
+    el.scrollLeft = this.panDragState.scrollLeft - dx;
+    window.scrollTo({ top: Math.max(0, this.panDragState.windowY - dy) });
+  }
+
+  onScrollContainerMouseUp(): void {
+    this.panDragState = null;
+    this.isPanDragging.set(false);
+  }
+
+  // --- Dragging Notes, Free Text & Diagram Boxes ---
+  startDraggingNoteCard(
+    event: MouseEvent,
+    ann: TextAnnotation,
+    pageNumber: number,
+  ): void {
+    if (event.button !== 0 || this.isPanActive()) {
+      return;
+    }
+    event.stopPropagation();
+    event.preventDefault();
+    this.closeContextMenu();
+    this.overlapPicker.set(null);
+
+    const origPos = this.getNoteCardPosition(ann);
+    if (!origPos) return;
+
+    this.draggingNoteId.set(ann.id);
+    this.noteCardDragState = {
+      ann,
+      pageNumber,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origPos: { ...origPos },
+      moved: false,
+    };
+  }
+
+  startDraggingBoxAnnotation(
+    event: MouseEvent,
+    ann: TextAnnotation,
+    pageNumber: number,
+  ): void {
+    if (event.button !== 0 || this.isPanActive()) {
+      return;
+    }
+    event.stopPropagation();
+    event.preventDefault();
+    this.closeContextMenu();
+    this.overlapPicker.set(null);
+
+    const origRects = (ann.rectsJson ?? []).map((r) => ({ ...r }));
+    if (origRects.length === 0) return;
+
+    this.draggingNoteId.set(ann.id);
+    this.boxDragState = {
+      ann,
+      pageNumber,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origRects,
+      moved: false,
+    };
+  }
+
+  onFloatingNoteClick(event: MouseEvent, note: TextAnnotation): void {
+    event.stopPropagation();
+    this.closeContextMenu();
+    this.overlapPicker.set(null);
+    this.selectedAnnotationId.set(note.id);
+    this.studyLink.focusAnnotation(note.id);
+  }
+
+  onFloatingNoteDblClick(event: MouseEvent, note: TextAnnotation): void {
+    event.stopPropagation();
+    const linked = this.studyLink.findNodesForAnnotation(note.id);
+    if (linked.length > 0) {
+      this.jumpToLinkedNode(note);
+    } else {
+      this.expandedNoteId.set(note.id);
+      this.startEditAnnotation(note);
+    }
+  }
+
+  onFreeTextDblClick(event: MouseEvent, ft: TextAnnotation): void {
+    event.stopPropagation();
+    this.startEditAnnotation(ft);
+  }
+
+  onFloatingNoteContextMenu(
+    event: MouseEvent,
+    note: TextAnnotation,
+    pageNumber: number,
+  ): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.selectedAnnotationId.set(note.id);
+    this.studyLink.focusAnnotation(note.id);
+    this.openContextMenuAt(event.clientX, event.clientY, pageNumber, 0.5, 0.5, [note], [], null, false);
+  }
+
+  onGhostOriginContextMenu(event: MouseEvent, ghost: GhostOriginHighlight): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.openContextMenuAt(
+      event.clientX,
+      event.clientY,
+      ghost.pageNumber,
+      0.5,
+      0.5,
+      [],
+      [],
+      ghost,
+      false,
+    );
+  }
+
+  toggleNoteExpanded(note: TextAnnotation, event: MouseEvent): void {
+    event.stopPropagation();
+    if (this.expandedNoteId() === note.id) {
+      this.expandedNoteId.set(null);
+      if (this.editingAnnotationId() === note.id) {
+        this.editingAnnotationId.set(null);
+      }
+    } else {
+      this.expandedNoteId.set(note.id);
+      this.selectedAnnotationId.set(note.id);
+      this.studyLink.focusAnnotation(note.id);
+    }
+  }
+
+  // --- Stage Hit-Testing (Supports Overlapping Marks + Clean Deselection) ---
+  onStageClick(event: MouseEvent, pageNumber: number): void {
+    if (this.isPanActive() || this.noteCardDragState || this.boxDragState) {
+      return;
+    }
+    const target = event.target as HTMLElement;
+    if (
+      target.closest('.floating-toolbar') ||
+      target.closest('.pdf-floating-note') ||
+      target.closest('.pdf-free-text-box')
+    ) {
+      return;
+    }
+
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) {
+      return;
+    }
+
+    this.closeContextMenu();
+    this.overlapPicker.set(null);
+
+    const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
+    if (!coords) return;
+
+    if (this.toolMode() === 'free_note') {
+      this.openFreeItemAt(pageNumber, coords.nx, coords.ny, 'free_note');
+      return;
+    }
+    if (this.toolMode() === 'free_text') {
+      this.openFreeItemAt(pageNumber, coords.nx, coords.ny, 'free_text');
+      return;
+    }
+    if (this.toolMode() === 'box') {
+      return;
+    }
+
+    const hits = this.hitTestAnnotations(pageNumber, coords.nx, coords.ny);
+    if (hits.length === 0) {
+      this.clearSelectionAndFocus();
+      return;
+    }
+
+    if (hits.length === 1) {
+      this.selectAnnotation(hits[0], false);
+      return;
+    }
+
+    const currentId = this.selectedAnnotationId();
+    const currentIdx = hits.findIndex((h) => h.id === currentId);
+    const chosen = currentIdx >= 0 ? hits[(currentIdx + 1) % hits.length] : hits[0];
+    this.selectAnnotation(chosen, false);
+
+    const clamped = this.clampMenuPosition(event.clientX + 8, event.clientY + 8, 250, 180);
+    this.overlapPicker.set({
+      x: clamped.x,
+      y: clamped.y,
+      annotations: hits,
+    });
+  }
+
+  onStageDblClick(event: MouseEvent, pageNumber: number): void {
+    if (this.isPanActive()) return;
+    const target = event.target as HTMLElement;
+    if (
+      target.closest('.floating-toolbar') ||
+      target.closest('.pdf-floating-note') ||
+      target.closest('.pdf-free-text-box')
+    ) {
+      return;
+    }
+    const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
+    if (!coords) return;
+
+    const hits = this.hitTestAnnotations(pageNumber, coords.nx, coords.ny);
+    if (hits.length === 0) return;
+
+    const linkedAnn = hits.find((h) => this.hasLinkedNode(h.id)) ?? hits[0];
+    window.getSelection()?.removeAllRanges();
+    this.pendingSelection.set(null);
+    this.overlapPicker.set(null);
+
+    if (this.hasLinkedNode(linkedAnn.id)) {
+      this.jumpToLinkedNode(linkedAnn);
+    } else {
+      this.selectAnnotation(linkedAnn, false);
+      this.emitNodeFromExistingAnnotation(linkedAnn);
+    }
+  }
+
+  onStageContextMenu(event: MouseEvent, pageNumber: number): void {
+    const target = event.target as HTMLElement;
+    if (
+      target.closest('.floating-toolbar') ||
+      target.closest('.pdf-floating-note') ||
+      target.closest('.pdf-free-text-box')
+    ) {
+      return;
+    }
+    const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
+    if (!coords) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    this.overlapPicker.set(null);
+
+    const hits = this.hitTestAnnotations(pageNumber, coords.nx, coords.ny);
+    const extHits = hits.length === 0 ? this.hitTestExternalAnnotations(pageNumber, coords.nx, coords.ny) : [];
+
+    if (hits.length === 1) {
+      this.selectAnnotation(hits[0], false);
+    }
+    this.openContextMenuAt(
+      event.clientX,
+      event.clientY,
+      pageNumber,
+      coords.nx,
+      coords.ny,
+      hits,
+      extHits,
+      null,
+      false,
+    );
+  }
+
+  selectFromOverlapPicker(ann: TextAnnotation): void {
+    this.selectAnnotation(ann, false);
+    this.overlapPicker.set(null);
+  }
+
+  openFreeItemAt(
+    pageNumber: number,
+    nx: number,
+    ny: number,
+    kind: 'free_note' | 'free_text',
+  ): void {
+    this.closeContextMenu();
+    this.overlapPicker.set(null);
+    const width = 0.24;
+    const height = 0.06;
+    const clampedX = Number(Math.min(1 - width, Math.max(0.02, nx)).toFixed(4));
+    const clampedY = Number(Math.min(1 - height, Math.max(0.02, ny)).toFixed(4));
+
+    this.pendingKind.set(kind);
+    this.pendingSelection.set({
+      pageNumber,
+      rects: [{ x: clampedX, y: clampedY, width, height }],
+      selectedText: null,
+      anchorXPercent: Math.min(58, Math.max(4, clampedX * 100)),
+      anchorYPercent: Math.min(82, Math.max(12, clampedY * 100)),
+    });
+    this.showNoteComposer.set(true);
+    this.pendingNoteText.set('');
+    this.pendingNoteFontSize.set('md');
+    this.activeColor.set('#FEF08A');
+  }
+
+  // --- Context Menu Actions ---
+  openContextMenuAt(
+    clientX: number,
+    clientY: number,
+    pageNumber: number | null,
+    normX: number,
+    normY: number,
+    annotations: TextAnnotation[],
+    externalTargets: ExternalPdfAnnotation[],
+    ghostTarget: GhostOriginHighlight | null,
+    fromTray: boolean,
+  ): void {
+    const estHeight = annotations.length > 1 ? 260 : 250;
+    const clamped = this.clampMenuPosition(clientX, clientY, 275, estHeight);
+    this.contextMenu.set({
+      x: clamped.x,
+      y: clamped.y,
+      pageNumber,
+      normX,
+      normY,
+      annotations,
+      externalTargets,
+      ghostTarget,
+      fromTray,
+    });
+  }
+
+  closeContextMenu(): void {
+    this.contextMenu.set(null);
+  }
+
+  openEditorFromMenu(ann: TextAnnotation): void {
+    this.closeContextMenu();
+    this.startEditAnnotation(ann);
+    if (ann.annotationType === 'note') {
+      this.expandedNoteId.set(ann.id);
+    } else {
+      this.showAnnotationsTray.set(true);
+    }
+  }
+
+  jumpToLinkedNode(ann: TextAnnotation): void {
+    const linked = this.studyLink.findNodesForAnnotation(ann.id);
+    if (linked.length === 0) return;
+    this.selectedAnnotationId.set(ann.id);
+    this.studyLink.requestJumpToGraphNode(linked[0].id, ann.id);
+  }
+
+  jumpToAnnotationInPdf(ann: TextAnnotation): void {
+    this.ghostOrigin.set(null);
+    this.selectedAnnotationId.set(ann.id);
+    this.studyLink.focusAnnotation(ann.id);
+    if (ann.pageNumber !== null) {
+      this.pendingScrollToAnnId = ann.id;
+      this.goToPage(ann.pageNumber, true);
+    }
+  }
+
+  changeAnnotationColor(ann: TextAnnotation, colorHex: string): void {
+    this.closeContextMenu();
+    if (ann.externalUid?.startsWith('pdfext:')) {
+      this.registerExternalDeletionIfNeeded(ann);
+    }
+    const nextExternalUid = ann.externalUid?.startsWith('pdfext:') ? null : ann.externalUid;
+
+    if (ann.id.startsWith('local-')) {
+      const updated: TextAnnotation = { ...ann, colorHex, externalUid: nextExternalUid };
+      const nextList = this.annotations().map((item) => (item.id === updated.id ? updated : item));
+      this.setAnnotationsAndBroadcast(nextList);
+      this.unsavedPdfChanges.update((c) => c + 1);
+      return;
+    }
+
+    this.annotationApi
+      .updateAnnotation(ann.id, { colorHex, externalUid: nextExternalUid ?? null })
+      .subscribe({
+        next: (updated) => {
+          const nextList = this.annotations().map((item) =>
+            item.id === updated.id ? updated : item,
+          );
+          this.setAnnotationsAndBroadcast(nextList);
+          this.unsavedPdfChanges.update((c) => c + 1);
+        },
+        error: () => {
+          this.errorMessage.set('No se pudo cambiar el color de la anotación.');
+        },
+      });
+  }
+
+  assignAnnotationToGroup(ann: TextAnnotation, rawGroup: string): void {
+    const groupTitle = rawGroup.trim() || null;
+    this.closeContextMenu();
+
+    if (ann.id.startsWith('local-')) {
+      const updated: TextAnnotation = { ...ann, groupTitle };
+      const nextList = this.annotations().map((item) => (item.id === updated.id ? updated : item));
+      this.setAnnotationsAndBroadcast(nextList);
+      return;
+    }
+
+    this.annotationApi.updateAnnotation(ann.id, { groupTitle }).subscribe({
+      next: (updated) => {
+        const nextList = this.annotations().map((item) =>
+          item.id === updated.id ? updated : item,
+        );
+        this.setAnnotationsAndBroadcast(nextList);
+      },
+      error: () => {
+        this.errorMessage.set('No se pudo asignar la anotación al subgrupo.');
+      },
+    });
+  }
+
+  // --- Smart Deletion with Nodaria Checklist Modal & External Mark Cleanup ---
+  dismissExternalAnnotation(ext: ExternalPdfAnnotation): void {
+    const nextDeleted = Array.from(
+      new Set([...this.deletedExternalUids(), ext.externalUid, ext.geomUid]),
+    );
+    this.deletedExternalUids.set(nextDeleted);
+    this.touchedPages.add(ext.pageNumber);
+    this.unsavedPdfChanges.update((c) => c + 1);
+    this.saveCurrentViewPrefs();
+    this.persistBlockMetadata(this.totalPages(), this.currentPage());
+  }
+
+  async requestDeleteAnnotation(ann: TextAnnotation): Promise<void> {
+    const linkedNodes = this.studyLink.findNodesForAnnotation(ann.id);
+
+    if (linkedNodes.length > 0) {
+      const result = await this.dialog.checklist({
+        title: 'Eliminar anotación con elementos relacionados',
+        message: `Esta anotación (${this.formatAnnotationKind(ann).toLowerCase()}) está vinculada a ${linkedNodes.length} concepto(s) en el mapa. Elige qué elementos relacionados deseas eliminar también:`,
+        items: linkedNodes.map((n) => ({
+          id: n.id,
+          label: n.label,
+          subtitle: n.sourcePageNumber ? `Concepto en el mapa · pág. ${n.sourcePageNumber}` : 'Concepto en el mapa',
+          checked: false,
+        })),
+        onlyPrimaryLabel: 'Eliminar solo esta marca',
+        confirmLabel: 'Eliminar marca y seleccionados',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+
+      if (!result.confirmed) {
+        return;
+      }
+
+      // Preserve sourceRectsJson on kept nodes so user can still locate their origin in the PDF!
+      const toDeleteIds = new Set(result.selectedIds);
+      for (const node of linkedNodes) {
+        if (toDeleteIds.has(node.id)) {
+          this.graphApi.deleteNode(node.id).subscribe({
+            next: () => this.studyLink.notifyNodeDeleted(node.id),
+          });
+        } else if (ann.rectsJson && ann.rectsJson.length > 0 && !node.sourceRectsJson) {
+          this.graphApi
+            .updateNode(node.id, { sourceRectsJson: ann.rectsJson })
+            .subscribe({
+              next: (updatedNode) => this.studyLink.notifyNodeUpdated(updatedNode),
+            });
+        }
+      }
+    }
+
+    this.executeDeleteAnnotation(ann);
+  }
+
+  async requestDeleteMultipleAnnotations(list: TextAnnotation[]): Promise<void> {
+    const allLinkedNodes = list.flatMap((ann) => this.studyLink.findNodesForAnnotation(ann.id));
+    const uniqueNodes = Array.from(new Map(allLinkedNodes.map((n) => [n.id, n])).values());
+
+    if (uniqueNodes.length > 0) {
+      const result = await this.dialog.checklist({
+        title: `Eliminar ${list.length} anotaciones de esta zona`,
+        message: `Algunas de estas anotaciones tienen ${uniqueNodes.length} concepto(s) vinculado(s) en el mapa. Selecciona si deseas eliminar alguno también:`,
+        items: uniqueNodes.map((n) => ({
+          id: n.id,
+          label: n.label,
+          subtitle: 'Concepto en el mapa',
+          checked: false,
+        })),
+        onlyPrimaryLabel: 'Solo las anotaciones',
+        confirmLabel: 'Eliminar todo lo seleccionado',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+
+      if (!result.confirmed) {
+        return;
+      }
+
+      for (const nodeId of result.selectedIds) {
+        this.graphApi.deleteNode(nodeId).subscribe({
+          next: () => this.studyLink.notifyNodeDeleted(nodeId),
+        });
+      }
+    }
+
+    for (const item of list) {
+      this.executeDeleteAnnotation(item);
+    }
+  }
+
+  private executeDeleteAnnotation(ann: TextAnnotation): void {
+    const cleanup = () => {
+      this.registerExternalDeletionIfNeeded(ann);
+
+      const nextList = this.annotations().filter((item) => item.id !== ann.id);
+      this.setAnnotationsAndBroadcast(nextList);
+      if (ann.pageNumber !== null) {
+        this.touchedPages.add(ann.pageNumber);
+      }
+      this.unsavedPdfChanges.update((c) => c + 1);
+      if (this.selectedAnnotationId() === ann.id) {
+        this.selectedAnnotationId.set(null);
+        this.studyLink.clearFocus();
+      }
+      if (this.expandedNoteId() === ann.id) {
+        this.expandedNoteId.set(null);
+      }
+    };
+
+    if (ann.id.startsWith('local-')) {
+      cleanup();
+      return;
+    }
+
+    this.annotationApi.deleteAnnotation(ann.id).subscribe({
+      next: () => cleanup(),
+      error: (err) => {
+        this.errorMessage.set(err?.error?.error ?? 'No se pudo eliminar la anotación.');
+      },
+    });
+  }
+
+  private registerExternalDeletionIfNeeded(ann: TextAnnotation): void {
+    const additions: string[] = [];
+    if (ann.externalUid) {
+      additions.push(ann.externalUid);
+    }
+    const geomSig = this.interop.buildGeomSignatureForAnnotation(ann);
+    if (geomSig) {
+      additions.push(geomSig);
+    }
+    if (additions.length === 0) return;
+
+    const merged = Array.from(new Set([...this.deletedExternalUids(), ...additions]));
+    if (merged.length !== this.deletedExternalUids().length) {
+      this.deletedExternalUids.set(merged);
+      this.saveCurrentViewPrefs();
+      this.persistBlockMetadata(this.totalPages(), this.currentPage());
+    }
+  }
+
+  // --- Tray Interactions & Custom Subgroups (using Nodaria dialogs!) ---
+  onTrayItemClick(ann: TextAnnotation): void {
+    this.jumpToAnnotationInPdf(ann);
+  }
+
+  onTrayItemDblClick(ann: TextAnnotation): void {
+    if (this.hasLinkedNode(ann.id)) {
+      this.jumpToLinkedNode(ann);
+    } else {
+      this.startEditAnnotation(ann);
+    }
+  }
+
+  onTrayItemContextMenu(event: MouseEvent, ann: TextAnnotation): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.selectedAnnotationId.set(ann.id);
+    this.studyLink.focusAnnotation(ann.id);
+    this.openContextMenuAt(event.clientX, event.clientY, ann.pageNumber, 0.5, 0.5, [ann], [], null, true);
+  }
+
+  setTrayGroupBy(mode: TrayGroupByMode): void {
+    this.trayGroupBy.set(mode);
+    this.activeGroupFilter.set('__all__');
+  }
+
+  async saveFilteredAsCustomSubgroup(): Promise<void> {
+    const list = this.filteredTrayAnnotations();
+    if (list.length === 0) return;
+    const currentEntry = this.groupIndexEntries().find((e) => e.key === this.activeGroupFilter());
+    const name = await this.dialog.prompt({
+      title: 'Guardar grupo personalizado',
+      message: `Se asignarán ${list.length} anotación(es) a un subgrupo propio:`,
+      defaultValue: currentEntry?.label ?? '',
+      placeholder: 'Ej. Resaltados importantes, Repaso pág. 50…',
+      confirmLabel: 'Guardar subgrupo',
+    });
+    if (!name) return;
+
+    if (!this.customGroups().includes(name)) {
+      const next = [...this.savedEmptyGroups(), name];
+      this.savedEmptyGroups.set(next);
+      this.persistSavedGroupsForBlock(this.block.id, next);
+    }
+    for (const ann of list) {
+      this.assignAnnotationToGroup(ann, name);
+    }
+    this.trayGroupBy.set('custom');
+    this.activeGroupFilter.set(name);
+  }
+
+  createCustomGroup(): void {
+    const title = this.newGroupTitleInput().trim();
+    if (!title) return;
+    if (!this.customGroups().includes(title)) {
+      const next = [...this.savedEmptyGroups(), title];
+      this.savedEmptyGroups.set(next);
+      this.persistSavedGroupsForBlock(this.block.id, next);
+    }
+    this.activeGroupFilter.set(title);
+    this.newGroupTitleInput.set('');
+    this.showNewGroupForm.set(false);
+  }
+
+  async renameCustomGroup(oldName: string): Promise<void> {
+    const nextName = await this.dialog.prompt({
+      title: 'Renombrar subgrupo',
+      message: 'Escribe el nuevo nombre para este subgrupo de anotaciones:',
+      defaultValue: oldName,
+      placeholder: 'Nombre del subgrupo',
+      confirmLabel: 'Renombrar',
+    });
+    if (!nextName || nextName === oldName) return;
+
+    const updatedEmpty = this.savedEmptyGroups().map((g) => (g === oldName ? nextName : g));
+    if (!updatedEmpty.includes(nextName)) {
+      updatedEmpty.push(nextName);
+    }
+    this.savedEmptyGroups.set(updatedEmpty);
+    this.persistSavedGroupsForBlock(this.block.id, updatedEmpty);
+
+    if (this.activeGroupFilter() === oldName) {
+      this.activeGroupFilter.set(nextName);
+    }
+
+    const affected = this.annotations().filter((a) => (a.groupTitle ?? '').trim() === oldName);
+    for (const ann of affected) {
+      this.assignAnnotationToGroup(ann, nextName);
+    }
+  }
+
+  async removeCustomGroup(groupName: string): Promise<void> {
+    const ok = await this.dialog.confirm({
+      title: 'Quitar subgrupo',
+      message: `¿Quitar el subgrupo “${groupName}”?`,
+      details: ['Las anotaciones de este subgrupo no se eliminarán; pasarán a "Sin subgrupo".'],
+      confirmLabel: 'Quitar subgrupo',
+      cancelLabel: 'Cancelar',
+    });
+    if (!ok) return;
+
+    const updatedEmpty = this.savedEmptyGroups().filter((g) => g !== groupName);
+    this.savedEmptyGroups.set(updatedEmpty);
+    this.persistSavedGroupsForBlock(this.block.id, updatedEmpty);
+
+    if (this.activeGroupFilter() === groupName) {
+      this.activeGroupFilter.set('__all__');
+    }
+
+    const affected = this.annotations().filter((a) => (a.groupTitle ?? '').trim() === groupName);
+    for (const ann of affected) {
+      this.assignAnnotationToGroup(ann, '');
+    }
+  }
+
+  // --- Formatting Helpers ---
+  formatNoteHtml(raw: string | null | undefined): SafeHtml {
+    return this.sanitizer.bypassSecurityTrustHtml(renderFormattedNoteHtml(raw));
+  }
+
+  plainPreview(raw: string | null | undefined, maxLen: number): string {
+    const plain = stripNoteFormatting(raw);
+    if (!plain) return '';
+    return plain.length > maxLen ? `${plain.slice(0, maxLen - 1)}…` : plain;
+  }
+
+  setEditingFontSize(size: 'sm' | 'md' | 'lg'): void {
+    this.editingNoteFormat.set({ ...this.editingNoteFormat(), fontSize: size });
+  }
+
+  formatAnnotationKind(ann: TextAnnotation): string {
+    if (ann.annotationType === 'highlight') return 'Resaltado';
+    if (ann.annotationType === 'underline') return 'Subrayado';
+    if (ann.noteFormatJson?.kind === 'free_text') return 'Texto libre';
+    return 'Nota';
+  }
+
+  // --- PDF File Authorization, Relink, Import, Export & Repair ---
+  async authorizeStoredHandle(): Promise<void> {
+    const handle = this.needsPermissionHandle();
+    if (!handle) return;
     this.errorMessage.set(null);
     this.loadingPdf.set(true);
 
@@ -975,9 +3197,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     if (this.pdfStorage.supportsFileSystemAccess()) {
       try {
         const picked = await this.pdfStorage.pickPdfWithFileSystemAccess();
-        if (!picked) {
-          return;
-        }
+        if (!picked) return;
         this.loadingPdf.set(true);
         const content = this.pdfContent();
         this.activeFileHandle = picked.handle;
@@ -1010,9 +3230,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   async onFallbackRelinkSelected(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
-    if (!file) {
-      return;
-    }
+    if (!file) return;
 
     this.errorMessage.set(null);
     this.loadingPdf.set(true);
@@ -1053,12 +3271,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     try {
       const created = await this.persistExternalAnnotation(ext);
       const updated = this.mergeAnnotationIntoList(this.annotations(), created);
-      this.annotations.set(updated);
-      this.annotationsChanged.emit(updated);
+      this.setAnnotationsAndBroadcast(updated);
       this.selectedAnnotationId.set(created.id);
-      this.infoMessage.set(
-        `Anotación de la página ${ext.pageNumber} integrada en Nodaria.`,
-      );
+      this.infoMessage.set(`Anotación de la página ${ext.pageNumber} integrada en Nodaria.`);
 
       if (openNodeDraft) {
         this.emitNodeFromExistingAnnotation(created);
@@ -1073,9 +3288,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   async importAllExternalAnnotations(): Promise<void> {
-    if (!this.pdfDoc) {
-      return;
-    }
+    if (!this.pdfDoc) return;
 
     this.interopBusy.set(true);
     this.errorMessage.set(null);
@@ -1088,12 +3301,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const pending = this.interop.filterUnimportedExternal(
         allExternal,
         this.annotations(),
+        this.deletedExternalUids(),
       );
 
       if (pending.length === 0) {
-        this.infoMessage.set(
-          'No se encontraron anotaciones ni resaltados nuevos en este PDF.',
-        );
+        this.infoMessage.set('No se encontraron anotaciones ni resaltados nuevos en este PDF.');
         return;
       }
 
@@ -1105,15 +3317,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         importedCount += 1;
       }
 
-      this.annotations.set(currentList);
-      this.annotationsChanged.emit(currentList);
+      this.setAnnotationsAndBroadcast(currentList);
       this.infoMessage.set(
         `Se integraron ${importedCount} anotación(es) y resaltado(s) desde el PDF.`,
       );
-      this.mascot.showMessage(
-        `¡Se integraron ${importedCount} anotaciones desde tu PDF!`,
-        'happy',
-      );
+      this.mascot.showMessage(`¡Se integraron ${importedCount} anotaciones desde tu PDF!`, 'happy');
     } catch {
       this.errorMessage.set('No se pudieron leer las anotaciones del documento PDF.');
     } finally {
@@ -1127,11 +3335,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.offerDownloadFallback.set(false);
     this.infoMessage.set(null);
 
-    const writeDirect = !forceDownloadCopy && this.shouldWriteDirectToDisk() && this.activeFileHandle !== null;
+    const writeDirect =
+      !forceDownloadCopy && this.shouldWriteDirectToDisk() && this.activeFileHandle !== null;
 
     try {
-      // IMPORTANT: Request write permission IMMEDIATELY inside the user click gesture,
-      // before running pdf-lib on large PDFs (which can take several seconds and expire user activation).
       if (writeDirect && this.activeFileHandle) {
         const granted = await this.pdfStorage.ensureWritePermission(this.activeFileHandle);
         if (!granted) {
@@ -1156,6 +3363,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           sourceBlob,
           this.annotations(),
           Array.from(this.touchedPages),
+          this.deletedExternalUids(),
         );
 
       if (usedFallback) {
@@ -1242,14 +3450,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const baseName = this.pdfContent().fileName.replace(/\.pdf$/i, '');
     const suggestedName = `${baseName}-reparado.pdf`;
 
-    // Ask where to save FIRST (inside the user click gesture) when the browser supports Save File Picker
     let saveHandle: NodariaFileSystemFileHandle | null = null;
     if (this.pdfStorage.supportsSaveFilePicker()) {
       try {
         saveHandle = await this.pdfStorage.pickSavePdfHandle(suggestedName);
-        if (!saveHandle) {
-          return; // User cancelled save dialog
-        }
+        if (!saveHandle) return;
       } catch (err) {
         console.error('Error al elegir ubicación de copia reparada:', err);
         this.errorMessage.set('No se pudo abrir el selector para guardar la copia reparada.');
@@ -1268,13 +3473,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         return;
       }
 
-      // 1. Structural repair in browser (rebuilds clean xref & fixes damaged objects, keeps OCR text)
       const structurallyRepaired = await this.pdfRepair.repairPdfBlob(sourceBlob);
-
-      // 2. Re-embed all current Nodaria annotations cleanly onto the repaired PDF
       const { blob: finalRepairedBlob } = await this.interop.exportPdfWithAnnotations(
         structurallyRepaired,
         this.annotations(),
+        [],
+        this.deletedExternalUids(),
       );
 
       if (saveHandle) {
@@ -1316,7 +3520,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         return;
       }
 
-      // Fallback for browsers without Save File Picker: download repaired copy
       const downloadUrl = URL.createObjectURL(finalRepairedBlob);
       const link = document.createElement('a');
       link.href = downloadUrl;
@@ -1343,20 +3546,37 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
   }
 
+  // --- Navigation & Editable Zoom (persisted per PDF!) ---
   stepPages(direction: -1 | 1): void {
     const step = this.pageLayout() === 'double' ? 2 : 1;
     this.goToPage(this.currentPage() + direction * step);
   }
 
-  goToPage(page: number): void {
+  goToPage(page: number, preserveSelection = false): void {
     const clamped = Math.max(1, Math.min(Math.floor(page), this.totalPages()));
+    const alreadyVisible = this.visiblePageSlots().some((s) => s.pageNumber === clamped);
+
     this.currentPage.set(clamped);
     this.pageInput.set(clamped);
+    this.saveCurrentViewPrefs();
     this.clearPendingSelection();
-    this.selectedAnnotationId.set(null);
+    if (!preserveSelection) {
+      this.selectedAnnotationId.set(null);
+      this.ghostOrigin.set(null);
+    }
 
     if (this.pdfDoc) {
-      void this.renderVisiblePages();
+      if (alreadyVisible && preserveSelection && (this.pendingScrollToAnnId || this.pendingScrollToGhostNodeId)) {
+        if (this.pendingScrollToAnnId) {
+          this.scrollAnnotationIntoView(this.pendingScrollToAnnId);
+          this.pendingScrollToAnnId = null;
+        } else if (this.pendingScrollToGhostNodeId) {
+          this.scrollGhostIntoView(this.pendingScrollToGhostNodeId);
+          this.pendingScrollToGhostNodeId = null;
+        }
+      } else {
+        void this.renderVisiblePages();
+      }
       this.schedulePersistLastPage(clamped);
     }
   }
@@ -1371,9 +3591,25 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   changeZoom(delta: number): void {
+    this.setZoomScale(this.scale() + delta);
+  }
+
+  applyZoomInput(): void {
+    const raw = Number(this.zoomInput());
+    if (!Number.isFinite(raw)) {
+      this.zoomInput.set(Math.round(this.scale() * 100));
+      return;
+    }
+    const clampedPct = Math.max(45, Math.min(300, Math.round(raw)));
+    this.setZoomScale(clampedPct / 100);
+  }
+
+  private setZoomScale(nextScale: number): void {
     this.fitWidth.set(false);
-    const next = Math.round(Math.max(0.45, Math.min(2.8, this.scale() + delta)) * 100) / 100;
-    this.scale.set(next);
+    const clamped = Math.round(Math.max(0.45, Math.min(3.0, nextScale)) * 100) / 100;
+    this.scale.set(clamped);
+    this.zoomInput.set(Math.round(clamped * 100));
+    this.saveCurrentViewPrefs();
     this.clearPendingSelection();
     if (this.pdfDoc) {
       void this.renderVisiblePages();
@@ -1382,42 +3618,34 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   enableFitWidth(): void {
     this.fitWidth.set(true);
+    this.saveCurrentViewPrefs();
     this.clearPendingSelection();
     if (this.pdfDoc) {
       void this.renderVisiblePages();
     }
   }
 
+  // --- Text & Box Selection ---
   onTextSelectionEnd(pageNumber: number): void {
-    if (this.selectionMode() !== 'text') {
+    if (this.toolMode() !== 'text' || this.spacePanning()) {
       return;
     }
 
     const stageEl = this.findStageElement(pageNumber);
     const textLayerEl = stageEl?.querySelector<HTMLDivElement>('.pdf-text-layer');
-    if (!stageEl || !textLayerEl) {
-      return;
-    }
+    if (!stageEl || !textLayerEl) return;
 
     const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
-      return;
-    }
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
 
     const range = selection.getRangeAt(0);
-    if (!textLayerEl.contains(range.commonAncestorContainer)) {
-      return;
-    }
+    if (!textLayerEl.contains(range.commonAncestorContainer)) return;
 
     const selectedText = selection.toString().replace(/\s+/g, ' ').trim();
-    if (!selectedText) {
-      return;
-    }
+    if (!selectedText) return;
 
     const stageRect = stageEl.getBoundingClientRect();
-    if (stageRect.width <= 0 || stageRect.height <= 0) {
-      return;
-    }
+    if (stageRect.width <= 0 || stageRect.height <= 0) return;
 
     const rawRects = Array.from(range.getClientRects()).filter(
       (r) => r.width >= 2 && r.height >= 2,
@@ -1426,74 +3654,66 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       .map((r) => this.normalizeClientRect(r, stageRect))
       .filter((r): r is PdfAnnotationRect => r !== null);
 
-    if (rects.length === 0) {
-      return;
-    }
+    if (rects.length === 0) return;
 
     const first = rects[0];
+    this.pendingKind.set('selection');
     this.pendingSelection.set({
       pageNumber,
       rects,
       selectedText,
       anchorXPercent: Math.min(62, Math.max(3, first.x * 100)),
-      anchorYPercent: Math.max(2, first.y * 100 - 2),
+      anchorYPercent: Math.max(4, first.y * 100 - 2),
     });
     this.showNoteComposer.set(false);
     this.pendingNoteText.set('');
   }
 
   onStageMouseDown(event: MouseEvent, pageNumber: number): void {
-    if (this.selectionMode() !== 'box' || event.button !== 0) {
+    if (this.toolMode() !== 'box' || this.spacePanning() || event.button !== 0) {
       return;
     }
     const target = event.target as HTMLElement;
-    if (target.closest('.floating-toolbar') || target.closest('.pdf-ann-rect')) {
+    if (
+      target.closest('.floating-toolbar') ||
+      target.closest('.pdf-floating-note') ||
+      target.closest('.pdf-free-text-box')
+    ) {
       return;
     }
 
-    const stageEl = this.findStageElement(pageNumber);
-    if (!stageEl) {
-      return;
-    }
-
-    const rect = stageEl.getBoundingClientRect();
-    const x = this.clamp01((event.clientX - rect.left) / rect.width);
-    const y = this.clamp01((event.clientY - rect.top) / rect.height);
-    this.boxStartPoint = { pageNumber, x, y };
+    const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
+    if (!coords) return;
+    this.boxStartPoint = { pageNumber, x: coords.nx, y: coords.ny };
     this.draftBoxPage.set(pageNumber);
-    this.draftBox.set({ x, y, width: 0.001, height: 0.001 });
+    this.draftBox.set({ x: coords.nx, y: coords.ny, width: 0.001, height: 0.001 });
     this.clearPendingSelection();
   }
 
   onStageMouseMove(event: MouseEvent, pageNumber: number): void {
     if (
-      this.selectionMode() !== 'box' ||
+      this.toolMode() !== 'box' ||
+      this.spacePanning() ||
       !this.boxStartPoint ||
       this.boxStartPoint.pageNumber !== pageNumber
     ) {
       return;
     }
 
-    const stageEl = this.findStageElement(pageNumber);
-    if (!stageEl) {
-      return;
-    }
+    const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
+    if (!coords) return;
 
-    const rect = stageEl.getBoundingClientRect();
-    const curX = this.clamp01((event.clientX - rect.left) / rect.width);
-    const curY = this.clamp01((event.clientY - rect.top) / rect.height);
-
-    const x = Math.min(this.boxStartPoint.x, curX);
-    const y = Math.min(this.boxStartPoint.y, curY);
-    const width = Math.max(0.001, Math.abs(curX - this.boxStartPoint.x));
-    const height = Math.max(0.001, Math.abs(curY - this.boxStartPoint.y));
+    const x = Math.min(this.boxStartPoint.x, coords.nx);
+    const y = Math.min(this.boxStartPoint.y, coords.ny);
+    const width = Math.max(0.001, Math.abs(coords.nx - this.boxStartPoint.x));
+    const height = Math.max(0.001, Math.abs(coords.ny - this.boxStartPoint.y));
 
     this.draftBox.set({ x, y, width, height });
   }
 
   onStageMouseUp(_event: MouseEvent, pageNumber: number): void {
     if (
-      this.selectionMode() !== 'box' ||
+      this.toolMode() !== 'box' ||
       !this.boxStartPoint ||
       this.boxStartPoint.pageNumber !== pageNumber
     ) {
@@ -1505,31 +3725,32 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.draftBox.set(null);
     this.draftBoxPage.set(null);
 
-    if (!box || box.width < 0.015 || box.height < 0.01) {
-      return;
-    }
+    if (!box || box.width < 0.015 || box.height < 0.01) return;
 
+    this.pendingKind.set('selection');
     this.pendingSelection.set({
       pageNumber,
       rects: [box],
       selectedText: null,
       anchorXPercent: Math.min(62, Math.max(3, box.x * 100)),
-      anchorYPercent: Math.max(2, box.y * 100 - 2),
+      anchorYPercent: Math.max(4, box.y * 100 - 2),
     });
     this.showNoteComposer.set(false);
     this.pendingNoteText.set('');
   }
 
+  // --- Saving, Editing & Syncing Annotations ---
   savePendingAnnotation(type: AnnotationType): void {
     const pending = this.pendingSelection();
-    if (!pending) {
-      return;
-    }
+    if (!pending) return;
 
-    const noteText = type === 'note' ? this.pendingNoteText().trim() : null;
-    if (type === 'note' && !noteText) {
-      return;
-    }
+    const rawNote = this.pendingNoteText().trim();
+    const noteText = type === 'note' ? rawNote : null;
+    if (type === 'note' && !this.hasPlainContent(rawNote)) return;
+
+    const kind = this.pendingKind();
+    const groupTitle = this.pendingGroupTitle().trim() || null;
+    const noteFormatJson = this.buildPendingNoteFormat(type, kind, pending.rects);
 
     if (this.pdfSettings.settings().storagePolicy === 'pdf_priority') {
       const localAnn = this.createLocalOnlyAnnotation(
@@ -1538,13 +3759,20 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         pending.rects,
         pending.selectedText,
         noteText,
+        null,
+        groupTitle,
+        noteFormatJson,
       );
-      const updated = [...this.annotations(), localAnn];
-      this.annotations.set(updated);
-      this.annotationsChanged.emit(updated);
-      this.selectedAnnotationId.set(localAnn.id);
+      this.setAnnotationsAndBroadcast([...this.annotations(), localAnn]);
       this.unsavedPdfChanges.update((c) => c + 1);
+      this.selectedAnnotationId.set(type === 'note' ? localAnn.id : null);
+      if (type === 'note' && kind !== 'free_text') {
+        this.expandedNoteId.set(localAnn.id);
+      }
       this.clearPendingSelection();
+      if (this.toolMode() === 'free_note' || this.toolMode() === 'free_text') {
+        this.toolMode.set('text');
+      }
       this.mascot.onAnnotationSaved(type);
       return;
     }
@@ -1560,15 +3788,22 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         rectsJson: pending.rects,
         selectedText: pending.selectedText,
         noteText,
+        groupTitle,
+        noteFormatJson,
       })
       .subscribe({
         next: (created) => {
           const updated = this.mergeAnnotationIntoList(this.annotations(), created);
-          this.annotations.set(updated);
-          this.annotationsChanged.emit(updated);
-          this.selectedAnnotationId.set(created.id);
+          this.setAnnotationsAndBroadcast(updated);
+          this.selectedAnnotationId.set(type === 'note' ? created.id : null);
+          if (type === 'note' && kind !== 'free_text') {
+            this.expandedNoteId.set(created.id);
+          }
           this.unsavedPdfChanges.update((c) => c + 1);
           this.clearPendingSelection();
+          if (this.toolMode() === 'free_note' || this.toolMode() === 'free_text') {
+            this.toolMode.set('text');
+          }
           this.savingAnnotation.set(false);
           this.mascot.onAnnotationSaved(type);
         },
@@ -1581,12 +3816,14 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   saveAndCreateNode(): void {
     const pending = this.pendingSelection();
-    if (!pending) {
-      return;
-    }
+    if (!pending) return;
 
-    const noteText = this.pendingNoteText().trim();
-    const annotationType: AnnotationType = noteText ? 'note' : 'highlight';
+    const kind = this.pendingKind();
+    const rawNote = this.pendingNoteText().trim();
+    const hasNote = this.hasPlainContent(rawNote);
+    const annotationType: AnnotationType = hasNote || kind !== 'selection' ? 'note' : 'highlight';
+    const groupTitle = this.pendingGroupTitle().trim() || null;
+    const noteFormatJson = this.buildPendingNoteFormat(annotationType, kind, pending.rects);
 
     if (this.pdfSettings.settings().storagePolicy === 'pdf_priority') {
       const localAnn = this.createLocalOnlyAnnotation(
@@ -1594,14 +3831,18 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         pending.pageNumber,
         pending.rects,
         pending.selectedText,
-        noteText || null,
+        hasNote ? rawNote : null,
+        null,
+        groupTitle,
+        noteFormatJson,
       );
-      const updated = [...this.annotations(), localAnn];
-      this.annotations.set(updated);
-      this.annotationsChanged.emit(updated);
+      this.setAnnotationsAndBroadcast([...this.annotations(), localAnn]);
       this.selectedAnnotationId.set(localAnn.id);
       this.unsavedPdfChanges.update((c) => c + 1);
       this.clearPendingSelection();
+      if (this.toolMode() === 'free_note' || this.toolMode() === 'free_text') {
+        this.toolMode.set('text');
+      }
       this.emitNodeFromExistingAnnotation(localAnn);
       return;
     }
@@ -1616,16 +3857,20 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         pageNumber: pending.pageNumber,
         rectsJson: pending.rects,
         selectedText: pending.selectedText,
-        noteText: noteText || null,
+        noteText: hasNote ? rawNote : null,
+        groupTitle,
+        noteFormatJson,
       })
       .subscribe({
         next: (created) => {
           const updated = this.mergeAnnotationIntoList(this.annotations(), created);
-          this.annotations.set(updated);
-          this.annotationsChanged.emit(updated);
+          this.setAnnotationsAndBroadcast(updated);
           this.selectedAnnotationId.set(created.id);
           this.unsavedPdfChanges.update((c) => c + 1);
           this.clearPendingSelection();
+          if (this.toolMode() === 'free_note' || this.toolMode() === 'free_text') {
+            this.toolMode.set('text');
+          }
           this.savingAnnotation.set(false);
           this.emitNodeFromExistingAnnotation(created);
         },
@@ -1638,56 +3883,121 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       });
   }
 
+  private buildPendingNoteFormat(
+    type: AnnotationType,
+    kind: 'selection' | 'free_note' | 'free_text',
+    rects: PdfAnnotationRect[],
+  ): NoteFormatConfig | null {
+    if (type !== 'note') return null;
+
+    const first = rects[0];
+    if (kind === 'free_text') {
+      return {
+        kind: 'free_text',
+        isFreeNote: true,
+        fontSize: this.pendingNoteFontSize(),
+        notePos: first ? { x: first.x, y: first.y } : undefined,
+      };
+    }
+    if (kind === 'free_note') {
+      return {
+        kind: 'note',
+        isFreeNote: true,
+        fontSize: this.pendingNoteFontSize(),
+        notePos: first ? { x: first.x, y: first.y } : undefined,
+      };
+    }
+
+    // Anchored note attached to selected text: position card beside the text so it doesn't cover it!
+    let notePos: { x: number; y: number } | undefined;
+    if (first) {
+      const rightEdge = first.x + first.width + 0.02;
+      const nx = rightEdge <= 0.7 ? rightEdge : Math.min(0.7, Math.max(0.02, first.x));
+      const ny = rightEdge <= 0.7 ? first.y : Math.min(0.86, first.y + first.height + 0.014);
+      notePos = { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
+    }
+    return {
+      kind: 'note',
+      isFreeNote: false,
+      fontSize: this.pendingNoteFontSize(),
+      ...(notePos ? { notePos } : {}),
+    };
+  }
+
   emitNodeFromExistingAnnotation(ann: TextAnnotation): void {
     const pageNum = ann.pageNumber ?? this.currentPage();
-    const raw = (ann.selectedText ?? ann.noteText ?? `Concepto p.${pageNum}`).trim();
-    const suggestedLabel = raw.length > 60 ? `${raw.slice(0, 57)}...` : raw;
-    const suggestedSummary = ann.noteText ?? ann.selectedText ?? '';
-
+    const plainNote = stripNoteFormatting(ann.noteText);
+    const raw = (ann.selectedText ?? plainNote ?? `Concepto p.${pageNum}`).trim();
+    const firstLine = raw.split(/\r?\n/)[0] || raw;
+    const suggestedLabel = firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine;
+    const suggestedSummary = plainNote || ann.selectedText || '';
     const isLocalOnly = ann.id.startsWith('local-');
 
     this.createNodeRequested.emit({
       sourceBlockId: this.block.id,
       sourceAnnotationId: isLocalOnly ? null : ann.id,
       sourcePageNumber: pageNum,
+      sourceRectsJson: ann.rectsJson ?? null,
       suggestedLabel,
       suggestedSummary,
     });
   }
 
-  selectAnnotation(ann: TextAnnotation): void {
+  selectAnnotation(ann: TextAnnotation, openTray = false): void {
+    this.ghostOrigin.set(null);
     this.selectedAnnotationId.set(ann.id);
-    this.showAnnotationsTray.set(true);
+    this.studyLink.focusAnnotation(ann.id);
+    if (openTray) {
+      this.showAnnotationsTray.set(true);
+    }
   }
 
   startEditAnnotation(ann: TextAnnotation): void {
     this.editingAnnotationId.set(ann.id);
     this.editingNoteText.set(ann.noteText ?? '');
+    this.editingGroupTitle.set(ann.groupTitle ?? '');
+    this.editingColorHex.set(ann.colorHex);
+    this.editingNoteFormat.set({ ...(ann.noteFormatJson ?? {}) });
+  }
+
+  cancelEditAnnotation(): void {
+    this.editingAnnotationId.set(null);
   }
 
   saveEditedAnnotation(ann: TextAnnotation): void {
-    const text = this.editingNoteText().trim();
-    const nextType: AnnotationType = text
+    const htmlValue = this.editingNoteText().trim();
+    const hasText = this.hasPlainContent(htmlValue);
+    const nextType: AnnotationType = hasText
       ? 'note'
       : ann.annotationType === 'note'
         ? 'highlight'
         : ann.annotationType;
 
-    // If edited in Nodaria, clear pdfext: prefix so export writes the edited version cleanly
+    if (ann.externalUid?.startsWith('pdfext:')) {
+      this.registerExternalDeletionIfNeeded(ann);
+    }
     const nextExternalUid = ann.externalUid?.startsWith('pdfext:') ? null : ann.externalUid;
+    const nextGroupTitle = this.editingGroupTitle().trim() || null;
+    const nextColor = this.editingColorHex() || ann.colorHex;
+    const nextFormat: NoteFormatConfig | null =
+      nextType === 'note' ? this.editingNoteFormat() : null;
+
+    const prevPlainNote = stripNoteFormatting(ann.noteText);
 
     if (ann.id.startsWith('local-')) {
       const updatedAnn: TextAnnotation = {
         ...ann,
         annotationType: nextType,
-        noteText: text || null,
+        colorHex: nextColor,
+        noteText: hasText ? htmlValue : null,
+        groupTitle: nextGroupTitle,
+        noteFormatJson: nextFormat,
         externalUid: nextExternalUid,
       };
       const nextList = this.annotations().map((item) =>
         item.id === updatedAnn.id ? updatedAnn : item,
       );
-      this.annotations.set(nextList);
-      this.annotationsChanged.emit(nextList);
+      this.setAnnotationsAndBroadcast(nextList);
       this.editingAnnotationId.set(null);
       this.unsavedPdfChanges.update((c) => c + 1);
       return;
@@ -1696,7 +4006,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.annotationApi
       .updateAnnotation(ann.id, {
         annotationType: nextType,
-        noteText: text || null,
+        colorHex: nextColor,
+        noteText: hasText ? htmlValue : null,
+        groupTitle: nextGroupTitle,
+        noteFormatJson: nextFormat,
         externalUid: nextExternalUid ?? null,
       })
       .subscribe({
@@ -1704,10 +4017,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           const nextList = this.annotations().map((item) =>
             item.id === updatedAnn.id ? updatedAnn : item,
           );
-          this.annotations.set(nextList);
-          this.annotationsChanged.emit(nextList);
+          this.setAnnotationsAndBroadcast(nextList);
           this.editingAnnotationId.set(null);
           this.unsavedPdfChanges.update((c) => c + 1);
+          this.syncLinkedNodesFromAnnotation(updatedAnn, prevPlainNote);
         },
         error: (err) => {
           this.errorMessage.set(err?.error?.error ?? 'No se pudo actualizar la anotación.');
@@ -1715,51 +4028,196 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       });
   }
 
-  deleteAnnotation(ann: TextAnnotation): void {
-    if (ann.id.startsWith('local-')) {
-      const nextList = this.annotations().filter((item) => item.id !== ann.id);
-      this.annotations.set(nextList);
-      this.annotationsChanged.emit(nextList);
-      if (ann.pageNumber !== null) {
-        this.touchedPages.add(ann.pageNumber);
-      }
-      this.unsavedPdfChanges.update((c) => c + 1);
-      if (this.selectedAnnotationId() === ann.id) {
-        this.selectedAnnotationId.set(null);
-      }
-      return;
-    }
+  private syncLinkedNodesFromAnnotation(
+    updatedAnn: TextAnnotation,
+    prevPlainNote: string,
+  ): void {
+    const linkedNodes = this.studyLink.findNodesForAnnotation(updatedAnn.id);
+    if (linkedNodes.length === 0) return;
 
-    this.annotationApi.deleteAnnotation(ann.id).subscribe({
-      next: () => {
-        const nextList = this.annotations().filter((item) => item.id !== ann.id);
-        this.annotations.set(nextList);
-        this.annotationsChanged.emit(nextList);
-        if (ann.pageNumber !== null) {
-          this.touchedPages.add(ann.pageNumber);
-        }
-        this.unsavedPdfChanges.update((c) => c + 1);
-        if (this.selectedAnnotationId() === ann.id) {
-          this.selectedAnnotationId.set(null);
-        }
-      },
-      error: (err) => {
-        this.errorMessage.set(err?.error?.error ?? 'No se pudo eliminar la anotación.');
-      },
-    });
+    const nextPlain = stripNoteFormatting(updatedAnn.noteText);
+    const nextFirstLine = nextPlain.split(/\r?\n/)[0]?.trim() ?? '';
+
+    for (const node of linkedNodes) {
+      const isFreeNote = Boolean(updatedAnn.noteFormatJson?.isFreeNote || !updatedAnn.selectedText);
+      const labelMatchedOldNote =
+        prevPlainNote.length > 0 &&
+        (node.label.trim() === prevPlainNote ||
+          node.label.trim() === prevPlainNote.split(/\r?\n/)[0]?.trim());
+
+      const nextLabel =
+        (isFreeNote || labelMatchedOldNote) && nextFirstLine.length > 0
+          ? nextFirstLine.slice(0, 120)
+          : node.label;
+      const nextSummary = nextPlain || updatedAnn.selectedText || node.summary;
+
+      if (nextLabel === node.label && nextSummary === node.summary) continue;
+
+      this.graphApi
+        .updateNode(node.id, {
+          label: nextLabel,
+          summary: nextSummary,
+        })
+        .subscribe({
+          next: (updatedNode) => this.studyLink.notifyNodeUpdated(updatedNode),
+        });
+    }
   }
 
   clearPendingSelection(): void {
     this.pendingSelection.set(null);
+    this.pendingKind.set('selection');
     this.showNoteComposer.set(false);
     this.pendingNoteText.set('');
     window.getSelection()?.removeAllRanges();
   }
 
-  formatAnnotationType(type: AnnotationType): string {
-    if (type === 'highlight') return 'Resaltado';
-    if (type === 'underline') return 'Subrayado';
-    return 'Nota';
+  // --- Geometry & Private Utilities ---
+  private setAnnotationsAndBroadcast(nextList: TextAnnotation[]): void {
+    this.annotations.set(nextList);
+    this.studyLink.setAnnotationsSnapshot(nextList);
+    this.annotationsChanged.emit(nextList);
+  }
+
+  private hitTestAnnotations(
+    pageNumber: number,
+    nx: number,
+    ny: number,
+  ): TextAnnotation[] {
+    const pageAnns = this.annotations().filter((a) => a.pageNumber === pageNumber);
+    const hits: TextAnnotation[] = [];
+
+    for (const ann of pageAnns) {
+      const rects = ann.rectsJson ?? [];
+      const padX = 0.004;
+      const padY = ann.annotationType === 'underline' ? 0.01 : 0.004;
+      const matched = rects.some(
+        (r) =>
+          nx >= r.x - padX &&
+          nx <= r.x + r.width + padX &&
+          ny >= r.y - padY &&
+          ny <= r.y + r.height + padY,
+      );
+      if (matched) {
+        hits.push(ann);
+      }
+    }
+
+    return hits.reverse();
+  }
+
+  private hitTestExternalAnnotations(
+    pageNumber: number,
+    nx: number,
+    ny: number,
+  ): ExternalPdfAnnotation[] {
+    const extList = this.externalAnnotationsForPage(pageNumber);
+    const hits: ExternalPdfAnnotation[] = [];
+    for (const ext of extList) {
+      const matched = ext.rectsJson.some(
+        (r) =>
+          nx >= r.x - 0.006 &&
+          nx <= r.x + r.width + 0.006 &&
+          ny >= r.y - 0.01 &&
+          ny <= r.y + r.height + 0.01,
+      );
+      if (matched) hits.push(ext);
+    }
+    return hits.reverse();
+  }
+
+  private clientToNormalized(
+    clientX: number,
+    clientY: number,
+    pageNumber: number,
+  ): { nx: number; ny: number } | null {
+    const stageEl = this.findStageElement(pageNumber);
+    if (!stageEl) return null;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      nx: this.clamp01((clientX - rect.left) / rect.width),
+      ny: this.clamp01((clientY - rect.top) / rect.height),
+    };
+  }
+
+  private clampMenuPosition(
+    x: number,
+    y: number,
+    menuWidth: number,
+    menuHeight: number,
+  ): { x: number; y: number } {
+    return {
+      x: Math.max(8, Math.min(x, window.innerWidth - menuWidth - 12)),
+      y: Math.max(8, Math.min(y, window.innerHeight - menuHeight - 12)),
+    };
+  }
+
+  private scrollAnnotationIntoView(annotationId: string): void {
+    setTimeout(() => {
+      const el = this.pagesHostRef?.nativeElement.querySelector<HTMLElement>(
+        `[data-ann-id="${annotationId}"]`,
+      );
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+    }, 80);
+  }
+
+  private scrollGhostIntoView(nodeId: string): void {
+    setTimeout(() => {
+      const el = this.pagesHostRef?.nativeElement.querySelector<HTMLElement>(
+        `[data-ghost-node="${nodeId}"]`,
+      );
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      } else {
+        this.canvasScrollRef?.nativeElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 80);
+  }
+
+  private getPdfPrefKeys(): Array<string | undefined> {
+    const content = this.pdfContent();
+    return [content.pdfFingerprint, content.fileKey, content.fileName];
+  }
+
+  private saveCurrentViewPrefs(): void {
+    this.pdfViewPrefs.savePrefs(this.getPdfPrefKeys(), {
+      lastPage: this.currentPage(),
+      scale: this.scale(),
+      fitWidth: this.fitWidth(),
+      pageLayout: this.pageLayout(),
+      deletedExternalUids: this.deletedExternalUids(),
+    });
+  }
+
+  private isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName.toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+  }
+
+  private loadSavedGroupsForBlock(blockId: string): void {
+    try {
+      const raw = localStorage.getItem(`nodaria_ann_groups_${blockId}`);
+      if (!raw) {
+        this.savedEmptyGroups.set([]);
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        this.savedEmptyGroups.set(parsed.filter((s): s is string => typeof s === 'string'));
+      }
+    } catch {
+      this.savedEmptyGroups.set([]);
+    }
+  }
+
+  private persistSavedGroupsForBlock(blockId: string, groups: string[]): void {
+    try {
+      localStorage.setItem(`nodaria_ann_groups_${blockId}`, JSON.stringify(groups));
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   private createLocalOnlyAnnotation(
@@ -1769,6 +4227,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     selectedText: string | null,
     noteText: string | null,
     externalUid: string | null = null,
+    groupTitle: string | null = null,
+    noteFormatJson: NoteFormatConfig | null = null,
   ): TextAnnotation {
     return {
       id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1782,6 +4242,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       selectedText,
       externalUid,
       noteText,
+      groupTitle,
+      noteFormatJson,
     };
   }
 
@@ -1791,6 +4253,17 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const hasNoteText = Boolean(ext.noteText && ext.noteText.trim().length > 0);
     const annotationType: AnnotationType =
       ext.annotationType === 'note' && !hasNoteText ? 'highlight' : ext.annotationType;
+    const isFreeText = ext.isFreeText;
+    const isFreeNote = ext.subtype === 'Text' || ext.subtype === 'FreeText';
+    const primary = ext.rectsJson[0];
+    const noteFormatJson: NoteFormatConfig | null =
+      annotationType === 'note'
+        ? {
+            kind: isFreeText ? 'free_text' : 'note',
+            isFreeNote,
+            ...(primary ? { notePos: { x: primary.x, y: primary.y } } : {}),
+          }
+        : null;
 
     if (this.pdfSettings.settings().storagePolicy === 'pdf_priority') {
       return {
@@ -1802,9 +4275,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         endOffset: null,
         pageNumber: ext.pageNumber,
         rectsJson: ext.rectsJson,
-        selectedText: null,
+        selectedText: ext.selectedText,
         externalUid: ext.isFromNodaria ? null : ext.externalUid,
         noteText: hasNoteText ? ext.noteText : null,
+        noteFormatJson,
       };
     }
 
@@ -1814,9 +4288,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         colorHex: ext.colorHex,
         pageNumber: ext.pageNumber,
         rectsJson: ext.rectsJson,
-        selectedText: null,
+        selectedText: ext.selectedText,
         externalUid: ext.isFromNodaria ? null : ext.externalUid,
         noteText: hasNoteText ? ext.noteText : null,
+        noteFormatJson,
       }),
     );
   }
@@ -1839,9 +4314,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         // Fallback to cached activeBlob
       }
     }
-    if (this.activeBlob) {
-      return this.activeBlob;
-    }
+    if (this.activeBlob) return this.activeBlob;
     const content = this.pdfContent();
     const resolved = await this.pdfStorage.resolveLocalPdf({
       fileKey: content.fileKey,
@@ -1901,6 +4374,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     this.pdfDoc = doc;
     this.totalPages.set(doc.numPages);
+    this.rangeEndPage.set(Math.min(doc.numPages, Math.max(this.rangeEndPage(), 1)));
     const detectedFingerprint = this.interop.getDocumentFingerprint(doc);
 
     const content = this.pdfContent();
@@ -1933,9 +4407,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   private async renderVisiblePages(): Promise<void> {
-    if (!this.pdfDoc || !this.canvasScrollRef) {
-      return;
-    }
+    if (!this.pdfDoc || !this.canvasScrollRef) return;
 
     const token = ++this.renderVersion;
     this.cancelActiveRenders();
@@ -1946,23 +4418,21 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const pages = await Promise.all(
         pageNumbers.map((num) => this.pdfDoc!.getPage(num)),
       );
-      if (token !== this.renderVersion) {
-        return;
-      }
+      if (token !== this.renderVersion) return;
 
       const externalByPage = await Promise.all(
         pages.map((page, idx) =>
           this.interop.extractPageExternalAnnotations(page, pageNumbers[idx]),
         ),
       );
-      if (token !== this.renderVersion) {
-        return;
-      }
+      if (token !== this.renderVersion) return;
 
       const flatExternal = externalByPage.flat();
       this.rawExternalVisibleAnnotations.set(flatExternal);
 
-      // Automatic import of external PDF annotations when enabled in user settings
+      // Reconcile previously imported DB annotations (upgrade FreeText -> free_text, fix Highlight misclassified as note, backfill missing selectedText!)
+      void this.reconcileExistingExternalAnnotations(flatExternal, pages, pageNumbers);
+
       if (this.pdfSettings.settings().autoImportExternal && flatExternal.length > 0) {
         const pagesToAutoImport = pageNumbers.filter((p) => !this.autoImportedPages.has(p));
         if (pagesToAutoImport.length > 0) {
@@ -1972,6 +4442,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           const candidates = this.interop.filterUnimportedExternal(
             flatExternal.filter((ext) => pagesToAutoImport.includes(ext.pageNumber)),
             this.annotations(),
+            this.deletedExternalUids(),
           );
           if (candidates.length > 0) {
             void this.autoImportExternalList(candidates);
@@ -1995,9 +4466,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
         effectiveScale = Math.max(
           0.45,
-          Math.min(2.8, Math.floor(((containerWidth - gap) / totalBaseWidth) * 100) / 100),
+          Math.min(3.0, Math.floor(((containerWidth - gap) / totalBaseWidth) * 100) / 100),
         );
         this.scale.set(effectiveScale);
+        this.zoomInput.set(Math.round(effectiveScale * 100));
       }
 
       const viewports = pages.map((p) => p.getViewport({ scale: effectiveScale }));
@@ -2010,35 +4482,25 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.visiblePageSlots.set(slots);
 
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      if (token !== this.renderVersion) {
-        return;
-      }
+      if (token !== this.renderVersion) return;
 
       const dpr = window.devicePixelRatio || 1;
 
       for (let i = 0; i < pages.length; i += 1) {
-        if (token !== this.renderVersion) {
-          return;
-        }
+        if (token !== this.renderVersion) return;
 
         const pageNumber = pageNumbers[i];
         const page = pages[i];
         const viewport = viewports[i];
         const stageEl = this.findStageElement(pageNumber);
-        if (!stageEl) {
-          continue;
-        }
+        if (!stageEl) continue;
 
         const canvas = stageEl.querySelector<HTMLCanvasElement>('.pdf-canvas');
         const textLayerEl = stageEl.querySelector<HTMLDivElement>('.pdf-text-layer');
-        if (!canvas || !textLayerEl) {
-          continue;
-        }
+        if (!canvas || !textLayerEl) continue;
 
         const context = canvas.getContext('2d');
-        if (!context) {
-          continue;
-        }
+        if (!context) continue;
 
         canvas.width = Math.floor(viewport.width * dpr);
         canvas.height = Math.floor(viewport.height * dpr);
@@ -2050,13 +4512,13 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         const renderTask = page.render({
           canvasContext: context,
           viewport,
+          // Disable baked-in canvas annotations so Nodaria renders, moves, edits, and deletes ALL marks cleanly!
+          annotationMode: pdfjsLib.AnnotationMode.DISABLE,
         });
         this.activeRenderTasks.push(renderTask);
         await renderTask.promise;
 
-        if (token !== this.renderVersion) {
-          return;
-        }
+        if (token !== this.renderVersion) return;
 
         textLayerEl.innerHTML = '';
         textLayerEl.style.setProperty('--scale-factor', String(viewport.scale));
@@ -2067,6 +4529,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           viewport,
         });
         await textLayer.render();
+      }
+
+      if (this.pendingScrollToAnnId) {
+        const annId = this.pendingScrollToAnnId;
+        this.pendingScrollToAnnId = null;
+        this.scrollAnnotationIntoView(annId);
+      } else if (this.pendingScrollToGhostNodeId) {
+        const nodeId = this.pendingScrollToGhostNodeId;
+        this.pendingScrollToGhostNodeId = null;
+        this.scrollGhostIntoView(nodeId);
       }
     } catch (err) {
       const name = err instanceof Error ? err.name : '';
@@ -2091,9 +4563,187 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       }
     }
     if (count > 0) {
-      this.annotations.set(nextList);
-      this.annotationsChanged.emit(nextList);
+      this.setAnnotationsAndBroadcast(nextList);
     }
+  }
+
+  /**
+   * Automatically repairs previously imported external annotations in PostgreSQL:
+   * - External /FreeText rows -> ensures `noteFormatJson.kind = 'free_text'` so they display as free text, not sticky note cards.
+   * - External /Highlight rows mistakenly saved as `note` when /Contents duplicated the highlight text -> restores to `highlight`.
+   * - External /Highlight or /Underline rows missing `selectedText` -> extracts exact text from the PDF page!
+   */
+  private async reconcileExistingExternalAnnotations(
+    externalOnPages: ExternalPdfAnnotation[],
+    pages: Array<import('pdfjs-dist/types/src/display/api').PDFPageProxy>,
+    pageNumbers: number[],
+  ): Promise<void> {
+    const current = this.annotations();
+    const pageProxyByNum = new Map<number, import('pdfjs-dist/types/src/display/api').PDFPageProxy>();
+    pageNumbers.forEach((num, idx) => pageProxyByNum.set(num, pages[idx]));
+
+    const updates: TextAnnotation[] = [];
+
+    for (const ann of current) {
+      if (ann.pageNumber === null || !pageProxyByNum.has(ann.pageNumber)) {
+        continue;
+      }
+
+      const matchingExt = externalOnPages.find(
+        (ext) =>
+          ext.pageNumber === ann.pageNumber &&
+          ((ann.externalUid && ann.externalUid === ext.externalUid) ||
+            this.rectsApproxMatch(ext.rectsJson[0], ann.rectsJson?.[0])),
+      );
+
+      let nextType = ann.annotationType;
+      let nextSelectedText = ann.selectedText;
+      let nextNoteText = ann.noteText;
+      let nextFormat: NoteFormatConfig | null | undefined = ann.noteFormatJson;
+      let changed = false;
+
+      if (matchingExt) {
+        if (
+          matchingExt.isFreeText &&
+          ann.annotationType === 'note' &&
+          ann.noteFormatJson?.kind !== 'free_text'
+        ) {
+          const primary = ann.rectsJson?.[0];
+          nextFormat = {
+            ...(ann.noteFormatJson ?? {}),
+            kind: 'free_text',
+            isFreeNote: true,
+            ...(primary && !ann.noteFormatJson?.notePos
+              ? { notePos: { x: primary.x, y: primary.y } }
+              : {}),
+          };
+          changed = true;
+        }
+
+        if (
+          matchingExt.subtype === 'Highlight' &&
+          ann.annotationType === 'note' &&
+          !ann.noteFormatJson?.isFreeNote &&
+          matchingExt.noteText === null
+        ) {
+          nextType = 'highlight';
+          nextSelectedText = matchingExt.selectedText || ann.selectedText || stripNoteFormatting(ann.noteText);
+          nextNoteText = null;
+          nextFormat = null;
+          changed = true;
+        }
+
+        if (
+          (nextType === 'highlight' || nextType === 'underline') &&
+          !nextSelectedText &&
+          matchingExt.selectedText
+        ) {
+          nextSelectedText = matchingExt.selectedText;
+          changed = true;
+        }
+      }
+
+      if (
+        (nextType === 'highlight' || nextType === 'underline') &&
+        !nextSelectedText &&
+        ann.rectsJson &&
+        ann.rectsJson.length > 0
+      ) {
+        const pageProxy = pageProxyByNum.get(ann.pageNumber);
+        if (pageProxy) {
+          const extracted = await this.interop.extractTextForRectsOnPage(pageProxy, ann.rectsJson);
+          if (extracted) {
+            nextSelectedText = extracted;
+            changed = true;
+          }
+        }
+      }
+
+      if (!changed) continue;
+
+      if (ann.id.startsWith('local-')) {
+        updates.push({
+          ...ann,
+          annotationType: nextType,
+          selectedText: nextSelectedText,
+          noteText: nextNoteText,
+          noteFormatJson: nextFormat ?? null,
+        });
+      } else {
+        try {
+          const saved = await firstValueFrom(
+            this.annotationApi.updateAnnotation(ann.id, {
+              annotationType: nextType,
+              selectedText: nextSelectedText,
+              noteText: nextNoteText,
+              noteFormatJson: nextFormat ?? null,
+            }),
+          );
+          updates.push(saved);
+        } catch {
+          // Non-blocking reconciliation
+        }
+      }
+    }
+
+    if (updates.length > 0) {
+      const updateMap = new Map(updates.map((u) => [u.id, u]));
+      const merged = this.annotations().map((a) => updateMap.get(a.id) ?? a);
+      this.setAnnotationsAndBroadcast(merged);
+    }
+  }
+
+  private findMatchingAnnotationForNode(
+    pageNumber: number,
+    sourceRects: PdfAnnotationRect[] | null,
+    nodeLabel: string | null,
+  ): TextAnnotation | null {
+    const onPage = this.annotations().filter((a) => a.pageNumber === pageNumber);
+    if (onPage.length === 0) return null;
+
+    if (sourceRects && sourceRects.length > 0) {
+      const byRect = onPage.find((a) => this.rectsApproxMatch(sourceRects[0], a.rectsJson?.[0]));
+      if (byRect) return byRect;
+    }
+
+    if (nodeLabel && nodeLabel.trim().length >= 3) {
+      const cleanLabel = nodeLabel.toLowerCase().replace(/\.+$/, '').trim();
+      const byText = onPage.find((a) => {
+        const hay = `${a.selectedText ?? ''} ${stripNoteFormatting(a.noteText)}`.toLowerCase();
+        return hay.includes(cleanLabel) || (hay.trim().length >= 4 && cleanLabel.includes(hay.trim()));
+      });
+      if (byText) return byText;
+    }
+
+    return null;
+  }
+
+  private rectsApproxMatch(
+    a: PdfAnnotationRect | undefined,
+    b: PdfAnnotationRect | undefined,
+  ): boolean {
+    if (!a || !b) return false;
+    return (
+      Math.abs(a.x - b.x) <= 0.035 &&
+      Math.abs(a.y - b.y) <= 0.035 &&
+      Math.abs(a.width - b.width) <= 0.05 &&
+      Math.abs(a.height - b.height) <= 0.05
+    );
+  }
+
+  private normalizeColorGroupKey(hex: string): { key: string; label: string; dotColor: string } {
+    const clean = (hex || '#FEF08A').replace('#', '').trim();
+    const r = parseInt(clean.slice(0, 2), 16) || 250;
+    const g = parseInt(clean.slice(2, 4), 16) || 240;
+    const b = parseInt(clean.slice(4, 6), 16) || 138;
+
+    if (r > 210 && g > 190 && b < 170) return { key: 'color:yellow', label: 'Amarillo', dotColor: '#FEF08A' };
+    if (b > r + 25 && b >= g) return { key: 'color:blue', label: 'Azul', dotColor: '#BFDBFE' };
+    if (g > r + 15 && g >= b) return { key: 'color:green', label: 'Verde', dotColor: '#BBF7D0' };
+    if (r > 210 && g > 140 && g <= 195 && b < 175) return { key: 'color:orange', label: 'Naranja', dotColor: '#FED7AA' };
+    if (r > 190 && b > 175 && g < 210) return { key: 'color:pink', label: 'Rosa / Violeta', dotColor: '#FBCFE8' };
+    if (r > g + 35 && r > b + 35) return { key: 'color:red', label: 'Rojo', dotColor: '#FECACA' };
+    return { key: `color:${hex.toUpperCase()}`, label: 'Otro color', dotColor: hex };
   }
 
   private findStageElement(pageNumber: number): HTMLDivElement | null {
@@ -2135,12 +4785,19 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const nextFingerprint = pdfFingerprint ?? content.pdfFingerprint;
     const nextFileName = fileName ?? content.fileName;
     const nextFileKey = fileKey ?? content.fileKey;
+    const nextDeleted = this.deletedExternalUids();
+
+    const sameDeleted =
+      (content.deletedExternalUids ?? []).length === nextDeleted.length &&
+      nextDeleted.every((u, i) => (content.deletedExternalUids ?? [])[i] === u);
+
     if (
       content.totalPages === totalPages &&
       content.lastPage === lastPage &&
       content.pdfFingerprint === nextFingerprint &&
       content.fileName === nextFileName &&
-      content.fileKey === nextFileKey
+      content.fileKey === nextFileKey &&
+      sameDeleted
     ) {
       return;
     }
@@ -2152,6 +4809,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       ...(nextFingerprint ? { pdfFingerprint: nextFingerprint } : {}),
       totalPages,
       lastPage,
+      ...(nextDeleted.length > 0 ? { deletedExternalUids: nextDeleted } : {}),
     };
 
     this.lessonApi
@@ -2161,7 +4819,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           this.blockUpdated.emit(updatedBlock);
         },
         error: () => {
-          // Non-blocking persistence error for lastPage
+          // Non-blocking persistence error
         },
       });
   }
@@ -2177,9 +4835,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     const width = Number((right - left).toFixed(4));
     const height = Number((bottom - top).toFixed(4));
-    if (width <= 0.002 || height <= 0.002) {
-      return null;
-    }
+    if (width <= 0.002 || height <= 0.002) return null;
 
     return {
       x: Number(left.toFixed(4)),

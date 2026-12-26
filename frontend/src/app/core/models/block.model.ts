@@ -21,6 +21,7 @@ export interface PdfDocumentContent {
   pdfFingerprint?: string;
   totalPages: number;
   lastPage: number;
+  deletedExternalUids?: string[];
 }
 
 export type BlockContent =

@@ -23,6 +23,7 @@ export interface PdfDocumentContent {
   pdfFingerprint?: string;
   totalPages: number;
   lastPage: number;
+  deletedExternalUids?: string[];
 }
 
 export interface PdfAnnotationRect {
@@ -346,6 +347,12 @@ export function validateBlockContent(
         120,
       ) ?? undefined;
 
+    const deletedExternalUids = Array.isArray(contentJson.deletedExternalUids)
+      ? contentJson.deletedExternalUids
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim().slice(0, 140))
+      : undefined;
+
     return {
       ...(title !== undefined ? { title } : {}),
       fileName,
@@ -353,6 +360,7 @@ export function validateBlockContent(
       ...(pdfFingerprint !== undefined ? { pdfFingerprint } : {}),
       totalPages,
       lastPage,
+      ...(deletedExternalUids && deletedExternalUids.length > 0 ? { deletedExternalUids } : {}),
     };
   }
 

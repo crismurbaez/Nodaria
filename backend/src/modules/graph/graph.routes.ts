@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { Router, Request, Response } from 'express';
 import { asyncHandler, HttpError } from '../../common/http-error';
 import {
@@ -13,8 +14,25 @@ import {
   parseOptionalNullableString,
   parseRequiredBigIntIdField,
   parseRequiredString,
+  validatePdfRects,
 } from '../../common/validators';
 import { prisma } from '../../db/prisma';
+
+function parseOptionalStyleJson(
+  value: unknown,
+  fieldName: string,
+): Prisma.InputJsonValue | typeof Prisma.DbNull | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null) {
+    return Prisma.DbNull;
+  }
+  if (!isPlainObject(value)) {
+    throw new HttpError(400, `${fieldName} debe ser un objeto JSON válido o null.`);
+  }
+  return value as Prisma.InputJsonValue;
+}
 
 export const lessonGraphRouter = Router();
 export const nodesRouter = Router();
@@ -85,6 +103,13 @@ lessonGraphRouter.post(
       ) ?? null;
     const posX = parseOptionalNullableFloat(req.body.posX, 'posX') ?? null;
     const posY = parseOptionalNullableFloat(req.body.posY, 'posY') ?? null;
+    const styleJson = parseOptionalStyleJson(req.body.styleJson, 'styleJson');
+    let sourceRectsJson: Prisma.InputJsonValue | typeof Prisma.DbNull | undefined =
+      req.body.sourceRectsJson === null
+        ? Prisma.DbNull
+        : req.body.sourceRectsJson !== undefined
+          ? (validatePdfRects(req.body.sourceRectsJson) as unknown as Prisma.InputJsonValue)
+          : undefined;
 
     if (sourceBlockId !== null) {
       const block = await prisma.lessonBlock.findUnique({
@@ -141,6 +166,9 @@ lessonGraphRouter.post(
       if (sourcePageNumber === null && annotation.pageNumber !== null) {
         sourcePageNumber = annotation.pageNumber;
       }
+      if (sourceRectsJson === undefined && Array.isArray(annotation.rectsJson)) {
+        sourceRectsJson = annotation.rectsJson as Prisma.InputJsonValue;
+      }
       if (
         sourcePdfFingerprint === null &&
         annotation.block.type === 'pdf_document' &&
@@ -161,6 +189,8 @@ lessonGraphRouter.post(
         sourceAnnotationId,
         sourcePageNumber,
         sourcePdfFingerprint,
+        ...(sourceRectsJson !== undefined ? { sourceRectsJson } : {}),
+        ...(styleJson !== undefined ? { styleJson } : {}),
         posX,
         posY,
       },
@@ -186,13 +216,7 @@ nodesRouter.patch(
       throw new HttpError(404, 'Nodo conceptual no encontrado.');
     }
 
-    const data: {
-      label?: string;
-      summary?: string | null;
-      posX?: number | null;
-      posY?: number | null;
-      sourcePageNumber?: number | null;
-    } = {};
+    const data: Prisma.ConceptNodeUpdateInput = {};
 
     if (req.body.label !== undefined) {
       data.label = parseRequiredString(req.body.label, 'label', 200);
@@ -209,6 +233,26 @@ nodesRouter.patch(
     if (req.body.sourcePageNumber !== undefined) {
       data.sourcePageNumber =
         parseOptionalNullableInt(req.body.sourcePageNumber, 'sourcePageNumber', 1) ?? null;
+    }
+    if (req.body.sourceAnnotationId !== undefined) {
+      const nextAnnId = parseOptionalNullableBigIntId(
+        req.body.sourceAnnotationId,
+        'sourceAnnotationId',
+      );
+      data.sourceAnnotation =
+        nextAnnId !== null && nextAnnId !== undefined
+          ? { connect: { id: nextAnnId } }
+          : { disconnect: true };
+    }
+    if (req.body.sourceRectsJson !== undefined) {
+      data.sourceRectsJson =
+        req.body.sourceRectsJson === null
+          ? Prisma.DbNull
+          : (validatePdfRects(req.body.sourceRectsJson) as unknown as Prisma.InputJsonValue);
+    }
+    const nextStyleJson = parseOptionalStyleJson(req.body.styleJson, 'styleJson');
+    if (nextStyleJson !== undefined) {
+      data.styleJson = nextStyleJson;
     }
 
     const updated = await prisma.conceptNode.update({
@@ -266,7 +310,8 @@ lessonGraphRouter.post(
     }
 
     const relationLabel =
-      parseOptionalNullableString(req.body.relationLabel, 'relationLabel', 120) ?? null;
+      parseOptionalNullableString(req.body.relationLabel, 'relationLabel', 240) ?? null;
+    const styleJson = parseOptionalStyleJson(req.body.styleJson, 'styleJson');
 
     const [fromNode, toNode] = await Promise.all([
       prisma.conceptNode.findUnique({
@@ -296,10 +341,84 @@ lessonGraphRouter.post(
         fromNodeId,
         toNodeId,
         relationLabel,
+        ...(styleJson !== undefined ? { styleJson } : {}),
       },
     });
 
     res.status(201).json(serializeConceptEdge(created));
+  }),
+);
+
+edgesRouter.patch(
+  '/:edgeId',
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!isPlainObject(req.body)) {
+      throw new HttpError(400, 'El cuerpo de la solicitud debe ser un objeto JSON.');
+    }
+
+    const edgeId = parseBigIntId(req.params.edgeId, 'edgeId');
+    const existing = await prisma.conceptEdge.findUnique({
+      where: { id: edgeId },
+      select: { id: true, lessonId: true, fromNodeId: true, toNodeId: true },
+    });
+
+    if (!existing) {
+      throw new HttpError(404, 'Conexión conceptual no encontrada.');
+    }
+
+    const data: Prisma.ConceptEdgeUpdateInput = {};
+
+    if (req.body.relationLabel !== undefined) {
+      data.relationLabel =
+        parseOptionalNullableString(req.body.relationLabel, 'relationLabel', 240) ?? null;
+    }
+
+    const nextStyle = parseOptionalStyleJson(req.body.styleJson, 'styleJson');
+    if (nextStyle !== undefined) {
+      data.styleJson = nextStyle;
+    }
+
+    const nextFromId =
+      req.body.fromNodeId !== undefined
+        ? parseRequiredBigIntIdField(req.body.fromNodeId, 'fromNodeId')
+        : existing.fromNodeId;
+    const nextToId =
+      req.body.toNodeId !== undefined
+        ? parseRequiredBigIntIdField(req.body.toNodeId, 'toNodeId')
+        : existing.toNodeId;
+
+    if (nextFromId === nextToId) {
+      throw new HttpError(400, 'fromNodeId y toNodeId no pueden ser el mismo nodo.');
+    }
+
+    if (req.body.fromNodeId !== undefined) {
+      const fromNode = await prisma.conceptNode.findUnique({
+        where: { id: nextFromId },
+        select: { id: true, lessonId: true },
+      });
+      if (!fromNode || fromNode.lessonId !== existing.lessonId) {
+        throw new HttpError(400, 'fromNodeId no pertenece a esta lección.');
+      }
+      data.fromNode = { connect: { id: nextFromId } };
+    }
+
+    if (req.body.toNodeId !== undefined) {
+      const toNode = await prisma.conceptNode.findUnique({
+        where: { id: nextToId },
+        select: { id: true, lessonId: true },
+      });
+      if (!toNode || toNode.lessonId !== existing.lessonId) {
+        throw new HttpError(400, 'toNodeId no pertenece a esta lección.');
+      }
+      data.toNode = { connect: { id: nextToId } };
+    }
+
+    const updated = await prisma.conceptEdge.update({
+      where: { id: edgeId },
+      data,
+    });
+
+    res.status(200).json(serializeConceptEdge(updated));
   }),
 );
 

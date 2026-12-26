@@ -15,18 +15,22 @@ import {
   PdfAnnotationRect,
   TextAnnotation,
 } from '../models/annotation.model';
+import { stripNoteFormatting } from '../utils/note-format.util';
 
 export interface ExternalPdfAnnotation {
   externalId: string;
   externalUid: string;
+  geomUid: string;
   pageNumber: number;
   annotationType: AnnotationType;
   colorHex: string;
   rectsJson: PdfAnnotationRect[];
+  selectedText: string | null;
   noteText: string | null;
   author: string | null;
   subtype: string;
   isFromNodaria: boolean;
+  isFreeText: boolean;
 }
 
 interface RawPdfJsAnnotation {
@@ -85,6 +89,9 @@ export class PdfAnnotationInteropService {
       return [];
     }
 
+    // Extract normalized text boxes once per page so external highlights get their exact selectedText
+    const pageTextItems = await this.extractPageNormalizedTextItems(page, viewport);
+
     const extracted: ExternalPdfAnnotation[] = [];
 
     for (let idx = 0; idx < rawAnnotations.length; idx += 1) {
@@ -107,25 +114,53 @@ export class PdfAnnotationInteropService {
         continue;
       }
 
-      const noteText = this.extractContents(raw);
-      const annotationType = this.mapSubtypeToNodariaType(subtype, noteText);
+      const rawContents = this.extractContents(raw);
+      const isMarkup =
+        subtype === 'Highlight' || subtype === 'Underline' || subtype === 'Squiggly';
+      const extractedText = isMarkup
+        ? this.extractTextInsideRects(rects, pageTextItems)
+        : null;
+
+      // IMPORTANT: Never turn a Highlight/Underline into a sticky Note card just because
+      // another PDF viewer copied the highlighted text into /Contents!
+      let selectedText: string | null = extractedText;
+      let noteText: string | null = rawContents;
+
+      if (isMarkup) {
+        if (rawContents && !selectedText) {
+          selectedText = rawContents;
+          noteText = null;
+        } else if (
+          rawContents &&
+          selectedText &&
+          this.isSameNormalizedText(rawContents, selectedText)
+        ) {
+          noteText = null;
+        }
+      }
+
+      const annotationType = this.mapSubtypeToNodariaType(subtype);
       const colorHex = this.rgbArrayToHex(raw.color, annotationType);
 
       const first = rects[0];
       const geomKey = `${pageNumber}-${subtype}-${Math.round(first.x * 100)}-${Math.round(first.y * 100)}-${Math.round(first.width * 100)}`;
-      const externalUid = raw.id ? `pdfext:${pageNumber}:${raw.id}` : `pdfext:${geomKey}`;
+      const geomUid = `pdfgeom:${geomKey}`;
+      const externalUid = raw.id ? `pdfext:${pageNumber}:${raw.id}` : geomUid;
 
       extracted.push({
         externalId: `${pageNumber}:${raw.id ?? idx}`,
         externalUid,
+        geomUid,
         pageNumber,
         annotationType,
         colorHex,
         rectsJson: rects,
+        selectedText,
         noteText,
         author,
         subtype,
         isFromNodaria,
+        isFreeText: subtype === 'FreeText',
       });
     }
 
@@ -146,32 +181,45 @@ export class PdfAnnotationInteropService {
 
   /**
    * Filters out embedded annotations that already match an existing Nodaria annotation
-   * (either by externalUid /NM or by overlapping normalized coordinates on the same page).
+   * OR that were explicitly deleted by the user (`deletedExternalUids`).
    */
   filterUnimportedExternal(
     externalList: ExternalPdfAnnotation[],
     nodariaList: TextAnnotation[],
+    deletedExternalUids: string[] = [],
   ): ExternalPdfAnnotation[] {
-    return externalList.filter(
-      (ext) => !nodariaList.some((existing) => this.isSimilarAnnotation(ext, existing)),
-    );
+    const deletedSet = new Set(deletedExternalUids);
+    return externalList.filter((ext) => {
+      if (deletedSet.has(ext.externalUid) || deletedSet.has(ext.geomUid)) {
+        return false;
+      }
+      if (this.matchesDeletedGeomSignature(ext, deletedExternalUids)) {
+        return false;
+      }
+      return !nodariaList.some((existing) => this.isSimilarAnnotation(ext, existing));
+    });
+  }
+
+  buildGeomSignatureForAnnotation(ann: TextAnnotation): string | null {
+    if (ann.pageNumber === null || !ann.rectsJson || ann.rectsJson.length === 0) {
+      return null;
+    }
+    const r = ann.rectsJson[0];
+    return `pdfrect:${ann.pageNumber}:${Math.round(r.x * 100)}:${Math.round(r.y * 100)}:${Math.round(r.width * 100)}:${Math.round(r.height * 100)}`;
   }
 
   /**
-   * Embeds Nodaria annotations into a PDF using standard ISO 32000 dictionaries.
-   *
-   * Two-tier resilient engine:
-   * 1) Primary: `pdf-lib` (full /Highlight, /Underline, /Text + /NM support).
-   * 2) Automatic fallback: `pdfjs-dist` native incremental update (`saveDocument()`),
-   *    which handles older/scanned PDFs whose earlier objects fail strict parsers.
+   * Embeds Nodaria annotations into a PDF using standard ISO 32000 dictionaries,
+   * while also stripping any external annotations deleted by the user.
    */
   async exportPdfWithAnnotations(
     sourceBlob: Blob,
     annotations: TextAnnotation[],
     touchedPages: number[] = [],
+    deletedExternalUids: string[] = [],
   ): Promise<ExportPdfResult> {
     try {
-      const blob = await this.exportWithPdfLib(sourceBlob, annotations);
+      const blob = await this.exportWithPdfLib(sourceBlob, annotations, deletedExternalUids);
       return { blob, usedFallback: false };
     } catch (pdfLibErr) {
       console.warn(
@@ -182,6 +230,7 @@ export class PdfAnnotationInteropService {
         sourceBlob,
         annotations,
         touchedPages,
+        deletedExternalUids,
       );
       return { blob, usedFallback: true };
     }
@@ -190,6 +239,7 @@ export class PdfAnnotationInteropService {
   private async exportWithPdfLib(
     sourceBlob: Blob,
     annotations: TextAnnotation[],
+    deletedExternalUids: string[] = [],
   ): Promise<Blob> {
     const buffer = await sourceBlob.arrayBuffer();
     const pdfDoc = await PDFDocument.load(buffer, {
@@ -198,6 +248,7 @@ export class PdfAnnotationInteropService {
       updateMetadata: false,
     });
     const pages = pdfDoc.getPages();
+    const deletedSet = new Set(deletedExternalUids);
 
     const byPage = new Map<number, TextAnnotation[]>();
     for (const ann of annotations) {
@@ -216,8 +267,14 @@ export class PdfAnnotationInteropService {
 
       const existingAnnots = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
 
-      // Strip previous `nodaria-*` annotations on every page so deletions/edits sync cleanly
-      let hadPreviousNodariaAnnots = false;
+      const cropBox = page.getCropBox();
+      const mediaBox = page.getMediaBox();
+      const box =
+        cropBox && cropBox.width > 0 && cropBox.height > 0 ? cropBox : mediaBox;
+      const rotation = ((page.getRotation().angle % 360) + 360) % 360;
+
+      // Strip previous `nodaria-*` annotations AND any external annotations deleted by user
+      let hadRemovedAnnots = false;
       const keptRefs: unknown[] = [];
 
       if (existingAnnots) {
@@ -225,14 +282,22 @@ export class PdfAnnotationInteropService {
           const ref = existingAnnots.get(i);
           const dict = pdfDoc.context.lookupMaybe(ref, PDFDict);
           if (dict && this.isNodariaOwnedPdfDict(dict)) {
-            hadPreviousNodariaAnnots = true;
+            hadRemovedAnnots = true;
+            continue;
+          }
+          if (
+            dict &&
+            deletedExternalUids.length > 0 &&
+            this.isDeletedExternalPdfDict(dict, pageNumber, box, rotation, deletedSet, deletedExternalUids)
+          ) {
+            hadRemovedAnnots = true;
             continue;
           }
           keptRefs.push(ref);
         }
       }
 
-      if (!hadPreviousNodariaAnnots && pageAnnotations.length === 0) {
+      if (!hadRemovedAnnots && pageAnnotations.length === 0) {
         continue;
       }
 
@@ -241,16 +306,7 @@ export class PdfAnnotationInteropService {
         newAnnotsArray.push(kept as Parameters<PDFArray['push']>[0]);
       }
 
-      const cropBox = page.getCropBox();
-      const mediaBox = page.getMediaBox();
-      const box =
-        cropBox && cropBox.width > 0 && cropBox.height > 0 ? cropBox : mediaBox;
-      const rotation = ((page.getRotation().angle % 360) + 360) % 360;
-
       for (const ann of pageAnnotations) {
-        // If this annotation was originally imported from an external viewer AND still lives
-        // in the PDF untouched as an external annotation, avoid duplicating it on top unless
-        // it has a Nodaria-authored note/edit; for pure external imports without edits, skip.
         if (ann.externalUid && ann.externalUid.startsWith('pdfext:')) {
           continue;
         }
@@ -267,50 +323,105 @@ export class PdfAnnotationInteropService {
         const bounds = this.computeUnionRect(pdfRects);
         const quadPoints = this.buildQuadPoints(pdfRects);
         const [r, g, b] = this.hexToRgbUnit(ann.colorHex);
-        const contentText = (ann.noteText ?? ann.selectedText ?? '').trim();
+        const plainNote = stripNoteFormatting(ann.noteText);
+        const contentText = (plainNote || ann.selectedText || '').trim();
+        const isFreeText = ann.noteFormatJson?.kind === 'free_text';
+        const isFreeNote = Boolean(ann.noteFormatJson?.isFreeNote || isFreeText);
         const subtypeName =
           ann.annotationType === 'underline' ? 'Underline' : 'Highlight';
         const nmValue = `nodaria-${ann.id}`;
 
-        const markupDict = pdfDoc.context.obj({
-          Type: PDFName.of('Annot'),
-          Subtype: PDFName.of(subtypeName),
-          NM: PDFString.of(nmValue),
-          Rect: [
-            PDFNumber.of(bounds[0]),
-            PDFNumber.of(bounds[1]),
-            PDFNumber.of(bounds[2]),
-            PDFNumber.of(bounds[3]),
-          ],
-          QuadPoints: quadPoints.map((v) => PDFNumber.of(v)),
-          C: [PDFNumber.of(r), PDFNumber.of(g), PDFNumber.of(b)],
-          CA: PDFNumber.of(ann.annotationType === 'underline' ? 1 : 0.45),
-          F: PDFNumber.of(4), // Print flag
-          T: PDFString.of('Nodaria'),
-          Subj: PDFString.of(
-            ann.annotationType === 'note'
-              ? 'Nota Nodaria'
-              : ann.annotationType === 'underline'
-                ? 'Subrayado Nodaria'
-                : 'Resaltado Nodaria',
-          ),
-          ...(contentText ? { Contents: PDFHexString.fromText(contentText) } : {}),
-        });
+        if (isFreeText && plainNote) {
+          const freeRect = this.normalizedRectToPdfRect(
+            {
+              x: ann.noteFormatJson?.notePos?.x ?? rects[0].x,
+              y: ann.noteFormatJson?.notePos?.y ?? rects[0].y,
+              width: Math.max(0.18, rects[0].width),
+              height: Math.max(0.05, rects[0].height),
+            },
+            box,
+            rotation,
+          );
+          const fontSize =
+            ann.noteFormatJson?.fontSize === 'lg'
+              ? 13
+              : ann.noteFormatJson?.fontSize === 'sm'
+                ? 9
+                : 11;
+          const freeTextDict = pdfDoc.context.obj({
+            Type: PDFName.of('Annot'),
+            Subtype: PDFName.of('FreeText'),
+            NM: PDFString.of(nmValue),
+            Rect: [
+              PDFNumber.of(freeRect[0]),
+              PDFNumber.of(freeRect[1]),
+              PDFNumber.of(freeRect[2]),
+              PDFNumber.of(freeRect[3]),
+            ],
+            DA: PDFString.of(`/Helv ${fontSize} Tf 0.12 0.16 0.22 rg`),
+            F: PDFNumber.of(4),
+            T: PDFString.of('Nodaria'),
+            Contents: PDFHexString.fromText(plainNote),
+          });
+          newAnnotsArray.push(pdfDoc.context.register(freeTextDict));
+          continue;
+        }
 
-        newAnnotsArray.push(pdfDoc.context.register(markupDict));
+        if (!isFreeNote) {
+          const markupDict = pdfDoc.context.obj({
+            Type: PDFName.of('Annot'),
+            Subtype: PDFName.of(subtypeName),
+            NM: PDFString.of(nmValue),
+            Rect: [
+              PDFNumber.of(bounds[0]),
+              PDFNumber.of(bounds[1]),
+              PDFNumber.of(bounds[2]),
+              PDFNumber.of(bounds[3]),
+            ],
+            QuadPoints: quadPoints.map((v) => PDFNumber.of(v)),
+            C: [PDFNumber.of(r), PDFNumber.of(g), PDFNumber.of(b)],
+            CA: PDFNumber.of(ann.annotationType === 'underline' ? 1 : 0.45),
+            F: PDFNumber.of(4),
+            T: PDFString.of('Nodaria'),
+            Subj: PDFString.of(
+              ann.annotationType === 'note'
+                ? 'Nota Nodaria'
+                : ann.annotationType === 'underline'
+                  ? 'Subrayado Nodaria'
+                  : 'Resaltado Nodaria',
+            ),
+            ...(contentText ? { Contents: PDFHexString.fromText(contentText) } : {}),
+          });
 
-        if (ann.annotationType === 'note' && ann.noteText) {
-          const firstRect = pdfRects[0];
+          newAnnotsArray.push(pdfDoc.context.register(markupDict));
+        }
+
+        if (ann.annotationType === 'note' && plainNote) {
+          const anchorRect = ann.noteFormatJson?.notePos
+            ? this.normalizedRectToPdfRect(
+                {
+                  x: ann.noteFormatJson.notePos.x,
+                  y: ann.noteFormatJson.notePos.y,
+                  width: 0.04,
+                  height: 0.04,
+                },
+                box,
+                rotation,
+              )
+            : pdfRects[0];
           const iconSize = 18;
-          const noteX1 = Math.min(box.x + box.width - iconSize, firstRect[2]);
-          const noteY2 = Math.min(box.y + box.height, firstRect[3]);
+          const noteX1 =
+            isFreeNote || ann.noteFormatJson?.notePos
+              ? anchorRect[0]
+              : Math.min(box.x + box.width - iconSize, anchorRect[2]);
+          const noteY2 = Math.min(box.y + box.height, anchorRect[3]);
           const noteY1 = Math.max(box.y, noteY2 - iconSize);
           const noteX2 = noteX1 + iconSize;
 
           const stickyDict = pdfDoc.context.obj({
             Type: PDFName.of('Annot'),
             Subtype: PDFName.of('Text'),
-            NM: PDFString.of(`nodaria-note-${ann.id}`),
+            NM: PDFString.of(isFreeNote ? nmValue : `nodaria-note-${ann.id}`),
             Name: PDFName.of('Comment'),
             Rect: [
               PDFNumber.of(noteX1),
@@ -321,7 +432,7 @@ export class PdfAnnotationInteropService {
             C: [PDFNumber.of(r), PDFNumber.of(g), PDFNumber.of(b)],
             F: PDFNumber.of(4),
             T: PDFString.of('Nodaria'),
-            Contents: PDFHexString.fromText(ann.noteText),
+            Contents: PDFHexString.fromText(plainNote),
           });
           newAnnotsArray.push(pdfDoc.context.register(stickyDict));
         }
@@ -336,15 +447,16 @@ export class PdfAnnotationInteropService {
 
   /**
    * Fallback writer using pdfjs-dist's native ISO 32000 Incremental Update engine (`saveDocument()`).
-   * Appends only the modified page/annotation objects without re-parsing malformed legacy objects.
    */
   private async exportWithPdfJsIncremental(
     sourceBlob: Blob,
     annotations: TextAnnotation[],
     touchedPages: number[] = [],
+    deletedExternalUids: string[] = [],
   ): Promise<Blob> {
     const tempUrl = URL.createObjectURL(sourceBlob);
     let tempDoc: PDFDocumentProxy | null = null;
+    const deletedSet = new Set(deletedExternalUids);
 
     try {
       tempDoc = await pdfjsLib.getDocument({ url: tempUrl }).promise;
@@ -355,6 +467,15 @@ export class PdfAnnotationInteropService {
       for (const p of touchedPages) {
         if (p >= 1 && p <= tempDoc.numPages && !byPage.has(p)) {
           byPage.set(p, []);
+        }
+      }
+      for (const uid of deletedExternalUids) {
+        const pageMatch = /^(?:pdfext|pdfrect):(\d+):/.exec(uid);
+        if (pageMatch) {
+          const p = Number(pageMatch[1]);
+          if (p >= 1 && p <= tempDoc.numPages && !byPage.has(p)) {
+            byPage.set(p, []);
+          }
         }
       }
       for (const ann of annotations) {
@@ -377,13 +498,17 @@ export class PdfAnnotationInteropService {
         const pageIndex = pageNumber - 1;
         const viewport = page.getViewport({ scale: 1 });
 
-        // Remove previously saved Nodaria annotations on this page so saves stay idempotent
         const existingRaw = (await page.getAnnotations({
           intent: 'display',
         })) as RawPdfJsAnnotation[];
         for (const raw of existingRaw) {
           const author = this.extractAuthor(raw);
-          if (author === 'Nodaria' && raw.id) {
+          const extUid = raw.id ? `pdfext:${pageNumber}:${raw.id}` : '';
+          const shouldDeleteExternal =
+            Boolean(raw.id) &&
+            (deletedSet.has(extUid) ||
+              this.matchesDeletedRawPdfJs(raw, pageNumber, viewport, deletedExternalUids));
+          if ((author === 'Nodaria' || shouldDeleteExternal) && raw.id) {
             storage.setValue(`${prefix}del_${editorCounter++}`, {
               id: raw.id,
               deleted: true,
@@ -451,7 +576,8 @@ export class PdfAnnotationInteropService {
             user: 'Nodaria',
           });
 
-          if (ann.annotationType === 'note' && ann.noteText) {
+          const plainNote = stripNoteFormatting(ann.noteText);
+          if (ann.annotationType === 'note' && plainNote) {
             const first = pdfRects[0];
             const noteWidth = Math.min(220, Math.max(120, first[2] - first[0]));
             const noteHeight = 36;
@@ -465,7 +591,7 @@ export class PdfAnnotationInteropService {
               pageIndex,
               color: [31, 41, 55],
               fontSize: 10,
-              value: ann.noteText,
+              value: plainNote,
               rect: [nx1, ny1, nx2, ny2],
               rotation: page.rotate || 0,
               user: 'Nodaria',
@@ -495,6 +621,136 @@ export class PdfAnnotationInteropService {
     const authorObj = dict.get(PDFName.of('T'));
     if (authorObj instanceof PDFString || authorObj instanceof PDFHexString) {
       if (authorObj.decodeText() === 'Nodaria') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isDeletedExternalPdfDict(
+    dict: PDFDict,
+    pageNumber: number,
+    box: { x: number; y: number; width: number; height: number },
+    rotation: number,
+    deletedSet: Set<string>,
+    deletedList: string[],
+  ): boolean {
+    const nmObj = dict.get(PDFName.of('NM'));
+    if (nmObj instanceof PDFString || nmObj instanceof PDFHexString) {
+      const nmText = nmObj.decodeText();
+      if (deletedSet.has(nmText) || deletedSet.has(`pdfext:${pageNumber}:${nmText}`)) {
+        return true;
+      }
+    }
+
+    const rectArr = dict.lookupMaybe(PDFName.of('Rect'), PDFArray);
+    if (!rectArr || rectArr.size() < 4 || box.width <= 0 || box.height <= 0) {
+      return false;
+    }
+    const nums: number[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const item = rectArr.get(i);
+      if (item instanceof PDFNumber) {
+        nums.push(item.asNumber());
+      }
+    }
+    if (nums.length < 4) {
+      return false;
+    }
+
+    const minX = Math.min(nums[0], nums[2]);
+    const maxX = Math.max(nums[0], nums[2]);
+    const minY = Math.min(nums[1], nums[3]);
+    const maxY = Math.max(nums[1], nums[3]);
+
+    let nx: number;
+    let ny: number;
+    let nw: number;
+    let nh: number;
+    if (rotation === 0) {
+      nx = (minX - box.x) / box.width;
+      nw = (maxX - minX) / box.width;
+      ny = 1 - (maxY - box.y) / box.height;
+      nh = (maxY - minY) / box.height;
+    } else {
+      nx = (minX - box.x) / box.width;
+      nw = (maxX - minX) / box.width;
+      ny = (minY - box.y) / box.height;
+      nh = (maxY - minY) / box.height;
+    }
+
+    for (const sig of deletedList) {
+      const m = /^pdfrect:(\d+):(\d+):(\d+):(\d+):(\d+)$/.exec(sig);
+      if (!m || Number(m[1]) !== pageNumber) {
+        continue;
+      }
+      const sx = Number(m[2]) / 100;
+      const sy = Number(m[3]) / 100;
+      const sw = Number(m[4]) / 100;
+      const sh = Number(m[5]) / 100;
+      if (
+        Math.abs(nx - sx) <= 0.04 &&
+        Math.abs(ny - sy) <= 0.04 &&
+        Math.abs(nw - sw) <= 0.05 &&
+        Math.abs(nh - sh) <= 0.05
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private matchesDeletedGeomSignature(
+    ext: ExternalPdfAnnotation,
+    deletedList: string[],
+  ): boolean {
+    if (ext.rectsJson.length === 0) return false;
+    const r = ext.rectsJson[0];
+    for (const sig of deletedList) {
+      const m = /^pdfrect:(\d+):(\d+):(\d+):(\d+):(\d+)$/.exec(sig);
+      if (!m || Number(m[1]) !== ext.pageNumber) continue;
+      const sx = Number(m[2]) / 100;
+      const sy = Number(m[3]) / 100;
+      const sw = Number(m[4]) / 100;
+      const sh = Number(m[5]) / 100;
+      if (
+        Math.abs(r.x - sx) <= 0.035 &&
+        Math.abs(r.y - sy) <= 0.035 &&
+        Math.abs(r.width - sw) <= 0.045 &&
+        Math.abs(r.height - sh) <= 0.045
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private matchesDeletedRawPdfJs(
+    raw: RawPdfJsAnnotation,
+    pageNumber: number,
+    viewport: {
+      width: number;
+      height: number;
+      convertToViewportRectangle: (rect: number[]) => number[];
+    },
+    deletedList: string[],
+  ): boolean {
+    const rects = this.extractNormalizedRects(raw, viewport);
+    if (rects.length === 0) return false;
+    const r = rects[0];
+    for (const sig of deletedList) {
+      const m = /^pdfrect:(\d+):(\d+):(\d+):(\d+):(\d+)$/.exec(sig);
+      if (!m || Number(m[1]) !== pageNumber) continue;
+      const sx = Number(m[2]) / 100;
+      const sy = Number(m[3]) / 100;
+      const sw = Number(m[4]) / 100;
+      const sh = Number(m[5]) / 100;
+      if (
+        Math.abs(r.x - sx) <= 0.035 &&
+        Math.abs(r.y - sy) <= 0.035 &&
+        Math.abs(r.width - sw) <= 0.045 &&
+        Math.abs(r.height - sh) <= 0.045
+      ) {
         return true;
       }
     }
@@ -639,14 +895,109 @@ export class PdfAnnotationInteropService {
     return points;
   }
 
-  private mapSubtypeToNodariaType(
-    subtype: string,
-    noteText: string | null,
-  ): AnnotationType {
+  async extractTextForRectsOnPage(
+    page: PDFPageProxy,
+    rects: PdfAnnotationRect[],
+  ): Promise<string | null> {
+    const viewport = page.getViewport({ scale: 1 });
+    if (viewport.width <= 0 || viewport.height <= 0 || rects.length === 0) {
+      return null;
+    }
+    const items = await this.extractPageNormalizedTextItems(page, viewport);
+    return this.extractTextInsideRects(rects, items);
+  }
+
+  private async extractPageNormalizedTextItems(
+    page: PDFPageProxy,
+    viewport: {
+      width: number;
+      height: number;
+      convertToViewportRectangle: (rect: number[]) => number[];
+    },
+  ): Promise<Array<{ str: string; x: number; y: number; width: number; height: number }>> {
+    try {
+      const content = await page.getTextContent();
+      const result: Array<{ str: string; x: number; y: number; width: number; height: number }> = [];
+      for (const rawItem of content.items) {
+        const item = rawItem as {
+          str?: string;
+          transform?: number[];
+          width?: number;
+          height?: number;
+        };
+        if (!item.str || !item.str.trim() || !Array.isArray(item.transform) || item.transform.length < 6) {
+          continue;
+        }
+        const tx = item.transform[4];
+        const ty = item.transform[5];
+        const w = item.width && item.width > 0 ? item.width : Math.abs(item.transform[0]) * item.str.length * 0.5;
+        const h = item.height && item.height > 0 ? item.height : Math.hypot(item.transform[2], item.transform[3]) || 10;
+        const norm = this.pdfRectToNormalized([tx, ty, tx + w, ty + h], viewport);
+        if (norm) {
+          result.push({ str: item.str, ...norm });
+        }
+      }
+      return result;
+    } catch {
+      return [];
+    }
+  }
+
+  private extractTextInsideRects(
+    rects: PdfAnnotationRect[],
+    items: Array<{ str: string; x: number; y: number; width: number; height: number }>,
+  ): string | null {
+    if (rects.length === 0 || items.length === 0) {
+      return null;
+    }
+    const matched: Array<{ str: string; x: number; y: number }> = [];
+    for (const item of items) {
+      const cx = item.x + item.width / 2;
+      const cy = item.y + item.height / 2;
+      const hits = rects.some((r) => {
+        const xOverlap = Math.min(r.x + r.width, item.x + item.width) - Math.max(r.x, item.x);
+        const yOverlap = Math.min(r.y + r.height, item.y + item.height) - Math.max(r.y, item.y);
+        if (xOverlap > 0 && yOverlap > 0) {
+          const itemArea = Math.max(1e-6, item.width * item.height);
+          return (xOverlap * yOverlap) / itemArea >= 0.35;
+        }
+        return (
+          cx >= r.x - 0.005 &&
+          cx <= r.x + r.width + 0.005 &&
+          cy >= r.y - 0.006 &&
+          cy <= r.y + r.height + 0.006
+        );
+      });
+      if (hits) {
+        matched.push({ str: item.str, x: item.x, y: item.y });
+      }
+    }
+
+    if (matched.length === 0) {
+      return null;
+    }
+
+    matched.sort((a, b) => (Math.abs(a.y - b.y) > 0.012 ? a.y - b.y : a.x - b.x));
+    const joined = matched
+      .map((m) => m.str)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return joined.length > 0 ? joined : null;
+  }
+
+  private isSameNormalizedText(a: string, b: string): boolean {
+    const clean = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+    const ca = clean(a);
+    const cb = clean(b);
+    return ca === cb || cb.includes(ca) || ca.includes(cb);
+  }
+
+  private mapSubtypeToNodariaType(subtype: string): AnnotationType {
     if (subtype === 'Underline' || subtype === 'Squiggly') {
       return 'underline';
     }
-    if (subtype === 'Text' || subtype === 'FreeText' || noteText) {
+    if (subtype === 'Text' || subtype === 'FreeText') {
       return 'note';
     }
     return 'highlight';

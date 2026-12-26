@@ -1,0 +1,68 @@
+import { Injectable } from '@angular/core';
+
+export interface SavedPdfViewPrefs {
+  lastPage: number;
+  scale: number;
+  fitWidth: boolean;
+  pageLayout: 'single' | 'double';
+  deletedExternalUids?: string[];
+  updatedAt: number;
+}
+
+const STORAGE_KEY = 'nodaria_pdf_view_prefs_v1';
+
+@Injectable({ providedIn: 'root' })
+export class PdfViewPrefsService {
+  getPrefs(keys: Array<string | undefined | null>): SavedPdfViewPrefs | null {
+    const map = this.readAll();
+    for (const key of keys) {
+      if (key && map[key]) {
+        return map[key];
+      }
+    }
+    return null;
+  }
+
+  savePrefs(
+    keys: Array<string | undefined | null>,
+    patch: Partial<SavedPdfViewPrefs>,
+  ): void {
+    const validKeys = keys.filter((k): k is string => typeof k === 'string' && k.trim().length > 0);
+    if (validKeys.length === 0) {
+      return;
+    }
+    const map = this.readAll();
+    const existing = this.getPrefs(validKeys);
+    const merged: SavedPdfViewPrefs = {
+      lastPage: patch.lastPage ?? existing?.lastPage ?? 1,
+      scale: patch.scale ?? existing?.scale ?? 1,
+      fitWidth: patch.fitWidth ?? existing?.fitWidth ?? true,
+      pageLayout: patch.pageLayout ?? existing?.pageLayout ?? 'single',
+      deletedExternalUids: patch.deletedExternalUids ?? existing?.deletedExternalUids ?? [],
+      updatedAt: Date.now(),
+    };
+    for (const k of validKeys) {
+      map[k] = merged;
+    }
+    this.writeAll(map);
+  }
+
+  private readAll(): Record<string, SavedPdfViewPrefs> {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private writeAll(map: Record<string, SavedPdfViewPrefs>): void {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}

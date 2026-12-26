@@ -21,6 +21,13 @@ export interface SerializedCheckpoint {
   createdAt: string;
 }
 
+export interface NoteFormatConfig {
+  fontSize?: 'sm' | 'md' | 'lg';
+  isFreeNote?: boolean;
+  kind?: 'note' | 'free_text';
+  notePos?: { x: number; y: number };
+}
+
 export interface SerializedAnnotation {
   id: string;
   blockId: string;
@@ -33,6 +40,8 @@ export interface SerializedAnnotation {
   selectedText: string | null;
   externalUid: string | null;
   noteText: string | null;
+  groupTitle: string | null;
+  noteFormatJson: NoteFormatConfig | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -46,6 +55,8 @@ export interface SerializedConceptNode {
   sourceAnnotationId: string | null;
   sourcePageNumber: number | null;
   sourcePdfFingerprint: string | null;
+  sourceRectsJson: PdfAnnotationRect[] | null;
+  styleJson: Record<string, unknown> | null;
   posX: number | null;
   posY: number | null;
   createdAt: string;
@@ -58,6 +69,7 @@ export interface SerializedConceptEdge {
   fromNodeId: string;
   toNodeId: string;
   relationLabel: string | null;
+  styleJson: Record<string, unknown> | null;
   createdAt: string;
 }
 
@@ -117,6 +129,12 @@ export function serializeAnnotation(annotation: TextAnnotation): SerializedAnnot
   const rectsJson = Array.isArray(annotation.rectsJson)
     ? (annotation.rectsJson as unknown as PdfAnnotationRect[])
     : null;
+  const noteFormatJson =
+    annotation.noteFormatJson &&
+    typeof annotation.noteFormatJson === 'object' &&
+    !Array.isArray(annotation.noteFormatJson)
+      ? (annotation.noteFormatJson as unknown as NoteFormatConfig)
+      : null;
 
   return {
     id: annotation.id.toString(),
@@ -130,12 +148,22 @@ export function serializeAnnotation(annotation: TextAnnotation): SerializedAnnot
     selectedText: annotation.selectedText,
     externalUid: annotation.externalUid,
     noteText: annotation.noteText,
+    groupTitle: annotation.groupTitle,
+    noteFormatJson,
     createdAt: annotation.createdAt.toISOString(),
     updatedAt: annotation.updatedAt.toISOString(),
   };
 }
 
 export function serializeConceptNode(node: ConceptNode): SerializedConceptNode {
+  const sourceRectsJson = Array.isArray(node.sourceRectsJson)
+    ? (node.sourceRectsJson as unknown as PdfAnnotationRect[])
+    : null;
+  const styleJson =
+    node.styleJson && typeof node.styleJson === 'object' && !Array.isArray(node.styleJson)
+      ? (node.styleJson as Record<string, unknown>)
+      : null;
+
   return {
     id: node.id.toString(),
     lessonId: node.lessonId.toString(),
@@ -146,6 +174,8 @@ export function serializeConceptNode(node: ConceptNode): SerializedConceptNode {
       node.sourceAnnotationId !== null ? node.sourceAnnotationId.toString() : null,
     sourcePageNumber: node.sourcePageNumber,
     sourcePdfFingerprint: node.sourcePdfFingerprint,
+    sourceRectsJson,
+    styleJson,
     posX: node.posX,
     posY: node.posY,
     createdAt: node.createdAt.toISOString(),
@@ -154,12 +184,18 @@ export function serializeConceptNode(node: ConceptNode): SerializedConceptNode {
 }
 
 export function serializeConceptEdge(edge: ConceptEdge): SerializedConceptEdge {
+  const styleJson =
+    edge.styleJson && typeof edge.styleJson === 'object' && !Array.isArray(edge.styleJson)
+      ? (edge.styleJson as Record<string, unknown>)
+      : null;
+
   return {
     id: edge.id.toString(),
     lessonId: edge.lessonId.toString(),
     fromNodeId: edge.fromNodeId.toString(),
     toNodeId: edge.toNodeId.toString(),
     relationLabel: edge.relationLabel,
+    styleJson,
     createdAt: edge.createdAt.toISOString(),
   };
 }

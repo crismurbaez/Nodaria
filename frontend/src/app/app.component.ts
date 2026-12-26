@@ -4,18 +4,26 @@ import { RouterOutlet } from '@angular/router';
 import { LessonSummary } from './core/models/lesson.model';
 import { LessonApiService } from './core/services/lesson-api.service';
 import { MascotService } from './core/services/mascot.service';
+import { NodariaDialogService } from './core/services/nodaria-dialog.service';
 import { ThemeService } from './core/services/theme.service';
 import {
   AddBlockMode,
   WorkspaceStateService,
 } from './core/services/workspace-state.service';
 import { MascotWidgetComponent } from './shared/mascot-widget/mascot-widget.component';
+import { NodariaDialogComponent } from './shared/nodaria-dialog/nodaria-dialog.component';
 import { PdfSettingsModalComponent } from './shared/pdf-settings-modal/pdf-settings-modal.component';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, RouterOutlet, MascotWidgetComponent, PdfSettingsModalComponent],
+  imports: [
+    CommonModule,
+    RouterOutlet,
+    MascotWidgetComponent,
+    PdfSettingsModalComponent,
+    NodariaDialogComponent,
+  ],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
 })
@@ -25,6 +33,7 @@ export class AppComponent {
   readonly mascotService = inject(MascotService);
   readonly workspace = inject(WorkspaceStateService);
   private readonly lessonApi = inject(LessonApiService);
+  private readonly dialog = inject(NodariaDialogService);
 
   readonly showPdfSettings = signal(false);
   readonly showLessonsMenu = signal(false);
@@ -66,11 +75,15 @@ export class AppComponent {
     this.mobileMenuOpen.set(false);
   }
 
-  deleteLessonFromMenu(item: LessonSummary, event: Event): void {
+  async deleteLessonFromMenu(item: LessonSummary, event: Event): Promise<void> {
     event.stopPropagation();
-    const confirmed = window.confirm(
-      `¿Seguro que quieres eliminar la lección "${item.title}" y todo su contenido?`,
-    );
+    const confirmed = await this.dialog.confirm({
+      title: 'Eliminar lección',
+      message: `¿Seguro que quieres eliminar la lección “${item.title}” y todo su contenido?`,
+      confirmLabel: 'Eliminar lección',
+      cancelLabel: 'Cancelar',
+      danger: true,
+    });
     if (!confirmed) {
       return;
     }
