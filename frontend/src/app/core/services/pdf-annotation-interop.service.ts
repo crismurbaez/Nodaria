@@ -50,6 +50,11 @@ const SUPPORTED_EXTERNAL_SUBTYPES = new Set([
   'Square',
 ]);
 
+export interface ExportPdfResult {
+  blob: Blob;
+  usedFallback: boolean;
+}
+
 @Injectable({ providedIn: 'root' })
 export class PdfAnnotationInteropService {
   getDocumentFingerprint(pdfDoc: PDFDocumentProxy): string | undefined {
@@ -164,15 +169,21 @@ export class PdfAnnotationInteropService {
     sourceBlob: Blob,
     annotations: TextAnnotation[],
     touchedPages: number[] = [],
-  ): Promise<Blob> {
+  ): Promise<ExportPdfResult> {
     try {
-      return await this.exportWithPdfLib(sourceBlob, annotations);
+      const blob = await this.exportWithPdfLib(sourceBlob, annotations);
+      return { blob, usedFallback: false };
     } catch (pdfLibErr) {
       console.warn(
         'pdf-lib no pudo reescribir el documento; usando guardado incremental compatible:',
         pdfLibErr,
       );
-      return await this.exportWithPdfJsIncremental(sourceBlob, annotations, touchedPages);
+      const blob = await this.exportWithPdfJsIncremental(
+        sourceBlob,
+        annotations,
+        touchedPages,
+      );
+      return { blob, usedFallback: true };
     }
   }
 

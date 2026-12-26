@@ -93,8 +93,14 @@ Nodaria está pensada para trabajar en armonía con otros lectores de PDF que ya
 
 ### Guardar tus anotaciones en el PDF para verlas en otros lectores
 En la barra del visor verás uno de estos dos botones según tu navegador y tus ajustes:
-- **`Guardar en PDF`** *(o atajo **`Ctrl + S`**)*: escribe tus anotaciones, resaltados y subrayados directamente sobre tu archivo PDF original sin crear copias repetidas. Si luego editas o borras una anotación en Nodaria y vuelves a guardar, el archivo se actualiza limpiamente sin duplicar marcas anteriores.
+- **`Guardar en PDF`** *(o atajo **`Ctrl + S`**)*: escribe tus anotaciones, resaltados y subrayados directamente sobre tu archivo PDF original sin crear copias repetidas. Si luego editas o borras una anotación en Nodaria y vuelves a guardar, el archivo se actualiza limpiamente sin duplicar anotaciones anteriores.
 - **`Exportar copia PDF`**: descarga una copia actualizada (`<nombre>-nodaria.pdf`) con todas tus anotaciones y resaltados listos para abrirse en cualquier otro lector de PDF.
+
+### Reparar documentos PDF antiguos o dañados (`Reparar copia`)
+Algunos libros escaneados o documentos PDF antiguos tienen daños internos en su estructura original que impiden que otros lectores guarden cambios sobre ellos.
+- Cuando Nodaria detecta un problema de este tipo al guardar, muestra un aviso claro con el botón **`Crear copia reparada`** (también puedes pulsar **`Reparar copia`** en cualquier momento desde la barra del visor).
+- **Qué hace:** reconstruye la estructura interna del documento en tu propio equipo **conservando el texto seleccionable, la calidad de las páginas y todas tus anotaciones y resaltados**, sin tocar tu archivo original.
+- Si tu navegador permite elegir ubicación al guardar, Nodaria guarda la copia nueva (`<nombre>-reparado.pdf`) y la **conecta automáticamente** a tu lección manteniendo tus nodos conceptuales y la página donde estabas; en otros navegadores descarga la copia reparada para que luego pulses **`Revincular archivo`**.
 
 ### Configurar `⚙ Ajustes PDF`
 Pulsa **`⚙ Ajustes PDF`** en la barra superior para personalizar tres opciones explicadas paso a paso:

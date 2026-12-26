@@ -29,6 +29,11 @@
                 "glob": "pdf.worker.min.mjs",
                 "input": "node_modules/pdfjs-dist/build",
                 "output": "/assets/pdfjs"
+              },
+              {
+                "glob": "qpdf.{js,wasm}",
+                "input": "node_modules/@neslinesli93/qpdf-wasm/dist",
+                "output": "/assets/qpdf"
               }
             ],
             "styles": [
@@ -98,6 +103,11 @@
                 "glob": "pdf.worker.min.mjs",
                 "input": "node_modules/pdfjs-dist/build",
                 "output": "/assets/pdfjs"
+              },
+              {
+                "glob": "qpdf.{js,wasm}",
+                "input": "node_modules/@neslinesli93/qpdf-wasm/dist",
+                "output": "/assets/qpdf"
               }
             ],
             "styles": [

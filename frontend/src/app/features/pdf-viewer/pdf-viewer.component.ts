@@ -33,6 +33,7 @@ import {
   ExternalPdfAnnotation,
   PdfAnnotationInteropService,
 } from '../../core/services/pdf-annotation-interop.service';
+import { PdfRepairService } from '../../core/services/pdf-repair.service';
 import { PdfSettingsService } from '../../core/services/pdf-settings.service';
 import {
   NodariaFileSystemFileHandle,
@@ -228,10 +229,19 @@ interface PageSlot {
             <button
               type="button"
               class="btn btn-sm"
+              (click)="repairPdfCopy()"
+              [disabled]="!pdfLoaded() || interopBusy() || repairBusy()"
+              title="Crear una copia reparada de este PDF conservando el texto seleccionable y tus anotaciones"
+            >
+              {{ repairBusy() ? 'Reparando PDF…' : 'Reparar copia' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
               [class.btn-emerald]="unsavedPdfChanges() > 0 || !canWriteDirect()"
               [class.btn-primary]="unsavedPdfChanges() === 0 && canWriteDirect()"
               (click)="saveOrExportPdf()"
-              [disabled]="!pdfLoaded() || interopBusy()"
+              [disabled]="!pdfLoaded() || interopBusy() || repairBusy()"
               [title]="
                 shouldWriteDirectToDisk()
                   ? 'Guardar anotaciones y resaltados directamente en el archivo PDF original (Ctrl+S)'
@@ -288,6 +298,34 @@ interface PageSlot {
         <div class="pdf-alert pdf-alert-info">
           <span>{{ infoMessage() }}</span>
           <button type="button" class="alert-close" (click)="infoMessage.set(null)">×</button>
+        </div>
+      }
+
+      @if (needsRepairNotice()) {
+        <div class="pdf-alert pdf-alert-warning no-print">
+          <span>
+            Detectamos un daño en la estructura original de este archivo PDF. Tus anotaciones en
+            Nodaria están a salvo, pero otros lectores de PDF podrían tener problemas al editarlo
+            o guardarlo. Puedes crear una copia reparada sin perder tus apuntes ni tus nodos.
+          </span>
+          <div class="alert-actions">
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              [disabled]="repairBusy() || interopBusy()"
+              (click)="repairPdfCopy()"
+            >
+              {{ repairBusy() ? 'Reparando PDF…' : 'Crear copia reparada' }}
+            </button>
+            <button
+              type="button"
+              class="alert-close"
+              (click)="needsRepairNotice.set(false)"
+              aria-label="Cerrar aviso"
+            >
+              ×
+            </button>
+          </div>
         </div>
       }
 
@@ -684,6 +722,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private readonly lessonApi = inject(LessonApiService);
   private readonly mascot = inject(MascotService);
   private readonly interop = inject(PdfAnnotationInteropService);
+  private readonly pdfRepair = inject(PdfRepairService);
   readonly pdfSettings = inject(PdfSettingsService);
   private readonly ngZone = inject(NgZone);
 
@@ -705,6 +744,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly pdfLoaded = signal(false);
   readonly loadingPdf = signal(false);
   readonly interopBusy = signal(false);
+  readonly repairBusy = signal(false);
+  readonly needsRepairNotice = signal(false);
   readonly canWriteDirect = signal(false);
   readonly needsPermissionHandle = signal<NodariaFileSystemFileHandle | null>(null);
   readonly unsavedPdfChanges = signal(0);
@@ -826,6 +867,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       if (this.loadedBlockId !== this.block.id) {
         this.loadedBlockId = this.block.id;
         this.autoImportedPages.clear();
+        this.touchedPages.clear();
+        this.needsRepairNotice.set(false);
         this.unsavedPdfChanges.set(0);
         const initialPage = Math.max(
           1,
@@ -1108,11 +1151,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         return;
       }
 
-      const updatedBlob = await this.interop.exportPdfWithAnnotations(
-        sourceBlob,
-        this.annotations(),
-        Array.from(this.touchedPages),
-      );
+      const { blob: updatedBlob, usedFallback } =
+        await this.interop.exportPdfWithAnnotations(
+          sourceBlob,
+          this.annotations(),
+          Array.from(this.touchedPages),
+        );
+
+      if (usedFallback) {
+        this.needsRepairNotice.set(true);
+      }
 
       if (writeDirect && this.activeFileHandle) {
         await this.pdfStorage.writeBlobToHandle(this.activeFileHandle, updatedBlob);
@@ -1137,6 +1185,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
 
       this.unsavedPdfChanges.set(0);
+      this.touchedPages.clear();
       this.infoMessage.set(
         `Copia "${baseName}-nodaria.pdf" descargada con tus anotaciones, resaltados y subrayados compatibles con otros lectores de PDF.`,
       );
@@ -1178,6 +1227,119 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       }
     } finally {
       this.interopBusy.set(false);
+    }
+  }
+
+  async repairPdfCopy(): Promise<void> {
+    if (!this.pdfLoaded() || this.repairBusy() || this.interopBusy()) {
+      return;
+    }
+
+    this.errorMessage.set(null);
+    this.offerDownloadFallback.set(false);
+    this.infoMessage.set(null);
+
+    const baseName = this.pdfContent().fileName.replace(/\.pdf$/i, '');
+    const suggestedName = `${baseName}-reparado.pdf`;
+
+    // Ask where to save FIRST (inside the user click gesture) when the browser supports Save File Picker
+    let saveHandle: NodariaFileSystemFileHandle | null = null;
+    if (this.pdfStorage.supportsSaveFilePicker()) {
+      try {
+        saveHandle = await this.pdfStorage.pickSavePdfHandle(suggestedName);
+        if (!saveHandle) {
+          return; // User cancelled save dialog
+        }
+      } catch (err) {
+        console.error('Error al elegir ubicación de copia reparada:', err);
+        this.errorMessage.set('No se pudo abrir el selector para guardar la copia reparada.');
+        return;
+      }
+    }
+
+    this.repairBusy.set(true);
+
+    try {
+      const sourceBlob = await this.getLiveSourceBlob();
+      if (!sourceBlob) {
+        this.errorMessage.set(
+          'Vuelve a conectar el archivo PDF desde tu equipo antes de repararlo.',
+        );
+        return;
+      }
+
+      // 1. Structural repair in browser (rebuilds clean xref & fixes damaged objects, keeps OCR text)
+      const structurallyRepaired = await this.pdfRepair.repairPdfBlob(sourceBlob);
+
+      // 2. Re-embed all current Nodaria annotations cleanly onto the repaired PDF
+      const { blob: finalRepairedBlob } = await this.interop.exportPdfWithAnnotations(
+        structurallyRepaired,
+        this.annotations(),
+      );
+
+      if (saveHandle) {
+        await this.pdfStorage.writeBlobToHandle(saveHandle, finalRepairedBlob);
+
+        const repairedFile = await saveHandle.getFile();
+        this.activeFileHandle = saveHandle;
+        this.canWriteDirect.set(true);
+        this.needsRepairNotice.set(false);
+        this.unsavedPdfChanges.set(0);
+        this.touchedPages.clear();
+
+        const newFingerprint = await this.openPdfBlob(repairedFile, false);
+        const content = this.pdfContent();
+        const nextFileKey = this.pdfStorage.buildFileKey(repairedFile, newFingerprint);
+
+        await this.pdfStorage.saveFileHandle(
+          nextFileKey,
+          saveHandle,
+          repairedFile,
+          newFingerprint ?? content.pdfFingerprint,
+        );
+
+        this.persistBlockMetadata(
+          this.totalPages(),
+          this.currentPage(),
+          newFingerprint ?? content.pdfFingerprint,
+          repairedFile.name,
+          nextFileKey,
+        );
+
+        this.infoMessage.set(
+          `Copia reparada "${repairedFile.name}" creada y conectada en esta lección con todas tus anotaciones y resaltados. Ya puedes editarla sin problemas en otros lectores de PDF.`,
+        );
+        this.mascot.showMessage(
+          '¡Copia reparada lista y conectada! Tus anotaciones y nodos siguen intactos.',
+          'happy',
+        );
+        return;
+      }
+
+      // Fallback for browsers without Save File Picker: download repaired copy
+      const downloadUrl = URL.createObjectURL(finalRepairedBlob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = suggestedName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
+
+      this.needsRepairNotice.set(false);
+      this.unsavedPdfChanges.set(0);
+      this.touchedPages.clear();
+      this.infoMessage.set(
+        `Copia reparada "${suggestedName}" descargada con todas tus anotaciones y resaltados. Pulsa "Revincular archivo" para abrir esta versión reparada aquí.`,
+      );
+      this.mascot.showMessage('¡Copia reparada descargada!', 'happy');
+    } catch (err) {
+      console.error('Error al reparar el PDF:', err);
+      this.errorMessage.set(
+        'No se pudo reparar automáticamente este documento PDF. Tus anotaciones y nodos siguen guardados en Nodaria.',
+      );
+    } finally {
+      this.repairBusy.set(false);
     }
   }
 
@@ -1966,19 +2128,27 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     totalPages: number,
     lastPage: number,
     pdfFingerprint?: string,
+    fileName?: string,
+    fileKey?: string,
   ): void {
     const content = this.pdfContent();
     const nextFingerprint = pdfFingerprint ?? content.pdfFingerprint;
+    const nextFileName = fileName ?? content.fileName;
+    const nextFileKey = fileKey ?? content.fileKey;
     if (
       content.totalPages === totalPages &&
       content.lastPage === lastPage &&
-      content.pdfFingerprint === nextFingerprint
+      content.pdfFingerprint === nextFingerprint &&
+      content.fileName === nextFileName &&
+      content.fileKey === nextFileKey
     ) {
       return;
     }
 
     const updatedContent: PdfDocumentContent = {
       ...content,
+      fileName: nextFileName,
+      fileKey: nextFileKey,
       ...(nextFingerprint ? { pdfFingerprint: nextFingerprint } : {}),
       totalPages,
       lastPage,

@@ -106,6 +106,12 @@
   border-bottom: 1px solid var(--accent-emerald);
 }
 
+.pdf-alert-warning {
+  background-color: var(--warning-bg);
+  color: var(--warning-text);
+  border-bottom: 1px solid var(--border-strong);
+}
+
 .alert-actions {
   display: inline-flex;
   align-items: center;

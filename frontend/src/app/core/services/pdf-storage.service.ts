@@ -68,6 +68,52 @@ export class PdfStorageService {
     );
   }
 
+  supportsSaveFilePicker(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      typeof (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker ===
+        'function'
+    );
+  }
+
+  async pickSavePdfHandle(
+    suggestedName: string,
+  ): Promise<NodariaFileSystemFileHandle | null> {
+    if (!this.supportsSaveFilePicker()) {
+      return null;
+    }
+
+    const savePicker = (
+      window as unknown as {
+        showSaveFilePicker: (options?: {
+          suggestedName?: string;
+          types?: Array<{
+            description?: string;
+            accept: Record<string, string[]>;
+          }>;
+        }) => Promise<NodariaFileSystemFileHandle>;
+      }
+    ).showSaveFilePicker;
+
+    try {
+      const handle = await savePicker({
+        suggestedName,
+        types: [
+          {
+            description: 'Documento PDF',
+            accept: { 'application/pdf': ['.pdf'] },
+          },
+        ],
+      });
+      return handle ?? null;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   buildFileKey(file: File, pdfFingerprint?: string): string {
     if (pdfFingerprint) {
       return `pdf://${pdfFingerprint}`;
