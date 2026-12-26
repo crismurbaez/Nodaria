@@ -18,6 +18,7 @@ export interface PdfDocumentContent {
   title?: string;
   fileName: string;
   fileKey: string;
+  pdfFingerprint?: string;
   totalPages: number;
   lastPage: number;
 }

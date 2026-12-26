@@ -73,7 +73,7 @@ interface AttemptFeedback {
                 id="cp-answer"
                 class="textarea"
                 rows="3"
-                placeholder="Escribí tu respuesta con tus palabras..."
+                placeholder="Escribe tu respuesta con tus palabras…"
                 [disabled]="feedback() !== null"
                 [ngModel]="answerText()"
                 (ngModelChange)="answerText.set($event)"
@@ -112,7 +112,8 @@ interface AttemptFeedback {
 
               @if (fb.offlineFallback) {
                 <p class="offline-note">
-                  Aviso: no se pudo registrar el intento en el servidor, pero podés continuar estudiando.
+                  Aviso: no se pudo guardar tu respuesta por falta de conexión, pero puedes
+                  continuar estudiando.
                 </p>
               }
             </div>

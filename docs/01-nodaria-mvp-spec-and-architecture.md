@@ -88,12 +88,14 @@ Este documento define el **MVP Core (Fase 1)** de **Nodaria**, una aplicación w
   - Puedo seleccionar texto en `textLayer` (modo **Texto**) o arrastrar un rectángulo sobre diagramas/ilustraciones (modo **Caja / Diagrama**) generando coordenadas normalizadas `rectsJson` (`0..1`) y guardando `pageNumber` y `selectedText` opcional en `POST /api/blocks/:blockId/annotations`.
   - La bandeja de anotaciones se ubica debajo del visor (colapsable) para no restar ancho horizontal al PDF y permite editar notas, eliminar marcas o convertirlas en nodos conceptuales.
 
-### HU-08: Interoperabilidad bidireccional de anotaciones con otros visores de PDF
-- **Historia:** Como usuario de Nodaria, quiero que los resaltados, subrayados y notas hechos en otros programas de PDF (Adobe Acrobat, Edge, Chrome, Preview, Foxit, etc.) sean interpretados por Nodaria, y que las marcas creadas en Nodaria puedan exportarse dentro del PDF para abrirlas en otros programas.
+### HU-08: Interoperabilidad bidireccional, identidad por `pdfFingerprint` y ajustes configurables de PDF
+- **Historia:** Como usuario de Nodaria (que usa principalmente Chrome y ocasionalmente Firefox), quiero que los resaltados, subrayados y notas hechos en otros programas de PDF sean detectados automáticamente por Nodaria, poder guardar mis marcas directamente en el mismo PDF (o exportar copia según mi navegador/preferencia) sin perder vínculos de nodos al revincular o volver a cargar el libro, y configurar estas preferencias con explicaciones claras.
 - **Criterios de aceptación:**
-  - Al renderizar páginas de un PDF, Nodaria detecta anotaciones estándar incrustadas (`Highlight`, `Underline`, `Squiggly`, `Text`, `FreeText`, `Square`), las convierte a coordenadas normalizadas `0..1` y las muestra sobre la página sin duplicar las ya importadas.
-  - Puedo importar una marca individual (o todas las marcas del documento con **"Importar marcas PDF"**) a PostgreSQL para editarlas o vincularlas a la red conceptual.
-  - Mediante **"Exportar PDF"**, Nodaria incrusta localmente con `pdf-lib` todas sus anotaciones en una copia descargable del PDF usando diccionarios estándar ISO 32000 (`/Highlight`, `/Underline`, `/Text` con `/QuadPoints`, `/Rect`, `/C`, `/F 4` y `/Contents` UTF-16BE con tildes/eñes), preservando las marcas existentes y permitiendo abrirlo en cualquier lector PDF externo.
+  - **Identidad estable (`pdfFingerprint`):** los bloques `pdf_document` y los nodos conceptuales guardan la huella interna del PDF (`pdfFingerprint` / `sourcePdfFingerprint`), independiente del tamaño del archivo. Si se borra un bloque PDF y se vuelve a cargar el mismo libro (incluso tras editarlo en Edge/Acrobat), los nodos conceptuales huérfanos se reconectan automáticamente.
+  - **Revincular sin perder datos:** existe un botón **Revincular archivo** separado de **Eliminar bloque** (el cual pide confirmación explícita) para cambiar o reautorizar el PDF local sin borrar anotaciones ni nodos.
+  - **Lectura automática y `/NM` sin duplicados:** al abrir páginas, Nodaria detecta anotaciones estándar incrustadas (`Highlight`, `Underline`, `Squiggly`, `Text`, `FreeText`, `Square`), las convierte a `0..1` y (si la auto-importación está activa) las importa sin duplicados usando `externalUid` (`/NM`).
+  - **Guardado directo sobre el PDF (Chrome/Edge) o copia descargable (Firefox/Safari):** en Chrome/Edge, al abrir el PDF con **File System Access API** (0 MB duplicados en IndexedDB), **Guardar en PDF (`Ctrl+S`)** reescribe limpiamente las anotaciones propias (`nodaria-*` vía `/NM`) preservando las de otros lectores. En Firefox/Safari (o si el usuario elige no tocar el original), descarga `<nombre>-nodaria.pdf` con diccionarios ISO 32000 (`/Highlight`, `/Underline`, `/Text`, `/QuadPoints`, `/Contents` UTF-16BE).
+  - **Panel de Ajustes PDF adaptado al navegador:** desde **⚙ Ajustes PDF** en la barra superior, el usuario ve qué admite su navegador actual (Chrome/Edge vs Firefox/Safari) y puede configurar con explicaciones sencillas: (1) guardar sobre el archivo original vs descargar copia, (2) auto-importar marcas externas vs importar manualmente, y (3) modo híbrido (PostgreSQL + PDF) vs solo archivo PDF (solo nodos en PostgreSQL).
 
 ### HU-09: Construir una red conceptual interactiva vinculada al PDF
 - **Historia:** Como usuario de Nodaria, quiero crear nodos conceptuales directamente desde mis selecciones o anotaciones del PDF, conectarlos con etiquetas de relación y hacer clic en un nodo para volver al instante a la página exacta del PDF donde nació el concepto.
@@ -103,11 +105,12 @@ Este documento define el **MVP Core (Fase 1)** de **Nodaria**, una aplicación w
   - Puedo arrastrar nodos para persistir `posX` y `posY` (`PATCH /api/nodes/:nodeId`), editar `label` y `summary`, crear aristas con `relationLabel` (`POST /api/lessons/:lessonId/edges`) y eliminar nodos/aristas (`ON DELETE CASCADE` en aristas; `ON DELETE SET NULL` si se borra una anotación origen).
   - Al hacer clic en un nodo con `sourcePageNumber`, el visor de PDF salta automáticamente a esa página exacta.
 
-### HU-10: Tema claro/oscuro, identidad visual y distribución optimizada para lectura
-- **Historia:** Como usuario de Nodaria, quiero una interfaz limpia con modo claro pergamino y modo oscuro pizarra, donde la gestión de lecciones esté en la parte superior y no robe espacio lateral al visor de estudio.
+### HU-10: Tema claro/oscuro, barra superior unificada responsive y lenguaje claro en español neutro
+- **Historia:** Como usuario de Nodaria, quiero una interfaz limpia en español neutro y lenguaje sencillo (sin tecnicismos ni nombres de programas externos), con modo claro pergamino y modo oscuro pizarra, y todas las acciones generales accesibles desde una barra superior responsive para aprovechar al máximo el espacio de estudio.
 - **Criterios de aceptación:**
-  - La barra de lecciones y el formulario **+ Nueva lección** se ubican en la parte superior a ancho completo (sin barra lateral fija).
-  - Existe un toggle **Modo claro / Modo oscuro** en la barra superior que aplica `data-theme="light" | "dark"` en `<html>`, persiste en `localStorage` (`nodaria_theme`) y usa la paleta marfil/pergamino (`#F6F1E7`, `#FFFCF5`) en claro y pizarra (`#141923`, `#1D2432`) en oscuro.
+  - Todas las acciones generales (**Lecciones**, **+ Nueva lección**, **+ PDF local**, **+ Video YouTube**, **+ Texto**, **⚙ Ajustes PDF**, **Mostrar mascota** y **Modo oscuro / Modo claro**) se encuentran en la barra superior fija (`topbar`), que se adapta de forma responsive (con menú desplegable **`☰ Acciones`** en pantallas pequeñas).
+  - Todos los textos visibles de la interfaz están redactados en **español neutro**, sin jerga técnica (sin mencionar bases de datos, almacenamiento interno ni protocolos), sin nombres de navegadores o programas externos, y usando **"anotaciones, resaltados y subrayados"** en lugar de "marcas".
+  - El toggle **Modo claro / Modo oscuro** aplica `data-theme="light" | "dark"` en `<html>`, persiste en `localStorage` (`nodaria_theme`) y usa la paleta marfil/pergamino (`#F6F1E7`, `#FFFCF5`) en claro y pizarra (`#141923`, `#1D2432`) en oscuro.
   - En `@media print` siempre se fuerza fondo blanco y texto oscuro para ahorrar tinta.
 
 ---

@@ -29,6 +29,14 @@
   line-height: 1.25;
 }
 
+.pdf-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.15rem;
+}
+
 .pdf-filename {
   font-size: 0.76rem;
   color: var(--text-muted);
@@ -127,6 +135,13 @@
 .file-picker-btn {
   display: inline-flex;
   cursor: pointer;
+}
+
+.relink-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.55rem;
 }
 
 /* Full-width responsive PDF container */

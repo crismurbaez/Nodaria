@@ -118,12 +118,25 @@ blockAnnotationsRouter.post(
     const noteText = parseOptionalNullableString(req.body.noteText, 'noteText') ?? null;
     const selectedText =
       parseOptionalNullableString(req.body.selectedText, 'selectedText') ?? null;
+    const externalUid =
+      parseOptionalNullableString(req.body.externalUid, 'externalUid', 120) ?? null;
 
     if (annotationType === 'note' && !noteText) {
       throw new HttpError(
         400,
         'noteText es obligatorio cuando annotationType es "note".',
       );
+    }
+
+    // Idempotent deduplication by externalUid (/NM) within the same block
+    if (externalUid) {
+      const existingByUid = await prisma.textAnnotation.findFirst({
+        where: { blockId, externalUid },
+      });
+      if (existingByUid) {
+        res.status(200).json(serializeAnnotation(existingByUid));
+        return;
+      }
     }
 
     const owner = await getOwnerUser();
@@ -189,6 +202,7 @@ blockAnnotationsRouter.post(
         pageNumber,
         rectsJson: rects as unknown as Prisma.InputJsonValue,
         selectedText,
+        externalUid,
         noteText,
       },
     });
@@ -238,6 +252,11 @@ annotationsRouter.patch(
         ? (parseOptionalNullableString(req.body.selectedText, 'selectedText') ?? null)
         : existing.selectedText;
 
+    const nextExternalUid =
+      req.body.externalUid !== undefined
+        ? (parseOptionalNullableString(req.body.externalUid, 'externalUid', 120) ?? null)
+        : existing.externalUid;
+
     if (nextType === 'note' && !nextNoteText) {
       throw new HttpError(
         400,
@@ -250,6 +269,7 @@ annotationsRouter.patch(
       colorHex: nextColor,
       noteText: nextNoteText,
       selectedText: nextSelectedText,
+      externalUid: nextExternalUid,
     };
 
     if (existing.block.type === 'pdf_document') {

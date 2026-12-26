@@ -6,6 +6,7 @@ export interface ConceptNode {
   sourceBlockId: string | null;
   sourceAnnotationId: string | null;
   sourcePageNumber: number | null;
+  sourcePdfFingerprint?: string | null;
   posX: number | null;
   posY: number | null;
   createdAt?: string;
@@ -32,6 +33,7 @@ export interface CreateNodePayload {
   sourceBlockId?: string | null;
   sourceAnnotationId?: string | null;
   sourcePageNumber?: number | null;
+  sourcePdfFingerprint?: string | null;
   posX?: number | null;
   posY?: number | null;
 }

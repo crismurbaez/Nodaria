@@ -50,8 +50,10 @@ Este documento cierra la especificación del **MVP Core (Fase 1)** de **Nodaria*
 - [ ] Verificar que el visor ocupa todo el ancho disponible, se adapta al redimensionar la ventana y alterna correctamente entre **1 página** y **2 páginas**.
 - [ ] Navegar a la página `49`, recargar (`F5`) y confirmar que reabre automáticamente en la página `49`.
 - [ ] Crear resaltado, subrayado y nota en modo **Texto** y un recuadro sobre un diagrama en modo **Caja / Diagrama**; cambiar el zoom y comprobar que los recuadros permanecen alineados.
-- [ ] **Interoperabilidad externa → Nodaria:** abrir un PDF previamente resaltado/anotado en Acrobat, Edge, Chrome o Preview, verificar que Nodaria muestra esas marcas y que **Importar marcas PDF** las guarda en PostgreSQL sin duplicarlas.
-- [ ] **Interoperabilidad Nodaria → otros visores:** pulsar **Exportar PDF**, abrir el archivo `<nombre>-nodaria.pdf` descargado en Edge/Chrome/Acrobat y verificar que los resaltados, subrayados y notas con tildes se muestran en sus posiciones exactas.
+- [ ] **Interoperabilidad externa → Nodaria:** abrir un PDF previamente resaltado/anotado en Acrobat, Edge, Chrome o Preview; con auto-importación activa confirmar que Nodaria importa esas marcas sin duplicarlas (`externalUid`), y con auto-importación desactivada confirmar que las muestra con borde punteado y permite importarlas manualmente.
+- [ ] **Interoperabilidad Nodaria → otros visores:** en **Chrome/Edge**, pulsar **Guardar en PDF (`Ctrl+S`)** y verificar que las marcas se escriben sobre el mismo archivo en disco (y al editar/borrar una marca y volver a guardar, no se duplican gracias a `/NM`). En **Firefox** (o en modo copia), verificar que **Exportar copia PDF** descarga `<nombre>-nodaria.pdf` legible en Edge/Chrome/Acrobat con tildes intactas.
+- [ ] **Revinculación y reconexión por `pdfFingerprint`:** probar **Revincular archivo** confirmando que no borra notas ni nodos; probar eliminar el bloque PDF y volver a agregar el mismo libro confirmando que los nodos conceptuales previos se reconectan automáticamente al nuevo bloque y vuelven a saltar a su `sourcePageNumber`.
+- [ ] **Ajustes PDF (`⚙ Ajustes PDF`):** abrir el modal desde la barra superior en Chrome y en Firefox, verificar el aviso específico del navegador detectado y probar las 3 opciones (escritura directa vs copia, auto-importación vs manual, híbrido vs solo PDF).
 
 ### 2.7 Red Conceptual Interactiva (HU-09)
 - [ ] Confirmar que el panel de **Red Conceptual** aparece debajo del visor de PDF a ancho completo.
@@ -59,8 +61,9 @@ Este documento cierra la especificación del **MVP Core (Fase 1)** de **Nodaria*
 - [ ] Navegar el PDF a la página `1`, hacer clic en el nodo vinculado a la página `49` y confirmar que el visor salta automáticamente a la página `49`.
 - [ ] Eliminar la anotación origen y confirmar que el nodo permanece intacto (`ON DELETE SET NULL`), y eliminar un nodo para confirmar que sus aristas desaparecen (`ON DELETE CASCADE`).
 
-### 2.8 Layout y Tema Claro/Oscuro (HU-10)
-- [ ] Verificar que la barra de lecciones y **+ Nueva lección** están arriba del todo (sin columna lateral).
+### 2.8 Barra Superior Unificada, Lenguaje de UI y Tema Claro/Oscuro (HU-10)
+- [ ] Verificar que **Lecciones**, **+ Nueva lección**, **+ PDF local**, **+ Video YouTube**, **+ Texto**, **⚙ Ajustes PDF** y **Modo oscuro / Modo claro** están todos en la barra superior fija y colapsan limpiamente bajo **`☰ Acciones`** al reducir el ancho de la ventana.
+- [ ] Revisar que todos los textos visibles (incluyendo **⚙ Ajustes PDF**, avisos de la mascota y mensajes de error) estén en **español neutro**, sin jerga técnica, sin nombres de navegadores o programas externos y hablando de **"anotaciones y resaltados"**.
 - [ ] Alternar **Modo oscuro / Modo claro**, recargar (`F5`) y verificar persistencia en `localStorage` (`nodaria_theme`).
 - [ ] Abrir vista previa de impresión estando en modo oscuro y confirmar que `@media print` imprime con fondo blanco y texto oscuro.
 

@@ -20,6 +20,7 @@ export interface PdfDocumentContent {
   title?: string;
   fileName: string;
   fileKey: string;
+  pdfFingerprint?: string;
   totalPages: number;
   lastPage: number;
 }
@@ -338,10 +339,18 @@ export function validateBlockContent(
       );
     }
 
+    const pdfFingerprint =
+      parseOptionalNullableString(
+        contentJson.pdfFingerprint,
+        'contentJson.pdfFingerprint',
+        120,
+      ) ?? undefined;
+
     return {
       ...(title !== undefined ? { title } : {}),
       fileName,
       fileKey,
+      ...(pdfFingerprint !== undefined ? { pdfFingerprint } : {}),
       totalPages,
       lastPage,
     };

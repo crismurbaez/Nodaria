@@ -77,13 +77,19 @@ lessonGraphRouter.post(
       null;
     let sourcePageNumber =
       parseOptionalNullableInt(req.body.sourcePageNumber, 'sourcePageNumber', 1) ?? null;
+    let sourcePdfFingerprint =
+      parseOptionalNullableString(
+        req.body.sourcePdfFingerprint,
+        'sourcePdfFingerprint',
+        120,
+      ) ?? null;
     const posX = parseOptionalNullableFloat(req.body.posX, 'posX') ?? null;
     const posY = parseOptionalNullableFloat(req.body.posY, 'posY') ?? null;
 
     if (sourceBlockId !== null) {
       const block = await prisma.lessonBlock.findUnique({
         where: { id: sourceBlockId },
-        select: { id: true, lessonId: true },
+        select: { id: true, lessonId: true, type: true, contentJson: true },
       });
       if (!block) {
         throw new HttpError(404, 'sourceBlockId no encontrado.');
@@ -94,6 +100,15 @@ lessonGraphRouter.post(
           'sourceBlockId no pertenece a la lección indicada.',
         );
       }
+      if (
+        sourcePdfFingerprint === null &&
+        block.type === 'pdf_document' &&
+        isPlainObject(block.contentJson) &&
+        typeof block.contentJson.pdfFingerprint === 'string' &&
+        block.contentJson.pdfFingerprint.trim().length > 0
+      ) {
+        sourcePdfFingerprint = block.contentJson.pdfFingerprint.trim();
+      }
     }
 
     if (sourceAnnotationId !== null) {
@@ -101,7 +116,7 @@ lessonGraphRouter.post(
         where: { id: sourceAnnotationId },
         include: {
           block: {
-            select: { id: true, lessonId: true },
+            select: { id: true, lessonId: true, type: true, contentJson: true },
           },
         },
       });
@@ -126,6 +141,15 @@ lessonGraphRouter.post(
       if (sourcePageNumber === null && annotation.pageNumber !== null) {
         sourcePageNumber = annotation.pageNumber;
       }
+      if (
+        sourcePdfFingerprint === null &&
+        annotation.block.type === 'pdf_document' &&
+        isPlainObject(annotation.block.contentJson) &&
+        typeof annotation.block.contentJson.pdfFingerprint === 'string' &&
+        annotation.block.contentJson.pdfFingerprint.trim().length > 0
+      ) {
+        sourcePdfFingerprint = annotation.block.contentJson.pdfFingerprint.trim();
+      }
     }
 
     const created = await prisma.conceptNode.create({
@@ -136,6 +160,7 @@ lessonGraphRouter.post(
         sourceBlockId,
         sourceAnnotationId,
         sourcePageNumber,
+        sourcePdfFingerprint,
         posX,
         posY,
       },

@@ -1,14 +1,21 @@
 import { CommonModule } from '@angular/common';
-import { Component, inject } from '@angular/core';
+import { Component, HostListener, inject, signal } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
+import { LessonSummary } from './core/models/lesson.model';
+import { LessonApiService } from './core/services/lesson-api.service';
 import { MascotService } from './core/services/mascot.service';
 import { ThemeService } from './core/services/theme.service';
+import {
+  AddBlockMode,
+  WorkspaceStateService,
+} from './core/services/workspace-state.service';
 import { MascotWidgetComponent } from './shared/mascot-widget/mascot-widget.component';
+import { PdfSettingsModalComponent } from './shared/pdf-settings-modal/pdf-settings-modal.component';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, RouterOutlet, MascotWidgetComponent],
+  imports: [CommonModule, RouterOutlet, MascotWidgetComponent, PdfSettingsModalComponent],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
 })
@@ -16,4 +23,72 @@ export class AppComponent {
   readonly title = 'Nodaria';
   readonly themeService = inject(ThemeService);
   readonly mascotService = inject(MascotService);
+  readonly workspace = inject(WorkspaceStateService);
+  private readonly lessonApi = inject(LessonApiService);
+
+  readonly showPdfSettings = signal(false);
+  readonly showLessonsMenu = signal(false);
+  readonly mobileMenuOpen = signal(false);
+
+  @HostListener('document:click')
+  onDocumentClick(): void {
+    if (this.showLessonsMenu()) {
+      this.showLessonsMenu.set(false);
+    }
+  }
+
+  toggleLessonsMenu(event: Event): void {
+    event.stopPropagation();
+    this.showLessonsMenu.set(!this.showLessonsMenu());
+  }
+
+  selectLesson(id: string): void {
+    this.workspace.openLesson(id);
+    this.showLessonsMenu.set(false);
+    this.mobileMenuOpen.set(false);
+  }
+
+  onToggleCreateLesson(): void {
+    this.workspace.toggleCreateLesson();
+    this.showLessonsMenu.set(false);
+    this.mobileMenuOpen.set(false);
+  }
+
+  onToggleAddBlock(mode: Exclude<AddBlockMode, null>): void {
+    this.workspace.toggleAddBlock(mode);
+    this.showLessonsMenu.set(false);
+    this.mobileMenuOpen.set(false);
+  }
+
+  openSettings(): void {
+    this.showPdfSettings.set(true);
+    this.showLessonsMenu.set(false);
+    this.mobileMenuOpen.set(false);
+  }
+
+  deleteLessonFromMenu(item: LessonSummary, event: Event): void {
+    event.stopPropagation();
+    const confirmed = window.confirm(
+      `¿Seguro que quieres eliminar la lección "${item.title}" y todo su contenido?`,
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    this.lessonApi.deleteLesson(item.id).subscribe({
+      next: () => {
+        const remaining = this.workspace.lessons().filter((l) => l.id !== item.id);
+        this.workspace.setLessons(remaining);
+        if (this.workspace.activeLesson()?.id === item.id) {
+          this.workspace.setActiveLesson(null);
+          if (remaining.length > 0) {
+            this.workspace.openLesson(remaining[0].id);
+          }
+        }
+      },
+      error: () => {
+        this.workspace.errorBanner.set('No se pudo eliminar la lección.');
+      },
+    });
+  }
 }

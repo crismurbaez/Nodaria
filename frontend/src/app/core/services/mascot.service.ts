@@ -23,7 +23,11 @@ export class MascotService {
   syncFromBackend(): void {
     this.preferenceApi.getPreferences().subscribe({
       next: (pref) => {
-        if (pref.mascotMode === 'active' || pref.mascotMode === 'muted' || pref.mascotMode === 'hidden') {
+        if (
+          pref.mascotMode === 'active' ||
+          pref.mascotMode === 'muted' ||
+          pref.mascotMode === 'hidden'
+        ) {
           this.mode.set(pref.mascotMode);
           this.saveLocalMode(pref.mascotMode);
           if (pref.mascotMode !== 'active') {
@@ -32,7 +36,7 @@ export class MascotService {
         }
       },
       error: () => {
-        // Fallback silently to localStorage value
+        // Fallback silently to saved local preference
       },
     });
   }
@@ -81,11 +85,11 @@ export class MascotService {
   }
 
   onLessonLoaded(title: string): void {
-    this.showMessage(`Enfocate en "${title}". ¡Buen ritmo de estudio!`, 'curious');
+    this.showMessage(`Enfócate en "${title}". ¡Buen ritmo de estudio!`, 'curious');
   }
 
   onPdfLinked(fileName: string): void {
-    this.showMessage(`PDF "${fileName}" listo para anotar página por página.`, 'happy');
+    this.showMessage(`Documento "${fileName}" listo para leer y anotar.`, 'happy');
   }
 
   onAnnotationSaved(type: AnnotationType): void {
@@ -94,7 +98,7 @@ export class MascotService {
         ? 'Resaltado guardado.'
         : type === 'underline'
           ? 'Subrayado guardado.'
-          : 'Nota guardada.';
+          : 'Anotación guardada.';
     this.showMessage(`${label} Excelente síntesis.`, 'happy');
   }
 
@@ -103,21 +107,21 @@ export class MascotService {
   }
 
   onEdgeCreated(): void {
-    this.showMessage('¡Conexión conceptual creada! Unir ideas fija el aprendizaje.', 'happy');
+    this.showMessage('¡Conexión conceptual creada! Unir ideas refuerza el aprendizaje.', 'happy');
   }
 
   onCheckpointAnswered(isCorrect: boolean | null): void {
     if (isCorrect === true) {
-      this.showMessage('¡Respuesta correcta! Seguí así.', 'happy');
+      this.showMessage('¡Respuesta correcta! Sigue así.', 'happy');
     } else if (isCorrect === false) {
-      this.showMessage('Buen intento: revisá la explicación y seguí adelante.', 'encourage');
+      this.showMessage('Buen intento: revisa la explicación y continúa.', 'encourage');
     } else {
       this.showMessage('Respuesta registrada. ¡Buena reflexión!', 'curious');
     }
   }
 
   onPrintTriggered(): void {
-    this.showMessage('Preparando versión limpia para impresión o PDF.', 'curious');
+    this.showMessage('Preparando tu documento actualizado.', 'curious');
   }
 
   private readLocalMode(): MascotMode {

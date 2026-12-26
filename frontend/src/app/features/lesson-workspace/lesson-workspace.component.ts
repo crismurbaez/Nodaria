@@ -4,15 +4,21 @@ import { FormsModule } from '@angular/forms';
 import * as pdfjsLib from 'pdfjs-dist';
 import { TextAnnotation } from '../../core/models/annotation.model';
 import {
+  BlockType,
   LessonBlock,
   PdfDocumentContent,
   RichTextContent,
 } from '../../core/models/block.model';
 import { VideoCheckpoint } from '../../core/models/checkpoint.model';
-import { Lesson, LessonSummary } from '../../core/models/lesson.model';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { MascotService } from '../../core/services/mascot.service';
-import { PdfStorageService } from '../../core/services/pdf-storage.service';
+import { PdfAnnotationInteropService } from '../../core/services/pdf-annotation-interop.service';
+import { PdfSettingsService } from '../../core/services/pdf-settings.service';
+import {
+  NodariaFileSystemFileHandle,
+  PdfStorageService,
+} from '../../core/services/pdf-storage.service';
+import { WorkspaceStateService } from '../../core/services/workspace-state.service';
 import { ConceptGraphComponent } from '../concept-graph/concept-graph.component';
 import { YoutubePlayerComponent } from '../interactive-video/youtube-player.component';
 import { extractYoutubeVideoId } from '../interactive-video/youtube.util';
@@ -33,58 +39,34 @@ import {
   ],
   template: `
     <div class="workspace-shell">
-      <!-- Top Bar: Lessons Navigation & Creation (Full Width) -->
-      <section class="lessons-topbar card no-print">
-        <div class="lessons-topbar-row">
-          <div class="lessons-picker">
-            <span class="lessons-label">Lecciones</span>
-
-            @if (loadingList()) {
-              <span class="topbar-hint">Cargando lecciones…</span>
-            } @else if (lessons().length === 0) {
-              <span class="topbar-hint">Todavía no hay lecciones creadas.</span>
-            } @else {
-              <div class="lesson-pills">
-                @for (item of lessons(); track item.id) {
-                  <div
-                    class="lesson-pill"
-                    [class.active]="activeLesson()?.id === item.id"
-                    (click)="openLesson(item.id)"
-                  >
-                    <span class="lesson-pill-title">{{ item.title }}</span>
-                    @if (item.bookTitle) {
-                      <span class="lesson-pill-meta">
-                        {{ item.bookTitle }}
-                        @if (item.chapterOrder !== null && item.chapterOrder !== undefined) {
-                          · Cap. {{ item.chapterOrder }}
-                        }
-                      </span>
-                    }
-                    <button
-                      type="button"
-                      class="pill-delete-btn"
-                      title="Eliminar lección"
-                      (click)="deleteLesson(item); $event.stopPropagation()"
-                    >
-                      ×
-                    </button>
-                  </div>
-                }
-              </div>
-            }
-          </div>
-
+      @if (workspace.errorBanner()) {
+        <div class="error-banner">
+          <span>{{ workspace.errorBanner() }}</span>
           <button
             type="button"
-            class="btn btn-sm btn-primary create-toggle-btn"
-            (click)="showCreateLesson.set(!showCreateLesson())"
+            class="banner-close"
+            (click)="workspace.errorBanner.set(null)"
+            aria-label="Cerrar aviso"
           >
-            {{ showCreateLesson() ? 'Cerrar formulario' : '+ Nueva lección' }}
+            ×
           </button>
         </div>
+      }
 
-        @if (showCreateLesson()) {
-          <form class="create-lesson-form" (ngSubmit)="createLesson()">
+      <!-- Inline Create Lesson Form (toggled from topbar "+ Nueva lección") -->
+      @if (workspace.showCreateLesson()) {
+        <form class="card action-drawer no-print" (ngSubmit)="createLesson()">
+          <div class="drawer-header">
+            <h3>Crear nueva lección</h3>
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="workspace.showCreateLesson.set(false)"
+            >
+              Cancelar
+            </button>
+          </div>
+          <div class="create-lesson-form">
             <input
               type="text"
               class="input"
@@ -98,7 +80,7 @@ import {
               type="text"
               class="input"
               name="bookTitle"
-              placeholder="Libro (opcional, ej. Grokking Algorithms)"
+              placeholder="Nombre del libro o materia (opcional)"
               [ngModel]="newBookTitle()"
               (ngModelChange)="newBookTitle.set($event)"
             />
@@ -124,38 +106,35 @@ import {
               class="btn btn-sm btn-emerald"
               [disabled]="busy() || !newLessonTitle().trim()"
             >
-              Crear lección
+              Guardar lección
             </button>
-          </form>
-        }
-      </section>
+          </div>
+        </form>
+      }
 
       <!-- Main Full-Width Study Area -->
       <section class="study-main">
-        @if (errorBanner()) {
-          <div class="error-banner">{{ errorBanner() }}</div>
-        }
-
-        @if (loadingLesson()) {
+        @if (workspace.loadingLesson()) {
           <div class="card empty-state">Cargando lección…</div>
-        } @else if (!activeLesson()) {
+        } @else if (!workspace.activeLesson()) {
           <div class="card empty-state">
             <h2>Bienvenido a Nodaria</h2>
             <p>
-              Creá o seleccioná una lección en la barra superior para cargar un PDF anotable a
-              ancho completo, construir tu red conceptual debajo o practicar con videos de YouTube.
+              Crea o elige una lección en la barra superior para abrir un documento PDF, organizar
+              tus ideas en la red conceptual o practicar con videos interactivos.
             </p>
             <button
               type="button"
               class="btn btn-primary"
-              (click)="showCreateLesson.set(true)"
+              (click)="workspace.toggleCreateLesson()"
             >
               Crear mi primera lección
             </button>
           </div>
         } @else {
-          @let lesson = activeLesson()!;
+          @let lesson = workspace.activeLesson()!;
 
+          <!-- Compact Lesson Title Banner (all actions live in the topbar) -->
           <header class="lesson-header card">
             <div class="lesson-header-info">
               @if (lesson.bookTitle) {
@@ -171,62 +150,53 @@ import {
                 <p class="lesson-desc">{{ lesson.description }}</p>
               }
             </div>
-
-            <div class="lesson-header-tools no-print">
-              <button
-                type="button"
-                class="btn btn-sm"
-                [class.btn-primary]="addBlockMode() === 'pdf_document'"
-                (click)="toggleAddBlock('pdf_document')"
-              >
-                + PDF local
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                [class.btn-primary]="addBlockMode() === 'video_interactive'"
-                (click)="toggleAddBlock('video_interactive')"
-              >
-                + Video YouTube
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                [class.btn-primary]="addBlockMode() === 'rich_text'"
-                (click)="toggleAddBlock('rich_text')"
-              >
-                + Texto
-              </button>
-            </div>
           </header>
 
-          <!-- Add Block Inline Forms -->
-          @if (addBlockMode() === 'pdf_document') {
+          <!-- Add Block Inline Drawers (toggled from topbar "+ PDF local", "+ Video YouTube", "+ Texto") -->
+          @if (workspace.addBlockMode() === 'pdf_document') {
             <form class="card add-block-card no-print" (ngSubmit)="submitPdfBlock()">
-              <h3>Agregar documento PDF (IndexedDB local)</h3>
+              <h3>Agregar documento PDF</h3>
               <p class="form-help">
-                El archivo se almacena únicamente en tu navegador (IndexedDB). A PostgreSQL solo se
-                envían los metadatos (<code>fileName</code>, <code>fileKey</code>,
-                <code>totalPages</code>, <code>lastPage</code>).
+                @if (pdfSettings.supportsDirectFileAccess) {
+                  El archivo permanece en tu equipo sin duplicar espacio. Nodaria recordará tu
+                  documento para conservar tus nodos y la última página que leíste.
+                } @else {
+                  El archivo se abrirá directamente desde tu navegador y Nodaria recordará tu
+                  documento para conservar tus nodos y la última página que leíste.
+                }
               </p>
               <div class="add-block-grid">
                 <input
                   type="text"
                   class="input"
                   name="pdfTitle"
-                  placeholder="Título del bloque (opcional)"
+                  placeholder="Título para mostrar (opcional)"
                   [ngModel]="newBlockTitle()"
                   (ngModelChange)="newBlockTitle.set($event)"
                 />
-                <label class="btn file-upload-label">
-                  {{ selectedPdfFile() ? selectedPdfFile()!.name : 'Elegir archivo PDF...' }}
-                  <input
-                    type="file"
-                    accept="application/pdf"
-                    (change)="onPdfFileChosen($event)"
-                    hidden
-                  />
-                </label>
+                @if (pdfStorage.supportsFileSystemAccess()) {
+                  <button
+                    type="button"
+                    class="btn file-upload-label"
+                    (click)="pickPdfDirect()"
+                  >
+                    {{
+                      selectedPdfFile()
+                        ? selectedPdfFile()!.name
+                        : 'Elegir archivo PDF desde tu equipo…'
+                    }}
+                  </button>
+                } @else {
+                  <label class="btn file-upload-label">
+                    {{ selectedPdfFile() ? selectedPdfFile()!.name : 'Elegir archivo PDF…' }}
+                    <input
+                      type="file"
+                      accept="application/pdf"
+                      (change)="onPdfFileChosen($event)"
+                      hidden
+                    />
+                  </label>
+                }
               </div>
               <div class="add-block-actions">
                 <button
@@ -234,18 +204,22 @@ import {
                   class="btn btn-sm btn-emerald"
                   [disabled]="busy() || !selectedPdfFile()"
                 >
-                  {{ busy() ? 'Procesando PDF...' : 'Agregar bloque PDF' }}
+                  {{ busy() ? 'Abriendo documento…' : 'Agregar PDF' }}
                 </button>
-                <button type="button" class="btn btn-sm" (click)="addBlockMode.set(null)">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  (click)="workspace.addBlockMode.set(null)"
+                >
                   Cancelar
                 </button>
               </div>
             </form>
           }
 
-          @if (addBlockMode() === 'video_interactive') {
+          @if (workspace.addBlockMode() === 'video_interactive') {
             <form class="card add-block-card no-print" (ngSubmit)="submitVideoBlock()">
-              <h3>Agregar video interactivo de YouTube</h3>
+              <h3>Agregar video interactivo</h3>
               <div class="add-block-grid">
                 <input
                   type="text"
@@ -259,7 +233,7 @@ import {
                   type="text"
                   class="input"
                   name="youtubeUrl"
-                  placeholder="URL de YouTube (watch?v=, youtu.be/, /embed/, /shorts/) o ID *"
+                  placeholder="Pega aquí el enlace del video de YouTube *"
                   [ngModel]="newYoutubeUrl()"
                   (ngModelChange)="newYoutubeUrl.set($event)"
                   required
@@ -273,21 +247,25 @@ import {
                 >
                   Agregar video
                 </button>
-                <button type="button" class="btn btn-sm" (click)="addBlockMode.set(null)">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  (click)="workspace.addBlockMode.set(null)"
+                >
                   Cancelar
                 </button>
               </div>
             </form>
           }
 
-          @if (addBlockMode() === 'rich_text') {
+          @if (workspace.addBlockMode() === 'rich_text') {
             <form class="card add-block-card no-print" (ngSubmit)="submitRichTextBlock()">
-              <h3>Agregar bloque de texto</h3>
+              <h3>Agregar texto de estudio</h3>
               <input
                 type="text"
                 class="input"
                 name="textTitle"
-                placeholder="Título del bloque (opcional)"
+                placeholder="Título de la sección (opcional)"
                 [ngModel]="newBlockTitle()"
                 (ngModelChange)="newBlockTitle.set($event)"
               />
@@ -295,7 +273,7 @@ import {
                 class="textarea"
                 name="plainText"
                 rows="4"
-                placeholder="Pegá o escribí el contenido de estudio..."
+                placeholder="Pega o escribe aquí el contenido que deseas estudiar…"
                 [ngModel]="newPlainText()"
                 (ngModelChange)="newPlainText.set($event)"
                 required
@@ -308,7 +286,11 @@ import {
                 >
                   Agregar texto
                 </button>
-                <button type="button" class="btn btn-sm" (click)="addBlockMode.set(null)">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  (click)="workspace.addBlockMode.set(null)"
+                >
                   Cancelar
                 </button>
               </div>
@@ -320,22 +302,22 @@ import {
             @if (lesson.blocks.length === 0) {
               <div class="card empty-blocks">
                 <p>
-                  Esta lección todavía no tiene bloques. Usá los botones
+                  Esta lección todavía no tiene contenido. Usa los botones
                   <strong>+ PDF local</strong>, <strong>+ Video YouTube</strong> o
-                  <strong>+ Texto</strong> arriba para empezar.
+                  <strong>+ Texto</strong> en la barra superior para comenzar.
                 </p>
               </div>
             } @else {
               @for (block of lesson.blocks; track block.id) {
                 <div class="block-wrapper" [attr.data-block-id]="block.id">
                   <div class="block-bar no-print">
-                    <span class="block-order">#{{ $index + 1 }} · {{ block.type }}</span>
+                    <span class="block-order">#{{ $index + 1 }} · {{ formatBlockType(block.type) }}</span>
                     <button
                       type="button"
                       class="btn btn-sm btn-danger"
                       (click)="deleteBlock(block)"
                     >
-                      Eliminar bloque
+                      Eliminar sección
                     </button>
                   </div>
 
@@ -376,6 +358,7 @@ import {
             <app-concept-graph
               [lessonId]="lesson.id"
               [pendingNodeDraft]="pendingNodeDraft()"
+              [refreshToken]="graphRefreshToken()"
               (draftConsumed)="pendingNodeDraft.set(null)"
               (jumpToPdfPage)="onJumpToPdfPage($event)"
             />
@@ -388,23 +371,19 @@ import {
 })
 export class LessonWorkspaceComponent implements OnInit {
   private readonly lessonApi = inject(LessonApiService);
-  private readonly pdfStorage = inject(PdfStorageService);
+  readonly workspace = inject(WorkspaceStateService);
+  readonly pdfStorage = inject(PdfStorageService);
+  readonly pdfSettings = inject(PdfSettingsService);
+  private readonly interop = inject(PdfAnnotationInteropService);
   private readonly mascot = inject(MascotService);
 
-  readonly lessons = signal<LessonSummary[]>([]);
-  readonly activeLesson = signal<Lesson | null>(null);
-  readonly loadingList = signal(false);
-  readonly loadingLesson = signal(false);
   readonly busy = signal(false);
-  readonly errorBanner = signal<string | null>(null);
 
-  readonly showCreateLesson = signal(false);
   readonly newLessonTitle = signal('');
   readonly newBookTitle = signal('');
   readonly newChapterOrder = signal<number | null>(null);
   readonly newLessonDesc = signal('');
 
-  readonly addBlockMode = signal<'pdf_document' | 'video_interactive' | 'rich_text' | null>(null);
   readonly newBlockTitle = signal('');
   readonly selectedPdfFile = signal<File | null>(null);
   readonly newYoutubeUrl = signal('');
@@ -414,49 +393,18 @@ export class LessonWorkspaceComponent implements OnInit {
   readonly jumpTargetBlockId = signal<string | null>(null);
   readonly jumpTargetPage = signal<number | null>(null);
   readonly jumpToken = signal(0);
+  readonly graphRefreshToken = signal(0);
+
+  private selectedPdfHandle: NodariaFileSystemFileHandle | null = null;
 
   ngOnInit(): void {
-    this.loadLessons();
+    this.workspace.loadLessons();
   }
 
-  loadLessons(): void {
-    this.loadingList.set(true);
-    this.errorBanner.set(null);
-
-    this.lessonApi.listLessons().subscribe({
-      next: (list) => {
-        this.lessons.set(list);
-        this.loadingList.set(false);
-        if (!this.activeLesson() && list.length > 0) {
-          this.openLesson(list[0].id);
-        }
-      },
-      error: () => {
-        this.errorBanner.set(
-          'No se pudo conectar con el backend (/api/lessons). Verificá que el servidor Express esté encendido.',
-        );
-        this.loadingList.set(false);
-      },
-    });
-  }
-
-  openLesson(idOrSlug: string): void {
-    this.loadingLesson.set(true);
-    this.errorBanner.set(null);
-    this.addBlockMode.set(null);
-    this.pendingNodeDraft.set(null);
-
-    this.lessonApi.getLesson(idOrSlug).subscribe({
-      next: (lesson) => {
-        this.activeLesson.set(lesson);
-        this.loadingLesson.set(false);
-        this.mascot.onLessonLoaded(lesson.title);
-      },
-      error: (err) => {
-        this.errorBanner.set(err?.error?.error ?? 'No se pudo cargar la lección.');
-        this.loadingLesson.set(false);
-      },
-    });
+  formatBlockType(type: BlockType): string {
+    if (type === 'pdf_document') return 'Documento PDF';
+    if (type === 'video_interactive') return 'Video interactivo';
+    return 'Texto de estudio';
   }
 
   createLesson(): void {
@@ -466,7 +414,7 @@ export class LessonWorkspaceComponent implements OnInit {
     }
 
     this.busy.set(true);
-    this.errorBanner.set(null);
+    this.workspace.errorBanner.set(null);
 
     const rawOrder = this.newChapterOrder();
     const chapterOrder =
@@ -483,87 +431,83 @@ export class LessonWorkspaceComponent implements OnInit {
       })
       .subscribe({
         next: (created) => {
-          this.lessons.set([created, ...this.lessons()]);
-          this.activeLesson.set(created);
+          this.workspace.setLessons([created, ...this.workspace.lessons()]);
+          this.workspace.setActiveLesson(created);
           this.newLessonTitle.set('');
           this.newBookTitle.set('');
           this.newChapterOrder.set(null);
           this.newLessonDesc.set('');
-          this.showCreateLesson.set(false);
+          this.workspace.showCreateLesson.set(false);
           this.busy.set(false);
           this.mascot.onLessonLoaded(created.title);
         },
-        error: (err) => {
-          this.errorBanner.set(err?.error?.error ?? 'No se pudo crear la lección.');
+        error: () => {
+          this.workspace.errorBanner.set('No se pudo crear la lección. Intenta nuevamente.');
           this.busy.set(false);
         },
       });
   }
 
-  deleteLesson(item: LessonSummary): void {
-    this.lessonApi.deleteLesson(item.id).subscribe({
-      next: () => {
-        const remaining = this.lessons().filter((l) => l.id !== item.id);
-        this.lessons.set(remaining);
-        if (this.activeLesson()?.id === item.id) {
-          this.activeLesson.set(null);
-          if (remaining.length > 0) {
-            this.openLesson(remaining[0].id);
-          }
-        }
-      },
-      error: (err) => {
-        this.errorBanner.set(err?.error?.error ?? 'No se pudo eliminar la lección.');
-      },
-    });
-  }
-
-  toggleAddBlock(mode: 'pdf_document' | 'video_interactive' | 'rich_text'): void {
-    this.errorBanner.set(null);
-    if (this.addBlockMode() === mode) {
-      this.addBlockMode.set(null);
-      return;
+  async pickPdfDirect(): Promise<void> {
+    try {
+      const picked = await this.pdfStorage.pickPdfWithFileSystemAccess();
+      if (!picked) {
+        return;
+      }
+      this.selectedPdfFile.set(picked.file);
+      this.selectedPdfHandle = picked.handle;
+    } catch {
+      this.workspace.errorBanner.set('No se pudo abrir el documento PDF seleccionado.');
     }
-    this.addBlockMode.set(mode);
-    this.newBlockTitle.set('');
-    this.selectedPdfFile.set(null);
-    this.newYoutubeUrl.set('');
-    this.newPlainText.set('');
   }
 
   onPdfFileChosen(event: Event): void {
     const input = event.target as HTMLInputElement;
     this.selectedPdfFile.set(input.files?.[0] ?? null);
+    this.selectedPdfHandle = null;
   }
 
   async submitPdfBlock(): Promise<void> {
-    const lesson = this.activeLesson();
+    const lesson = this.workspace.activeLesson();
     const file = this.selectedPdfFile();
     if (!lesson || !file) {
       return;
     }
 
     this.busy.set(true);
-    this.errorBanner.set(null);
+    this.workspace.errorBanner.set(null);
 
     try {
-      const fileKey = this.pdfStorage.buildFileKey(file);
-      await this.pdfStorage.saveFile(fileKey, file);
-
       const tempUrl = URL.createObjectURL(file);
       let totalPages = 1;
+      let pdfFingerprint: string | undefined;
       try {
         const doc = await pdfjsLib.getDocument({ url: tempUrl }).promise;
         totalPages = doc.numPages;
+        pdfFingerprint = this.interop.getDocumentFingerprint(doc);
         await doc.destroy();
       } finally {
         URL.revokeObjectURL(tempUrl);
+      }
+
+      const fileKey = this.pdfStorage.buildFileKey(file, pdfFingerprint);
+
+      if (this.selectedPdfHandle) {
+        await this.pdfStorage.saveFileHandle(
+          fileKey,
+          this.selectedPdfHandle,
+          file,
+          pdfFingerprint,
+        );
+      } else {
+        await this.pdfStorage.saveFile(fileKey, file, pdfFingerprint);
       }
 
       const contentJson: PdfDocumentContent = {
         ...(this.newBlockTitle().trim() ? { title: this.newBlockTitle().trim() } : {}),
         fileName: file.name,
         fileKey,
+        ...(pdfFingerprint ? { pdfFingerprint } : {}),
         totalPages,
         lastPage: 1,
       };
@@ -576,26 +520,27 @@ export class LessonWorkspaceComponent implements OnInit {
         .subscribe({
           next: (createdBlock) => {
             this.appendBlockToActiveLesson(createdBlock);
-            this.addBlockMode.set(null);
+            this.workspace.addBlockMode.set(null);
+            this.newBlockTitle.set('');
             this.selectedPdfFile.set(null);
+            this.selectedPdfHandle = null;
             this.busy.set(false);
+            this.graphRefreshToken.update((t) => t + 1);
             this.mascot.onPdfLinked(file.name);
           },
-          error: (err) => {
-            this.errorBanner.set(err?.error?.error ?? 'No se pudo guardar el bloque PDF.');
+          error: () => {
+            this.workspace.errorBanner.set('No se pudo agregar el documento PDF a la lección.');
             this.busy.set(false);
           },
         });
-    } catch (err) {
-      this.errorBanner.set(
-        err instanceof Error ? err.message : 'No se pudo leer el archivo PDF seleccionado.',
-      );
+    } catch {
+      this.workspace.errorBanner.set('No se pudo leer el documento PDF seleccionado.');
       this.busy.set(false);
     }
   }
 
   submitVideoBlock(): void {
-    const lesson = this.activeLesson();
+    const lesson = this.workspace.activeLesson();
     const rawUrl = this.newYoutubeUrl().trim();
     if (!lesson || !rawUrl) {
       return;
@@ -603,14 +548,14 @@ export class LessonWorkspaceComponent implements OnInit {
 
     const videoId = extractYoutubeVideoId(rawUrl);
     if (!videoId) {
-      this.errorBanner.set(
-        'URL o ID de YouTube inválido. Usá un enlace de YouTube o un ID de 11 caracteres.',
+      this.workspace.errorBanner.set(
+        'El enlace de YouTube no parece válido. Copia la dirección completa del video e intenta nuevamente.',
       );
       return;
     }
 
     this.busy.set(true);
-    this.errorBanner.set(null);
+    this.workspace.errorBanner.set(null);
 
     this.lessonApi
       .createBlock(lesson.id, {
@@ -627,26 +572,27 @@ export class LessonWorkspaceComponent implements OnInit {
       .subscribe({
         next: (createdBlock) => {
           this.appendBlockToActiveLesson(createdBlock);
-          this.addBlockMode.set(null);
+          this.workspace.addBlockMode.set(null);
+          this.newBlockTitle.set('');
           this.newYoutubeUrl.set('');
           this.busy.set(false);
         },
-        error: (err) => {
-          this.errorBanner.set(err?.error?.error ?? 'No se pudo agregar el bloque de video.');
+        error: () => {
+          this.workspace.errorBanner.set('No se pudo agregar el video a la lección.');
           this.busy.set(false);
         },
       });
   }
 
   submitRichTextBlock(): void {
-    const lesson = this.activeLesson();
+    const lesson = this.workspace.activeLesson();
     const plainText = this.newPlainText().trim();
     if (!lesson || !plainText) {
       return;
     }
 
     this.busy.set(true);
-    this.errorBanner.set(null);
+    this.workspace.errorBanner.set(null);
 
     this.lessonApi
       .createBlock(lesson.id, {
@@ -659,58 +605,74 @@ export class LessonWorkspaceComponent implements OnInit {
       .subscribe({
         next: (createdBlock) => {
           this.appendBlockToActiveLesson(createdBlock);
-          this.addBlockMode.set(null);
+          this.workspace.addBlockMode.set(null);
+          this.newBlockTitle.set('');
           this.newPlainText.set('');
           this.busy.set(false);
         },
-        error: (err) => {
-          this.errorBanner.set(err?.error?.error ?? 'No se pudo agregar el bloque de texto.');
+        error: () => {
+          this.workspace.errorBanner.set('No se pudo agregar el texto a la lección.');
           this.busy.set(false);
         },
       });
   }
 
   deleteBlock(block: LessonBlock): void {
+    if (block.type === 'pdf_document') {
+      const ok = window.confirm(
+        '¿Seguro que quieres quitar este documento PDF de la lección?\n\n' +
+          '• Si solo deseas volver a abrir o cambiar el archivo sin perder tus anotaciones y resaltados guardados en Nodaria, usa "Revincular archivo" dentro del visor.\n' +
+          '• Si eliminas esta sección, se quitarán sus anotaciones guardadas en Nodaria, pero tus nodos conceptuales se conservarán y volverán a conectarse automáticamente cuando agregues el mismo PDF nuevamente.',
+      );
+      if (!ok) {
+        return;
+      }
+    }
+
     this.lessonApi.deleteBlock(block.id).subscribe({
       next: () => {
-        const current = this.activeLesson();
+        const current = this.workspace.activeLesson();
         if (!current) return;
-        this.activeLesson.set({
+        this.workspace.setActiveLesson({
           ...current,
           blocks: current.blocks.filter((b) => b.id !== block.id),
         });
+        this.graphRefreshToken.update((t) => t + 1);
       },
-      error: (err) => {
-        this.errorBanner.set(err?.error?.error ?? 'No se pudo eliminar el bloque.');
+      error: () => {
+        this.workspace.errorBanner.set('No se pudo eliminar la sección.');
       },
     });
   }
 
   onBlockAnnotationsChanged(blockId: string, annotations: TextAnnotation[]): void {
-    const current = this.activeLesson();
+    const current = this.workspace.activeLesson();
     if (!current) return;
-    this.activeLesson.set({
+    this.workspace.setActiveLesson({
       ...current,
       blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, annotations } : b)),
     });
   }
 
   onBlockCheckpointsChanged(blockId: string, checkpoints: VideoCheckpoint[]): void {
-    const current = this.activeLesson();
+    const current = this.workspace.activeLesson();
     if (!current) return;
-    this.activeLesson.set({
+    this.workspace.setActiveLesson({
       ...current,
       blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, checkpoints } : b)),
     });
   }
 
   onBlockUpdated(updatedBlock: LessonBlock): void {
-    const current = this.activeLesson();
+    const current = this.workspace.activeLesson();
     if (!current) return;
-    this.activeLesson.set({
+    this.workspace.setActiveLesson({
       ...current,
       blocks: current.blocks.map((b) => (b.id === updatedBlock.id ? updatedBlock : b)),
     });
+    if (updatedBlock.type === 'pdf_document') {
+      this.graphRefreshToken.update((t) => t + 1);
+    }
   }
 
   onNodeRequestedFromPdf(request: NodeFromPdfRequest): void {
@@ -738,9 +700,9 @@ export class LessonWorkspaceComponent implements OnInit {
   }
 
   private appendBlockToActiveLesson(block: LessonBlock): void {
-    const current = this.activeLesson();
+    const current = this.workspace.activeLesson();
     if (!current) return;
-    this.activeLesson.set({
+    this.workspace.setActiveLesson({
       ...current,
       blocks: [...current.blocks, block],
     });

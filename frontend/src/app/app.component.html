@@ -1,49 +1,170 @@
 <div class="app-layout">
   <header class="topbar no-print">
-    <div class="topbar-brand">
-      <img
-        class="brand-logo"
-        src="assets/nodaria-icon.png"
-        alt="Logo de Nodaria"
-        width="32"
-        height="32"
-      />
-      <div class="brand-text">
+    <div class="topbar-main-row">
+      <div class="topbar-brand">
+        <img
+          class="brand-logo"
+          src="assets/nodaria-icon.png"
+          alt="Logo de Nodaria"
+          width="32"
+          height="32"
+        />
         <span class="brand-name">{{ title }}</span>
-        <span class="brand-tagline">Estudio interactivo · PDF, Red Conceptual y Video</span>
       </div>
-    </div>
-
-    <div class="topbar-actions">
-      @if (mascotService.mode() === 'hidden') {
-        <button
-          type="button"
-          class="btn btn-sm"
-          (click)="mascotService.setMode('active')"
-          title="Volver a mostrar la mascota"
-        >
-          Mostrar mascota
-        </button>
-      }
 
       <button
         type="button"
-        class="btn btn-sm"
-        (click)="themeService.toggleTheme()"
-        [attr.aria-label]="
-          themeService.theme() === 'light'
-            ? 'Cambiar a modo oscuro'
-            : 'Cambiar a modo claro'
-        "
+        class="btn btn-sm mobile-menu-toggle"
+        (click)="mobileMenuOpen.set(!mobileMenuOpen())"
+        [attr.aria-expanded]="mobileMenuOpen()"
+        aria-label="Abrir o cerrar menú de acciones"
       >
-        {{ themeService.theme() === 'light' ? '☾ Modo oscuro' : '☀ Modo claro' }}
+        {{ mobileMenuOpen() ? '✕ Cerrar menú' : '☰ Acciones' }}
       </button>
     </div>
+
+    <nav
+      class="topbar-nav"
+      [class.is-open]="mobileMenuOpen()"
+      aria-label="Acciones generales"
+    >
+      <div class="topbar-group">
+        <!-- Lessons dropdown -->
+        <div class="lessons-dropdown-wrap" (click)="$event.stopPropagation()">
+          <button
+            type="button"
+            class="btn btn-sm"
+            [class.btn-primary]="showLessonsMenu()"
+            (click)="toggleLessonsMenu($event)"
+            [attr.aria-expanded]="showLessonsMenu()"
+          >
+            Lecciones ({{ workspace.lessons().length }}) ▾
+          </button>
+
+          @if (showLessonsMenu()) {
+            <div class="lessons-popover card">
+              @if (workspace.loadingList()) {
+                <p class="popover-empty">Cargando lecciones…</p>
+              } @else if (workspace.lessons().length === 0) {
+                <p class="popover-empty">Todavía no has creado ninguna lección.</p>
+              } @else {
+                <ul class="popover-list">
+                  @for (item of workspace.lessons(); track item.id) {
+                    <li
+                      class="popover-item"
+                      [class.active]="workspace.activeLesson()?.id === item.id"
+                      (click)="selectLesson(item.id)"
+                    >
+                      <div class="popover-item-text">
+                        <strong>{{ item.title }}</strong>
+                        @if (item.bookTitle) {
+                          <span class="popover-item-sub">
+                            {{ item.bookTitle }}
+                            @if (item.chapterOrder !== null && item.chapterOrder !== undefined) {
+                              · Cap. {{ item.chapterOrder }}
+                            }
+                          </span>
+                        }
+                      </div>
+                      <button
+                        type="button"
+                        class="popover-delete"
+                        title="Eliminar lección"
+                        (click)="deleteLessonFromMenu(item, $event)"
+                      >
+                        ×
+                      </button>
+                    </li>
+                  }
+                </ul>
+              }
+            </div>
+          }
+        </div>
+
+        <button
+          type="button"
+          class="btn btn-sm btn-emerald"
+          [class.is-active-action]="workspace.showCreateLesson()"
+          (click)="onToggleCreateLesson()"
+        >
+          + Nueva lección
+        </button>
+
+        @if (workspace.activeLesson()) {
+          <span class="topbar-divider" aria-hidden="true"></span>
+
+          <button
+            type="button"
+            class="btn btn-sm"
+            [class.btn-primary]="workspace.addBlockMode() === 'pdf_document'"
+            (click)="onToggleAddBlock('pdf_document')"
+          >
+            + PDF local
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            [class.btn-primary]="workspace.addBlockMode() === 'video_interactive'"
+            (click)="onToggleAddBlock('video_interactive')"
+          >
+            + Video YouTube
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            [class.btn-primary]="workspace.addBlockMode() === 'rich_text'"
+            (click)="onToggleAddBlock('rich_text')"
+          >
+            + Texto
+          </button>
+        }
+      </div>
+
+      <div class="topbar-group topbar-utilities">
+        <button
+          type="button"
+          class="btn btn-sm"
+          (click)="openSettings()"
+          title="Configurar cómo se leen y guardan las anotaciones y resaltados en PDF"
+        >
+          ⚙ Ajustes PDF
+        </button>
+
+        @if (mascotService.mode() === 'hidden') {
+          <button
+            type="button"
+            class="btn btn-sm"
+            (click)="mascotService.setMode('active')"
+            title="Volver a mostrar la mascota"
+          >
+            Mostrar mascota
+          </button>
+        }
+
+        <button
+          type="button"
+          class="btn btn-sm"
+          (click)="themeService.toggleTheme()"
+          [attr.aria-label]="
+            themeService.theme() === 'light'
+              ? 'Cambiar a modo oscuro'
+              : 'Cambiar a modo claro'
+          "
+        >
+          {{ themeService.theme() === 'light' ? '☾ Modo oscuro' : '☀ Modo claro' }}
+        </button>
+      </div>
+    </nav>
   </header>
 
   <main class="app-content">
     <router-outlet />
   </main>
+
+  @if (showPdfSettings()) {
+    <app-pdf-settings-modal (close)="showPdfSettings.set(false)" />
+  }
 
   <app-mascot-widget />
 </div>

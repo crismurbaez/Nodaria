@@ -127,8 +127,8 @@ interface RenderEdge {
         @if (nodes().length === 0 && !loading()) {
           <div class="graph-empty">
             <p>
-              Todavía no hay nodos en esta lección. Seleccioná texto o un diagrama en el PDF y
-              pulsá <strong>+ Nodo conceptual</strong>, o creá uno manualmente.
+              Todavía no hay nodos en esta lección. Selecciona texto o un diagrama en el PDF y
+              pulsa <strong>+ Nodo conceptual</strong>, o crea uno manualmente.
             </p>
           </div>
         } @else {
@@ -353,6 +353,7 @@ export class ConceptGraphComponent implements OnChanges {
 
   @Input({ required: true }) lessonId!: string;
   @Input() pendingNodeDraft: NodeFromPdfRequest | null = null;
+  @Input() refreshToken = 0;
 
   @Output() draftConsumed = new EventEmitter<void>();
   @Output() jumpToPdfPage = new EventEmitter<{ blockId: string | null; pageNumber: number }>();
@@ -443,6 +444,8 @@ export class ConceptGraphComponent implements OnChanges {
     if (changes['lessonId'] && this.lessonId && this.lessonId !== this.loadedLessonId) {
       this.loadedLessonId = this.lessonId;
       this.selectedNodeId.set(null);
+      this.loadGraph();
+    } else if (changes['refreshToken'] && this.refreshToken > 0 && this.lessonId) {
       this.loadGraph();
     }
 

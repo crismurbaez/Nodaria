@@ -96,6 +96,7 @@ CREATE TABLE text_annotations (
   page_number INTEGER CHECK (page_number >= 1),
   rects_json JSONB,
   selected_text TEXT,
+  external_uid VARCHAR(120),
   note_text TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -103,6 +104,7 @@ CREATE TABLE text_annotations (
 
 CREATE INDEX idx_annotations_block ON text_annotations(block_id, start_offset);
 CREATE INDEX idx_annotations_block_page ON text_annotations(block_id, page_number);
+CREATE INDEX idx_annotations_block_ext_uid ON text_annotations(block_id, external_uid);
 
 -- 7. Nodos de red conceptual por lección
 CREATE TABLE concept_nodes (
@@ -113,6 +115,7 @@ CREATE TABLE concept_nodes (
   source_block_id BIGINT REFERENCES lesson_blocks(id) ON DELETE SET NULL,
   source_annotation_id BIGINT REFERENCES text_annotations(id) ON DELETE SET NULL,
   source_page_number INTEGER,
+  source_pdf_fingerprint VARCHAR(120),
   pos_x DOUBLE PRECISION,
   pos_y DOUBLE PRECISION,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -121,6 +124,7 @@ CREATE TABLE concept_nodes (
 
 CREATE INDEX idx_concept_nodes_lesson ON concept_nodes(lesson_id);
 CREATE INDEX idx_concept_nodes_annotation ON concept_nodes(source_annotation_id);
+CREATE INDEX idx_concept_nodes_pdf_fp ON concept_nodes(lesson_id, source_pdf_fingerprint);
 
 -- 8. Conexiones (aristas) entre nodos conceptuales de una lección
 CREATE TABLE concept_edges (
@@ -245,6 +249,7 @@ model TextAnnotation {
   pageNumber     Int?          @map("page_number")
   rectsJson      Json?         @map("rects_json")
   selectedText   String?       @map("selected_text")
+  externalUid    String?       @map("external_uid") @db.VarChar(120)
   noteText       String?       @map("note_text")
   createdAt      DateTime      @default(now()) @map("created_at")
   updatedAt      DateTime      @updatedAt @map("updated_at")
@@ -254,29 +259,32 @@ model TextAnnotation {
 
   @@index([blockId, startOffset])
   @@index([blockId, pageNumber])
+  @@index([blockId, externalUid])
   @@map("text_annotations")
 }
 
 model ConceptNode {
-  id                 BigInt          @id @default(autoincrement())
-  lessonId           BigInt          @map("lesson_id")
-  label              String          @db.VarChar(200)
-  summary            String?
-  sourceBlockId      BigInt?         @map("source_block_id")
-  sourceAnnotationId BigInt?         @map("source_annotation_id")
-  sourcePageNumber   Int?            @map("source_page_number")
-  posX               Float?          @map("pos_x")
-  posY               Float?          @map("pos_y")
-  createdAt          DateTime        @default(now()) @map("created_at")
-  updatedAt          DateTime        @updatedAt @map("updated_at")
-  lesson             Lesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
-  sourceBlock        LessonBlock?    @relation(fields: [sourceBlockId], references: [id], onDelete: SetNull)
-  sourceAnnotation   TextAnnotation? @relation(fields: [sourceAnnotationId], references: [id], onDelete: SetNull)
-  outgoingEdges      ConceptEdge[]   @relation("ConceptEdgeFrom")
-  incomingEdges      ConceptEdge[]   @relation("ConceptEdgeTo")
+  id                   BigInt          @id @default(autoincrement())
+  lessonId             BigInt          @map("lesson_id")
+  label                String          @db.VarChar(200)
+  summary              String?
+  sourceBlockId        BigInt?         @map("source_block_id")
+  sourceAnnotationId   BigInt?         @map("source_annotation_id")
+  sourcePageNumber     Int?            @map("source_page_number")
+  sourcePdfFingerprint String?         @map("source_pdf_fingerprint") @db.VarChar(120)
+  posX                 Float?          @map("pos_x")
+  posY                 Float?          @map("pos_y")
+  createdAt            DateTime        @default(now()) @map("created_at")
+  updatedAt            DateTime        @updatedAt @map("updated_at")
+  lesson               Lesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  sourceBlock          LessonBlock?    @relation(fields: [sourceBlockId], references: [id], onDelete: SetNull)
+  sourceAnnotation     TextAnnotation? @relation(fields: [sourceAnnotationId], references: [id], onDelete: SetNull)
+  outgoingEdges        ConceptEdge[]   @relation("ConceptEdgeFrom")
+  incomingEdges        ConceptEdge[]   @relation("ConceptEdgeTo")
 
   @@index([lessonId])
   @@index([sourceAnnotationId])
+  @@index([lessonId, sourcePdfFingerprint])
   @@map("concept_nodes")
 }
 
@@ -320,12 +328,13 @@ model ConceptEdge {
 ```
 
 ### 5.3 Bloque `pdf_document`
-> **Regla:** nunca guardar datos binarios ni `data:application/pdf;base64,...` en `fileKey`. El binario vive en **IndexedDB** del navegador.
+> **Regla:** nunca guardar datos binarios ni `data:application/pdf;base64,...` en `fileKey`. El binario vive en disco (vía File System Access API en Chrome/Edge) o en **IndexedDB** (Firefox/Safari). `pdfFingerprint` es la huella interna estable del documento PDF (no cambia aunque otro programa modifique el peso del archivo) y permite reconectar automáticamente nodos huérfanos si se vuelve a agregar el libro.
 ```json
 {
   "title": "Capítulo 1: Búsqueda Binaria",
   "fileName": "Grokking_Algorithms_2nd_Ed.pdf",
-  "fileKey": "local://grokking-algorithms-2nd-ed.pdf-91016396",
+  "fileKey": "pdf://d41d8cd98f00b204e9800998ecf8427e",
+  "pdfFingerprint": "d41d8cd98f00b204e9800998ecf8427e",
   "totalPages": 322,
   "lastPage": 49
 }

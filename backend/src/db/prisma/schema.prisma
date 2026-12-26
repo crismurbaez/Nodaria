@@ -101,6 +101,7 @@ model TextAnnotation {
   pageNumber     Int?          @map("page_number")
   rectsJson      Json?         @map("rects_json")
   selectedText   String?       @map("selected_text")
+  externalUid    String?       @map("external_uid") @db.VarChar(120)
   noteText       String?       @map("note_text")
   createdAt      DateTime      @default(now()) @map("created_at")
   updatedAt      DateTime      @updatedAt @map("updated_at")
@@ -110,6 +111,7 @@ model TextAnnotation {
 
   @@index([blockId, startOffset])
   @@index([blockId, pageNumber])
+  @@index([blockId, externalUid])
   @@map("text_annotations")
 }
 
@@ -118,21 +120,23 @@ model ConceptNode {
   lessonId           BigInt          @map("lesson_id")
   label              String          @db.VarChar(200)
   summary            String?
-  sourceBlockId      BigInt?         @map("source_block_id")
-  sourceAnnotationId BigInt?         @map("source_annotation_id")
-  sourcePageNumber   Int?            @map("source_page_number")
-  posX               Float?          @map("pos_x")
-  posY               Float?          @map("pos_y")
-  createdAt          DateTime        @default(now()) @map("created_at")
-  updatedAt          DateTime        @updatedAt @map("updated_at")
-  lesson             Lesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
-  sourceBlock        LessonBlock?    @relation(fields: [sourceBlockId], references: [id], onDelete: SetNull)
-  sourceAnnotation   TextAnnotation? @relation(fields: [sourceAnnotationId], references: [id], onDelete: SetNull)
-  outgoingEdges      ConceptEdge[]   @relation("ConceptEdgeFrom")
-  incomingEdges      ConceptEdge[]   @relation("ConceptEdgeTo")
+  sourceBlockId        BigInt?         @map("source_block_id")
+  sourceAnnotationId   BigInt?         @map("source_annotation_id")
+  sourcePageNumber     Int?            @map("source_page_number")
+  sourcePdfFingerprint String?         @map("source_pdf_fingerprint") @db.VarChar(120)
+  posX                 Float?          @map("pos_x")
+  posY                 Float?          @map("pos_y")
+  createdAt            DateTime        @default(now()) @map("created_at")
+  updatedAt            DateTime        @updatedAt @map("updated_at")
+  lesson               Lesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  sourceBlock          LessonBlock?    @relation(fields: [sourceBlockId], references: [id], onDelete: SetNull)
+  sourceAnnotation     TextAnnotation? @relation(fields: [sourceAnnotationId], references: [id], onDelete: SetNull)
+  outgoingEdges        ConceptEdge[]   @relation("ConceptEdgeFrom")
+  incomingEdges        ConceptEdge[]   @relation("ConceptEdgeTo")
 
   @@index([lessonId])
   @@index([sourceAnnotationId])
+  @@index([lessonId, sourcePdfFingerprint])
   @@map("concept_nodes")
 }
 

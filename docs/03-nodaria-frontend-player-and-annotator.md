@@ -142,8 +142,9 @@ export interface Lesson {
 
 ---
 
-## 3.5 Layout, Identidad Visual y Tema Claro/Oscuro (`styles.css`, `ThemeService`)
-- **Distribución del espacio de trabajo:** la selección y creación de lecciones (**+ Nueva lección**) se ubica en una barra horizontal en la parte superior (sin barra lateral fija), liberando el 100% del ancho disponible para el visor PDF y el contenido. El panel de **Red Conceptual** se ubica debajo del visor de PDF.
+## 3.5 Layout, Barra Superior Unificada, Lenguaje de UI y Tema Claro/Oscuro (`styles.css`, `ThemeService`, `WorkspaceStateService`)
+- **Barra superior unificada y responsive (`app.component.html` + `WorkspaceStateService`):** concentra todas las acciones generales (`Lecciones` en desplegable, `+ Nueva lección`, `+ PDF local`, `+ Video YouTube`, `+ Texto`, `⚙ Ajustes PDF`, restaurar mascota y toggle de tema). En pantallas `<= 1024px` se compacta con un botón **`☰ Acciones`**. El área principal dedica el 100% del ancho al visor PDF y ubica el panel de **Red Conceptual** debajo del PDF.
+- **Reglas de redacción en UI (Copywriting):** toda la interfaz visible para el usuario se redacta en **español neutro** (tú/usted neutro, sin voseo), con explicaciones simples para cualquier persona (sin términos técnicos como *binario*, *PostgreSQL*, *IndexedDB*, *backend*, *ISO 32000*), sin nombrar programas o navegadores externos (solo *"tu navegador actual"* / *"otros lectores de PDF"*), y usando **"anotaciones, resaltados y subrayados"** en lugar de "marcas".
 - **Paleta de tema con custom properties:**
   - **Modo claro (marfil/pergamino por defecto):** `--bg-page: #F6F1E7`, `--bg-surface: #FFFCF5`, `--text-primary: #1F2937`, `--border-color: #E2D9C8`.
   - **Modo oscuro (pizarra):** `--bg-page: #141923`, `--bg-surface: #1D2432`, `--text-primary: #E5E7EB`, `--border-color: #2D3748`.
@@ -155,15 +156,19 @@ export interface Lesson {
 
 ## 3.6 Visor de PDF Anotable, Interoperabilidad ISO 32000 y Red Conceptual
 
-### A. Visor PDF (`pdf-viewer.component.ts` + `PdfStorageService`)
-- **Almacenamiento local (IndexedDB):** el binario PDF se guarda por `fileKey` en IndexedDB (`nodaria_pdf_storage`), evitando subir archivos grandes (ej. ~86.8 MB) o base64 a PostgreSQL. Si el archivo no existe en ese navegador, se solicita revincularlo desde disco manteniendo todas las anotaciones de PostgreSQL.
+### A. Visor PDF (`pdf-viewer.component.ts` + `PdfStorageService` + `PdfSettingsService`)
+- **Almacenamiento local inteligente (File System Access API + IndexedDB por `pdfFingerprint`):**
+  - En **Chrome / Edge (Chromium):** usa `window.showOpenFilePicker()` para almacenar únicamente un `FileSystemFileHandle` en IndexedDB (**0 MB duplicados** en libros de ~86.8 MB), permitiendo leer el archivo en vivo y guardar cambios directamente sobre el mismo `.pdf` (tras 1 clic de confirmación al reabrir el navegador).
+  - En **Firefox / Safari:** guarda el `Blob` en IndexedDB indexado por `pdfFingerprint` (y `fileKey`) y usa descarga de copia actualizada al exportar.
+  - **Revincular sin perder datos:** el botón **Revincular archivo** permite cambiar o reautorizar el PDF sin eliminar anotaciones ni nodos (a diferencia de **Eliminar bloque**, que pide confirmación y conserva los nodos para reconectarlos por `pdfFingerprint` al volver a abrir el libro).
+- **Panel de Ajustes PDF (`PdfSettingsModalComponent`, `⚙ Ajustes PDF` en topbar):** detecta el navegador actual y explica en lenguaje claro las 3 preferencias configurables persistidas en `localStorage` (`nodaria_pdf_settings`): (1) escritura directa sobre el PDF (`Ctrl+S`) vs copia descargable, (2) auto-importación de marcas externas vs importación manual, y (3) modo híbrido (PostgreSQL + PDF) vs modo solo PDF (solo nodos y `lastPage` en PostgreSQL).
 - **Renderizado *lazy* responsive (1 o 2 páginas):** renderiza solo las páginas visibles (`canvas` HiDPI + `pdfjs-dist` `TextLayer` con worker local en `/assets/pdfjs/pdf.worker.min.mjs`). Un `ResizeObserver` ajusta el zoom automáticamente al ancho disponible (**Ajustar ancho**) tanto en vista de **1 página** como de **2 páginas** lado a lado, con zoom manual (`−`/`+`) y persistencia automática de `lastPage` (`PATCH /api/blocks/:blockId`).
 - **Selección dual:** modo **Texto** (captura `Range.getClientRects()` y `selectedText` sobre `textLayer`) y modo **Caja / Diagrama** (arrastre rectangular sobre ilustraciones), normalizando todas las coordenadas a `[0, 1]` (`rectsJson`) para conservar alineación ante cambios de zoom o tamaño de ventana.
 - **Barra flotante y bandeja inferior:** ofrece **Resaltar**, **Subrayar**, **Nota** y **+ Nodo conceptual**; la bandeja de anotaciones se ubica colapsable debajo del PDF para no restar ancho horizontal.
 
 ### B. Interoperabilidad Bidireccional de Anotaciones PDF (`PdfAnnotationInteropService` + `pdf-lib`)
-- **Otros programas → Nodaria:** al renderizar cada página, `page.getAnnotations({ intent: 'display' })` lee anotaciones estándar incrustadas (`Highlight`, `Underline`, `Squiggly`, `Text`, `FreeText`, `Square`), convierte `quadPoints`/`rect` con `viewport.convertToViewportRectangle` a `rectsJson` (`0..1`), filtra duplicados ya existentes en Nodaria, las dibuja sobre la página y permite importarlas (individualmente o todo el documento con **Importar marcas PDF**) hacia PostgreSQL.
-- **Nodaria → Otros programas:** el botón **Exportar PDF** usa `pdf-lib` en el navegador para escribir las anotaciones de Nodaria sobre una copia del PDF original como diccionarios estándar ISO 32000 (`/Subtype /Highlight`, `/Underline` con `/QuadPoints`, `/Rect`, `/C`, `/F 4` y `/Contents` UTF-16BE, más `/Subtype /Text` para notas), descargando `<nombre>-nodaria.pdf` legible en Adobe Acrobat, Edge, Chrome, Preview y Foxit.
+- **Otros programas → Nodaria:** al renderizar cada página, `page.getAnnotations({ intent: 'display' })` lee anotaciones estándar incrustadas (`Highlight`, `Underline`, `Squiggly`, `Text`, `FreeText`, `Square`), convierte `quadPoints`/`rect` con `viewport.convertToViewportRectangle` a `rectsJson` (`0..1`), filtra duplicados por `externalUid` (`/NM`) o geometría aproximada y las auto-importa (si está activo en **Ajustes PDF**) o las muestra para importación manual.
+- **Nodaria → Otros programas:** al pulsar **Guardar en PDF** (`Ctrl+S`) o **Exportar copia PDF**, `pdf-lib` limpia previamente las anotaciones propias anteriores (`NM` con prefijo `nodaria-` o autor `Nodaria`) sin tocar las marcas de otros programas, y escribe el estado actual con diccionarios ISO 32000 (`/Highlight`, `/Underline`, `/Text`, `/NM`, `/QuadPoints`, `/Rect`, `/C`, `/F 4` y `/Contents` UTF-16BE). En Chrome/Edge escribe directo al archivo en disco mediante `createWritable()`; en Firefox/Safari descarga `<nombre>-nodaria.pdf`.
 
 ### C. Red Conceptual SVG (`concept-graph.component.ts`)
 - Ubicada debajo del visor de PDF a ancho completo.

@@ -71,6 +71,27 @@ lessonBlocksRouter.post(
       },
     });
 
+    // Reconnect orphaned concept nodes in this lesson that match this PDF fingerprint (or page-linked nodes without fingerprint)
+    if (type === 'pdf_document' && 'pdfFingerprint' in contentJson && contentJson.pdfFingerprint) {
+      await prisma.conceptNode.updateMany({
+        where: {
+          lessonId,
+          sourceBlockId: null,
+          OR: [
+            { sourcePdfFingerprint: contentJson.pdfFingerprint },
+            {
+              sourcePdfFingerprint: null,
+              sourcePageNumber: { not: null },
+            },
+          ],
+        },
+        data: {
+          sourceBlockId: created.id,
+          sourcePdfFingerprint: contentJson.pdfFingerprint,
+        },
+      });
+    }
+
     res.status(201).json(
       serializeBlock({
         ...created,
@@ -244,6 +265,32 @@ blocksRouter.patch(
         },
       },
     });
+
+    if (
+      updated.type === 'pdf_document' &&
+      isPlainObject(updated.contentJson) &&
+      typeof updated.contentJson.pdfFingerprint === 'string' &&
+      updated.contentJson.pdfFingerprint.trim().length > 0
+    ) {
+      const fp = updated.contentJson.pdfFingerprint.trim();
+      await prisma.conceptNode.updateMany({
+        where: {
+          lessonId: updated.lessonId,
+          sourceBlockId: null,
+          OR: [
+            { sourcePdfFingerprint: fp },
+            {
+              sourcePdfFingerprint: null,
+              sourcePageNumber: { not: null },
+            },
+          ],
+        },
+        data: {
+          sourceBlockId: updated.id,
+          sourcePdfFingerprint: fp,
+        },
+      });
+    }
 
     res.status(200).json(serializeBlock(updated));
   }),

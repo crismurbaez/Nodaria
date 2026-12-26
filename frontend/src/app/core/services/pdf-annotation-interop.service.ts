@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import {
   PDFArray,
+  PDFDict,
   PDFDocument,
   PDFHexString,
   PDFName,
@@ -16,6 +17,7 @@ import {
 
 export interface ExternalPdfAnnotation {
   externalId: string;
+  externalUid: string;
   pageNumber: number;
   annotationType: AnnotationType;
   colorHex: string;
@@ -23,6 +25,7 @@ export interface ExternalPdfAnnotation {
   noteText: string | null;
   author: string | null;
   subtype: string;
+  isFromNodaria: boolean;
 }
 
 interface RawPdfJsAnnotation {
@@ -48,9 +51,16 @@ const SUPPORTED_EXTERNAL_SUBTYPES = new Set([
 
 @Injectable({ providedIn: 'root' })
 export class PdfAnnotationInteropService {
+  getDocumentFingerprint(pdfDoc: PDFDocumentProxy): string | undefined {
+    const fps = (pdfDoc as unknown as { fingerprints?: Array<string | null> }).fingerprints;
+    const first = fps?.find((fp): fp is string => typeof fp === 'string' && fp.length > 0);
+    return first;
+  }
+
   /**
    * Reads standard ISO 32000 annotations embedded inside a PDF page (from Adobe Acrobat,
-   * Edge, Chrome, Preview, Foxit, Okular, etc.) and converts them to Nodaria's normalized 0..1 format.
+   * Edge, Chrome, Preview, Foxit, Okular, or previously exported by Nodaria) and converts
+   * them to Nodaria's normalized 0..1 format.
    */
   async extractPageExternalAnnotations(
     page: PDFPageProxy,
@@ -78,18 +88,30 @@ export class PdfAnnotationInteropService {
         continue;
       }
 
+      const author = this.extractAuthor(raw);
+      const isFromNodaria = author === 'Nodaria';
+
+      // Skip Nodaria's companion /Text sticky-note icon when paired with our /Highlight
+      if (isFromNodaria && subtype === 'Text') {
+        continue;
+      }
+
       const rects = this.extractNormalizedRects(raw, viewport);
       if (rects.length === 0) {
         continue;
       }
 
       const noteText = this.extractContents(raw);
-      const author = this.extractAuthor(raw);
       const annotationType = this.mapSubtypeToNodariaType(subtype, noteText);
       const colorHex = this.rgbArrayToHex(raw.color, annotationType);
 
+      const first = rects[0];
+      const geomKey = `${pageNumber}-${subtype}-${Math.round(first.x * 100)}-${Math.round(first.y * 100)}-${Math.round(first.width * 100)}`;
+      const externalUid = raw.id ? `pdfext:${pageNumber}:${raw.id}` : `pdfext:${geomKey}`;
+
       extracted.push({
         externalId: `${pageNumber}:${raw.id ?? idx}`,
+        externalUid,
         pageNumber,
         annotationType,
         colorHex,
@@ -97,15 +119,13 @@ export class PdfAnnotationInteropService {
         noteText,
         author,
         subtype,
+        isFromNodaria,
       });
     }
 
     return extracted;
   }
 
-  /**
-   * Scans the entire PDF document for standard embedded annotations across all pages.
-   */
   async extractAllDocumentExternalAnnotations(
     pdfDoc: PDFDocumentProxy,
   ): Promise<ExternalPdfAnnotation[]> {
@@ -119,8 +139,8 @@ export class PdfAnnotationInteropService {
   }
 
   /**
-   * Filters out external annotations that already match an existing Nodaria annotation
-   * on the same page (prevents duplicate rendering or duplicate import).
+   * Filters out embedded annotations that already match an existing Nodaria annotation
+   * (either by externalUid /NM or by overlapping normalized coordinates on the same page).
    */
   filterUnimportedExternal(
     externalList: ExternalPdfAnnotation[],
@@ -132,9 +152,12 @@ export class PdfAnnotationInteropService {
   }
 
   /**
-   * Embeds Nodaria annotations into a copy of the original PDF using standard ISO 32000
-   * PDF annotation dictionaries (/Highlight, /Underline, /Text + /QuadPoints + /Contents)
-   * so other PDF viewers (Acrobat, Edge, Chrome, Preview, Foxit, etc.) render them natively.
+   * Embeds Nodaria annotations into a PDF using standard ISO 32000 dictionaries
+   * (/Highlight, /Underline, /Text + /QuadPoints + /Contents + /NM).
+   *
+   * Idempotent: removes any previous `nodaria-*` annotations before writing the current set,
+   * so updating/deleting marks in Nodaria stays clean across repeated saves without touching
+   * annotations created by external PDF viewers (Adobe Acrobat, Edge, Foxit, Preview, etc.).
    */
   async exportPdfWithAnnotations(
     sourceBlob: Blob,
@@ -154,10 +177,36 @@ export class PdfAnnotationInteropService {
       byPage.set(ann.pageNumber, list);
     }
 
-    for (const [pageNumber, pageAnnotations] of byPage.entries()) {
-      const page = pages[pageNumber - 1];
-      if (!page) {
+    for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
+      const pageNumber = pageIndex + 1;
+      const page = pages[pageIndex];
+      const pageAnnotations = byPage.get(pageNumber) ?? [];
+
+      const existingAnnots = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+
+      // Strip previous `nodaria-*` annotations on every page so deletions/edits sync cleanly
+      let hadPreviousNodariaAnnots = false;
+      const keptRefs: unknown[] = [];
+
+      if (existingAnnots) {
+        for (let i = 0; i < existingAnnots.size(); i += 1) {
+          const ref = existingAnnots.get(i);
+          const dict = pdfDoc.context.lookupMaybe(ref, PDFDict);
+          if (dict && this.isNodariaOwnedPdfDict(dict)) {
+            hadPreviousNodariaAnnots = true;
+            continue;
+          }
+          keptRefs.push(ref);
+        }
+      }
+
+      if (!hadPreviousNodariaAnnots && pageAnnotations.length === 0) {
         continue;
+      }
+
+      const newAnnotsArray = pdfDoc.context.obj([]);
+      for (const kept of keptRefs) {
+        newAnnotsArray.push(kept as Parameters<PDFArray['push']>[0]);
       }
 
       const cropBox = page.getCropBox();
@@ -166,13 +215,14 @@ export class PdfAnnotationInteropService {
         cropBox && cropBox.width > 0 && cropBox.height > 0 ? cropBox : mediaBox;
       const rotation = ((page.getRotation().angle % 360) + 360) % 360;
 
-      let annotsArray = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
-      if (!annotsArray) {
-        annotsArray = pdfDoc.context.obj([]);
-        page.node.set(PDFName.of('Annots'), annotsArray);
-      }
-
       for (const ann of pageAnnotations) {
+        // If this annotation was originally imported from an external viewer AND still lives
+        // in the PDF untouched as an external annotation, avoid duplicating it on top unless
+        // it has a Nodaria-authored note/edit; for pure external imports without edits, skip.
+        if (ann.externalUid && ann.externalUid.startsWith('pdfext:')) {
+          continue;
+        }
+
         const rects = ann.rectsJson ?? [];
         if (rects.length === 0) {
           continue;
@@ -186,13 +236,14 @@ export class PdfAnnotationInteropService {
         const quadPoints = this.buildQuadPoints(pdfRects);
         const [r, g, b] = this.hexToRgbUnit(ann.colorHex);
         const contentText = (ann.noteText ?? ann.selectedText ?? '').trim();
-
         const subtypeName =
           ann.annotationType === 'underline' ? 'Underline' : 'Highlight';
+        const nmValue = `nodaria-${ann.id}`;
 
         const markupDict = pdfDoc.context.obj({
           Type: PDFName.of('Annot'),
           Subtype: PDFName.of(subtypeName),
+          NM: PDFString.of(nmValue),
           Rect: [
             PDFNumber.of(bounds[0]),
             PDFNumber.of(bounds[1]),
@@ -214,11 +265,8 @@ export class PdfAnnotationInteropService {
           ...(contentText ? { Contents: PDFHexString.fromText(contentText) } : {}),
         });
 
-        const markupRef = pdfDoc.context.register(markupDict);
-        annotsArray.push(markupRef);
+        newAnnotsArray.push(pdfDoc.context.register(markupDict));
 
-        // For notes, also place a standard sticky-note /Text annotation so viewers
-        // display an explicit clickable comment icon next to the highlighted region.
         if (ann.annotationType === 'note' && ann.noteText) {
           const firstRect = pdfRects[0];
           const iconSize = 18;
@@ -227,30 +275,48 @@ export class PdfAnnotationInteropService {
           const noteY1 = Math.max(box.y, noteY2 - iconSize);
           const noteX2 = noteX1 + iconSize;
 
-          const stickyRef = pdfDoc.context.register(
-            pdfDoc.context.obj({
-              Type: PDFName.of('Annot'),
-              Subtype: PDFName.of('Text'),
-              Name: PDFName.of('Comment'),
-              Rect: [
-                PDFNumber.of(noteX1),
-                PDFNumber.of(noteY1),
-                PDFNumber.of(noteX2),
-                PDFNumber.of(noteY2),
-              ],
-              C: [PDFNumber.of(r), PDFNumber.of(g), PDFNumber.of(b)],
-              F: PDFNumber.of(4),
-              T: PDFString.of('Nodaria'),
-              Contents: PDFHexString.fromText(ann.noteText),
-            }),
-          );
-          annotsArray.push(stickyRef);
+          const stickyDict = pdfDoc.context.obj({
+            Type: PDFName.of('Annot'),
+            Subtype: PDFName.of('Text'),
+            NM: PDFString.of(`nodaria-note-${ann.id}`),
+            Name: PDFName.of('Comment'),
+            Rect: [
+              PDFNumber.of(noteX1),
+              PDFNumber.of(noteY1),
+              PDFNumber.of(noteX2),
+              PDFNumber.of(noteY2),
+            ],
+            C: [PDFNumber.of(r), PDFNumber.of(g), PDFNumber.of(b)],
+            F: PDFNumber.of(4),
+            T: PDFString.of('Nodaria'),
+            Contents: PDFHexString.fromText(ann.noteText),
+          });
+          newAnnotsArray.push(pdfDoc.context.register(stickyDict));
         }
       }
+
+      page.node.set(PDFName.of('Annots'), newAnnotsArray);
     }
 
     const savedBytes = await pdfDoc.save();
     return new Blob([savedBytes], { type: 'application/pdf' });
+  }
+
+  private isNodariaOwnedPdfDict(dict: PDFDict): boolean {
+    const nmObj = dict.get(PDFName.of('NM'));
+    if (nmObj instanceof PDFString || nmObj instanceof PDFHexString) {
+      const nmText = nmObj.decodeText();
+      if (nmText.startsWith('nodaria-')) {
+        return true;
+      }
+    }
+    const authorObj = dict.get(PDFName.of('T'));
+    if (authorObj instanceof PDFString || authorObj instanceof PDFHexString) {
+      if (authorObj.decodeText() === 'Nodaria') {
+        return true;
+      }
+    }
+    return false;
   }
 
   private extractNormalizedRects(
@@ -325,7 +391,6 @@ export class PdfAnnotationInteropService {
     box: { x: number; y: number; width: number; height: number },
     rotation: number,
   ): [number, number, number, number] {
-    // Map normalized top-left (0..1) coordinates to PDF bottom-left user space
     const x1n = rect.x;
     const x2n = Math.min(1, rect.x + rect.width);
     const y1n = rect.y;
@@ -387,7 +452,6 @@ export class PdfAnnotationInteropService {
   private buildQuadPoints(rects: Array<[number, number, number, number]>): number[] {
     const points: number[] = [];
     for (const [x1, y1, x2, y2] of rects) {
-      // ISO 32000-1 QuadPoints order: top-left, top-right, bottom-left, bottom-right
       points.push(x1, y2, x2, y2, x1, y1, x2, y1);
     }
     return points;
@@ -448,13 +512,16 @@ export class PdfAnnotationInteropService {
         return [r, g, b];
       }
     }
-    return [0.996, 0.941, 0.541]; // #FEF08A fallback
+    return [0.996, 0.941, 0.541];
   }
 
   private isSimilarAnnotation(
     ext: ExternalPdfAnnotation,
     existing: TextAnnotation,
   ): boolean {
+    if (existing.externalUid && existing.externalUid === ext.externalUid) {
+      return true;
+    }
     if (existing.pageNumber !== ext.pageNumber) {
       return false;
     }

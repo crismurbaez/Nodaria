@@ -201,7 +201,7 @@ import {
 
         @if (sortedCheckpoints().length === 0) {
           <p class="cp-empty">
-            Este video aún no tiene pausas interactivas. Agregá una para detener la reproducción
+            Este video aún no tiene pausas interactivas. Agrega una para detener la reproducción
             en un segundo exacto.
           </p>
         } @else {
@@ -352,7 +352,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     const prompt = this.newPrompt().trim();
     const timestampSec = Math.max(0, Math.floor(Number(this.newTimestampSec())));
     if (!prompt || !Number.isFinite(timestampSec)) {
-      this.creatorError.set('Completá el segundo y la pregunta.');
+      this.creatorError.set('Completa el segundo y la pregunta.');
       return;
     }
 
@@ -365,7 +365,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
         .map((o) => o.trim())
         .filter((o) => o.length > 0);
       if (options.length < 2) {
-        this.creatorError.set('Ingresá al menos 2 opciones válidas.');
+        this.creatorError.set('Ingresa al menos 2 opciones válidas.');
         return;
       }
       correctOptionIndex = Math.min(this.newCorrectIndex(), options.length - 1);
@@ -398,8 +398,8 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
           this.showCreator.set(false);
           this.savingCheckpoint.set(false);
         },
-        error: (err) => {
-          this.creatorError.set(err?.error?.error ?? 'No se pudo guardar el checkpoint.');
+        error: () => {
+          this.creatorError.set('No se pudo guardar la pausa interactiva.');
           this.savingCheckpoint.set(false);
         },
       });
@@ -414,8 +414,8 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
         this.checkpoints.set(nextList);
         this.checkpointsChanged.emit(nextList);
       },
-      error: (err) => {
-        this.creatorError.set(err?.error?.error ?? 'No se pudo eliminar el checkpoint.');
+      error: () => {
+        this.creatorError.set('No se pudo eliminar la pausa interactiva.');
       },
     });
   }
@@ -455,7 +455,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       content.youtubeVideoId || extractYoutubeVideoId(content.youtubeUrl || '') || null;
 
     if (!videoId) {
-      this.playerError.set('La URL o ID de YouTube no es válida.');
+      this.playerError.set('El enlace del video no es válido.');
       return;
     }
 
@@ -515,7 +515,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       });
     } catch {
       this.playerError.set(
-        'No se pudo cargar la API de YouTube IFrame. Verificá tu conexión o abrí el video en YouTube.',
+        'No se pudo cargar el video en este momento. Verifica tu conexión o ábrelo directamente en YouTube.',
       );
     }
   }
@@ -568,17 +568,17 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   private mapYoutubeError(code: number): string {
     if (code === 101 || code === 150) {
-      return 'El propietario de este video deshabilitó la reproducción insertada (error 101/150).';
+      return 'El autor de este video no permite reproducirlo dentro de otras páginas.';
     }
     if (code === 100) {
-      return 'El video no fue encontrado o es privado (error 100).';
+      return 'El video no fue encontrado o es privado.';
     }
     if (code === 2) {
-      return 'Identificador de video inválido (error 2).';
+      return 'El enlace del video no es válido.';
     }
     if (code === 5) {
-      return 'Error del reproductor HTML5 de YouTube (error 5).';
+      return 'El navegador no pudo reproducir este video en este momento.';
     }
-    return `Ocurrió un error al reproducir el video (código ${code}).`;
+    return 'Ocurrió un problema al intentar reproducir el video.';
   }
 }

@@ -5,6 +5,7 @@ import {
   computed,
   ElementRef,
   EventEmitter,
+  HostListener,
   inject,
   Input,
   NgZone,
@@ -32,7 +33,11 @@ import {
   ExternalPdfAnnotation,
   PdfAnnotationInteropService,
 } from '../../core/services/pdf-annotation-interop.service';
-import { PdfStorageService } from '../../core/services/pdf-storage.service';
+import { PdfSettingsService } from '../../core/services/pdf-settings.service';
+import {
+  NodariaFileSystemFileHandle,
+  PdfStorageService,
+} from '../../core/services/pdf-storage.service';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdfjs/pdf.worker.min.mjs';
 
@@ -69,7 +74,18 @@ interface PageSlot {
           <span class="badge badge-primary">PDF</span>
           <div>
             <h3 class="pdf-title">{{ pdfContent().title || pdfContent().fileName }}</h3>
-            <span class="pdf-filename">{{ pdfContent().fileName }}</span>
+            <div class="pdf-meta-line">
+              <span class="pdf-filename">{{ pdfContent().fileName }}</span>
+              @if (canWriteDirect()) {
+                <span class="badge badge-emerald" title="Archivo conectado directamente desde tu equipo sin duplicar espacio">
+                  Conectado a tu archivo
+                </span>
+              } @else if (pdfLoaded()) {
+                <span class="badge" title="Copia abierta en el navegador">
+                  Copia en el navegador
+                </span>
+              }
+            </div>
           </div>
         </div>
 
@@ -189,32 +205,65 @@ interface PageSlot {
             </button>
           </div>
 
-          <!-- Interop with external PDF viewers -->
-          <div class="control-group" role="group" aria-label="Interoperabilidad PDF">
+          <!-- Interop & Relink (separate from deleting the block!) -->
+          <div class="control-group" role="group" aria-label="Sincronización PDF">
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="relinkPdfFile()"
+              [disabled]="loadingPdf() || interopBusy()"
+              title="Cambiar o volver a seleccionar el archivo PDF sin borrar tus anotaciones ni nodos"
+            >
+              Revincular archivo
+            </button>
             <button
               type="button"
               class="btn btn-sm"
               (click)="importAllExternalAnnotations()"
               [disabled]="!pdfLoaded() || interopBusy()"
-              title="Importar resaltados, subrayados y notas hechos en otros programas de PDF"
+              title="Buscar e integrar anotaciones y resaltados creados en otros lectores de PDF"
             >
-              {{ interopBusy() ? 'Procesando…' : 'Importar marcas PDF' }}
+              Traer anotaciones del PDF
             </button>
             <button
               type="button"
-              class="btn btn-sm btn-emerald"
-              (click)="exportAnnotatedPdf()"
-              [disabled]="!pdfLoaded() || interopBusy() || annotations().length === 0"
-              title="Descargar PDF con anotaciones estándar legibles en Acrobat, Edge, Chrome y otros visores"
+              class="btn btn-sm"
+              [class.btn-emerald]="unsavedPdfChanges() > 0 || !canWriteDirect()"
+              [class.btn-primary]="unsavedPdfChanges() === 0 && canWriteDirect()"
+              (click)="saveOrExportPdf()"
+              [disabled]="!pdfLoaded() || interopBusy()"
+              [title]="
+                shouldWriteDirectToDisk()
+                  ? 'Guardar anotaciones y resaltados directamente en el archivo PDF original (Ctrl+S)'
+                  : 'Descargar una copia del PDF con todas tus anotaciones, resaltados y subrayados'
+              "
             >
-              Exportar PDF ({{ annotations().length }})
+              @if (interopBusy()) {
+                Guardando PDF…
+              } @else if (shouldWriteDirectToDisk()) {
+                Guardar en PDF{{ unsavedPdfChanges() > 0 ? ' (' + unsavedPdfChanges() + ')' : '' }}
+              } @else {
+                Exportar copia PDF ({{ annotations().length }})
+              }
             </button>
           </div>
         </div>
       </header>
 
+      <!-- Hidden fallback input for Firefox / browsers without File System Access API -->
+      <input
+        #fallbackFileInput
+        type="file"
+        accept="application/pdf"
+        (change)="onFallbackRelinkSelected($event)"
+        hidden
+      />
+
       @if (errorMessage()) {
-        <div class="pdf-alert pdf-alert-error">{{ errorMessage() }}</div>
+        <div class="pdf-alert pdf-alert-error">
+          <span>{{ errorMessage() }}</span>
+          <button type="button" class="alert-close" (click)="errorMessage.set(null)">×</button>
+        </div>
       }
 
       @if (infoMessage()) {
@@ -224,23 +273,43 @@ interface PageSlot {
         </div>
       }
 
-      @if (!pdfLoaded() && !loadingPdf()) {
+      @if (needsPermissionHandle() && !pdfLoaded() && !loadingPdf()) {
         <div class="pdf-relink-box">
-          <h4>Vincular archivo PDF local</h4>
+          <h4>Confirmar acceso al documento en tu equipo</h4>
           <p>
-            El binario de <strong>{{ pdfContent().fileName }}</strong> no se guarda en PostgreSQL:
-            se almacena únicamente en el navegador (<strong>IndexedDB</strong>) para mantener
-            costo $0 y máximo rendimiento incluso en libros pesados.
+            Tu documento <strong>{{ pdfContent().fileName }}</strong> ya está conectado
+            directamente desde tu equipo. Por seguridad del navegador, solo necesitas confirmar el
+            acceso una vez en esta sesión.
           </p>
-          <label class="btn btn-primary file-picker-btn">
-            Seleccionar PDF desde tu computadora
-            <input
-              type="file"
-              accept="application/pdf"
-              (change)="onRelinkFileSelected($event)"
-              hidden
-            />
-          </label>
+          <div class="relink-actions">
+            <button
+              type="button"
+              class="btn btn-emerald"
+              (click)="authorizeStoredHandle()"
+            >
+              Autorizar y abrir {{ pdfContent().fileName }}
+            </button>
+            <button type="button" class="btn" (click)="relinkPdfFile()">
+              Elegir otro archivo
+            </button>
+          </div>
+        </div>
+      } @else if (!pdfLoaded() && !loadingPdf()) {
+        <div class="pdf-relink-box">
+          <h4>Conectar archivo PDF desde tu equipo</h4>
+          <p>
+            Tu archivo <strong>{{ pdfContent().fileName }}</strong> permanece siempre en tu equipo.
+            @if (pdfSettings.supportsDirectFileAccess) {
+              En tu navegador actual puedes conectarlo directamente para leerlo y guardar tus
+              anotaciones y resaltados sobre el mismo documento.
+            } @else {
+              En tu navegador actual puedes abrirlo aquí y luego descargar una copia actualizada
+              con todas tus anotaciones y resaltados.
+            }
+          </p>
+          <button type="button" class="btn btn-primary" (click)="relinkPdfFile()">
+            Elegir archivo PDF desde tu equipo
+          </button>
         </div>
       }
 
@@ -297,9 +366,7 @@ interface PageSlot {
                       [style.--ann-color]="ext.colorHex"
                       (click)="showAnnotationsTray.set(true); $event.stopPropagation()"
                       [title]="
-                        'Marca externa (' +
-                        ext.subtype +
-                        ')' +
+                        'Anotación de otro lector' +
                         (ext.noteText ? ': ' + ext.noteText : '')
                       "
                     ></button>
@@ -408,7 +475,7 @@ interface PageSlot {
                       <textarea
                         class="textarea"
                         rows="2"
-                        placeholder="Escribí tu nota sobre esta selección..."
+                        placeholder="Escribe tu anotación sobre esta selección…"
                         [ngModel]="pendingNoteText()"
                         (ngModelChange)="pendingNoteText.set($event)"
                       ></textarea>
@@ -419,7 +486,7 @@ interface PageSlot {
                           [disabled]="savingAnnotation() || !pendingNoteText().trim()"
                           (click)="savePendingAnnotation('note')"
                         >
-                          Guardar nota
+                          Guardar anotación
                         </button>
                       </div>
                     </div>
@@ -436,11 +503,16 @@ interface PageSlot {
         <section class="pdf-annotations-tray no-print">
           <div class="tray-header">
             <div class="tray-title-group">
-              <h4>Anotaciones ({{ visiblePageRangeLabel() }})</h4>
+              <h4>Anotaciones y resaltados ({{ visiblePageRangeLabel() }})</h4>
               <span class="badge">{{ visiblePageAnnotations().length }}</span>
+              @if (pdfSettings.settings().storagePolicy === 'pdf_priority') {
+                <span class="badge" title="Guardando anotaciones únicamente dentro del archivo PDF">
+                  Solo en el PDF
+                </span>
+              }
               @if (unimportedExternalOnVisiblePages().length > 0) {
                 <span class="badge badge-primary">
-                  +{{ unimportedExternalOnVisiblePages().length }} externas del PDF
+                  +{{ unimportedExternalOnVisiblePages().length }} de otros lectores
                 </span>
               }
             </div>
@@ -449,7 +521,7 @@ interface PageSlot {
               class="btn btn-sm"
               (click)="showAnnotationsTray.set(!showAnnotationsTray())"
             >
-              {{ showAnnotationsTray() ? 'Ocultar anotaciones' : 'Mostrar anotaciones' }}
+              {{ showAnnotationsTray() ? 'Ocultar lista' : 'Mostrar lista' }}
             </button>
           </div>
 
@@ -459,18 +531,17 @@ interface PageSlot {
               unimportedExternalOnVisiblePages().length === 0
             ) {
               <p class="empty-hint">
-                Seleccioná texto en el PDF o cambiá a modo <strong>Caja / Diagrama</strong> para
-                resaltar, anotar o crear un nodo conceptual. Si el PDF ya trae marcas hechas en
-                Acrobat, Edge u otro visor, aparecen automáticamente aquí para importarlas.
+                Selecciona texto en el documento o cambia al modo <strong>Caja / Diagrama</strong>
+                para resaltar, subrayar, anotar o crear un nodo conceptual.
               </p>
             } @else {
               <div class="annotation-grid">
-                <!-- External PDF Annotations detected on visible pages -->
+                <!-- External PDF Annotations (when auto-import is disabled or pending) -->
                 @for (ext of unimportedExternalOnVisiblePages(); track ext.externalId) {
                   <article class="annotation-item is-external-card">
                     <div class="annotation-meta">
                       <span class="ann-dot" [style.backgroundColor]="ext.colorHex"></span>
-                      <span class="ann-type">PDF externo ({{ ext.subtype }})</span>
+                      <span class="ann-type">De otro lector de PDF</span>
                       <span class="ann-page">p. {{ ext.pageNumber }}</span>
                     </div>
 
@@ -478,7 +549,7 @@ interface PageSlot {
                       <p class="ann-note-text">{{ ext.noteText }}</p>
                     } @else {
                       <p class="ann-external-hint">
-                        Marca incrustada detectada en el archivo PDF original.
+                        Resaltado o anotación detectada en el archivo PDF original.
                       </p>
                     }
 
@@ -489,7 +560,7 @@ interface PageSlot {
                         [disabled]="interopBusy()"
                         (click)="importSingleExternalAnnotation(ext, false)"
                       >
-                        Importar a Nodaria
+                        Integrar a Nodaria
                       </button>
                       <button
                         type="button"
@@ -497,13 +568,13 @@ interface PageSlot {
                         [disabled]="interopBusy()"
                         (click)="importSingleExternalAnnotation(ext, true)"
                       >
-                        Importar y + Nodo
+                        Integrar y + Nodo
                       </button>
                     </div>
                   </article>
                 }
 
-                <!-- Saved Nodaria Annotations -->
+                <!-- Saved / Active Annotations -->
                 @for (ann of visiblePageAnnotations(); track ann.id) {
                   <article
                     class="annotation-item"
@@ -513,6 +584,9 @@ interface PageSlot {
                     <div class="annotation-meta">
                       <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
                       <span class="ann-type">{{ formatAnnotationType(ann.annotationType) }}</span>
+                      @if (ann.externalUid?.startsWith('pdfext:')) {
+                        <span class="badge">Desde PDF</span>
+                      }
                       <span class="ann-page">p. {{ ann.pageNumber }}</span>
                     </div>
 
@@ -592,6 +666,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private readonly lessonApi = inject(LessonApiService);
   private readonly mascot = inject(MascotService);
   private readonly interop = inject(PdfAnnotationInteropService);
+  readonly pdfSettings = inject(PdfSettingsService);
   private readonly ngZone = inject(NgZone);
 
   @Input({ required: true }) block!: LessonBlock;
@@ -605,12 +680,17 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   @ViewChild('canvasScroll') canvasScrollRef?: ElementRef<HTMLDivElement>;
   @ViewChild('pagesHost') pagesHostRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('fallbackFileInput') fallbackFileInputRef?: ElementRef<HTMLInputElement>;
 
   readonly palette = ['#FEF08A', '#BFDBFE', '#BBF7D0', '#FBCFE8'];
 
   readonly pdfLoaded = signal(false);
   readonly loadingPdf = signal(false);
   readonly interopBusy = signal(false);
+  readonly canWriteDirect = signal(false);
+  readonly needsPermissionHandle = signal<NodariaFileSystemFileHandle | null>(null);
+  readonly unsavedPdfChanges = signal(0);
+
   readonly errorMessage = signal<string | null>(null);
   readonly infoMessage = signal<string | null>(null);
   readonly currentPage = signal(1);
@@ -625,6 +705,13 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly visiblePageSlots = signal<PageSlot[]>([]);
   readonly annotations = signal<TextAnnotation[]>([]);
   readonly rawExternalVisibleAnnotations = signal<ExternalPdfAnnotation[]>([]);
+
+  readonly shouldWriteDirectToDisk = computed(
+    () =>
+      this.pdfSettings.effectiveWriteMode() === 'direct_manual' &&
+      this.canWriteDirect() &&
+      this.activeFileHandle !== null,
+  );
 
   readonly visiblePageAnnotations = computed(() => {
     const visibleNums = new Set(this.visiblePageSlots().map((s) => s.pageNumber));
@@ -661,6 +748,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly draftBoxPage = signal<number | null>(null);
 
   private pdfDoc: PDFDocumentProxy | null = null;
+  private activeBlob: Blob | null = null;
+  private activeFileHandle: NodariaFileSystemFileHandle | null = null;
   private objectUrl: string | null = null;
   private activeRenderTasks: RenderTask[] = [];
   private lastPageTimer: ReturnType<typeof setTimeout> | null = null;
@@ -670,6 +759,20 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private loadedBlockId: string | null = null;
   private lastHandledJumpToken = 0;
   private boxStartPoint: { pageNumber: number; x: number; y: number } | null = null;
+  private autoImportedPages = new Set<number>();
+
+  @HostListener('window:keydown', ['$event'])
+  onWindowKeyDown(event: KeyboardEvent): void {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === 's' &&
+      this.pdfLoaded() &&
+      !this.interopBusy()
+    ) {
+      event.preventDefault();
+      void this.saveOrExportPdf();
+    }
+  }
 
   pdfContent(): PdfDocumentContent {
     return this.block.contentJson as PdfDocumentContent;
@@ -702,7 +805,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
       if (this.loadedBlockId !== this.block.id) {
         this.loadedBlockId = this.block.id;
-        const initialPage = Math.max(1, Math.min(content.lastPage || 1, content.totalPages || 1));
+        this.autoImportedPages.clear();
+        this.unsavedPdfChanges.set(0);
+        const initialPage = Math.max(
+          1,
+          Math.min(content.lastPage || 1, content.totalPages || 1),
+        );
         this.currentPage.set(initialPage);
         this.pageInput.set(initialPage);
         void this.loadStoredPdf();
@@ -767,7 +875,76 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.boxStartPoint = null;
   }
 
-  async onRelinkFileSelected(event: Event): Promise<void> {
+  async authorizeStoredHandle(): Promise<void> {
+    const handle = this.needsPermissionHandle();
+    if (!handle) {
+      return;
+    }
+    this.errorMessage.set(null);
+    this.loadingPdf.set(true);
+
+    try {
+      const mode =
+        this.pdfSettings.effectiveWriteMode() === 'direct_manual' ? 'readwrite' : 'read';
+      const file = await this.pdfStorage.authorizeAndReadHandle(handle, mode);
+      if (!file) {
+        this.errorMessage.set('No se otorgó permiso para leer el archivo.');
+        this.loadingPdf.set(false);
+        return;
+      }
+
+      this.needsPermissionHandle.set(null);
+      this.activeFileHandle = handle;
+      this.canWriteDirect.set(true);
+      await this.openPdfBlob(file, true);
+    } catch (err) {
+      this.errorMessage.set(
+        err instanceof Error ? err.message : 'No se pudo autorizar el acceso al archivo.',
+      );
+      this.loadingPdf.set(false);
+    }
+  }
+
+  async relinkPdfFile(): Promise<void> {
+    this.errorMessage.set(null);
+    this.infoMessage.set(null);
+
+    if (this.pdfStorage.supportsFileSystemAccess()) {
+      try {
+        const picked = await this.pdfStorage.pickPdfWithFileSystemAccess();
+        if (!picked) {
+          return;
+        }
+        this.loadingPdf.set(true);
+        const content = this.pdfContent();
+        this.activeFileHandle = picked.handle;
+        this.canWriteDirect.set(true);
+        this.needsPermissionHandle.set(null);
+
+        const detectedFp = await this.openPdfBlob(picked.file, true);
+        await this.pdfStorage.saveFileHandle(
+          content.fileKey,
+          picked.handle,
+          picked.file,
+          detectedFp ?? content.pdfFingerprint,
+        );
+        this.mascot.onPdfLinked(picked.file.name);
+        this.infoMessage.set(
+          `Documento "${picked.file.name}" conectado desde tu equipo (tus anotaciones y nodos previos se conservaron).`,
+        );
+      } catch (err) {
+        this.errorMessage.set(
+          err instanceof Error ? err.message : 'No se pudo vincular el PDF seleccionado.',
+        );
+        this.loadingPdf.set(false);
+      }
+      return;
+    }
+
+    this.fallbackFileInputRef?.nativeElement.click();
+  }
+
+  async onFallbackRelinkSelected(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) {
@@ -779,9 +956,20 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     try {
       const content = this.pdfContent();
-      await this.pdfStorage.saveFile(content.fileKey, file);
-      await this.openPdfBlob(file, true);
+      this.activeFileHandle = null;
+      this.canWriteDirect.set(false);
+      this.needsPermissionHandle.set(null);
+
+      const detectedFp = await this.openPdfBlob(file, true);
+      await this.pdfStorage.saveFile(
+        content.fileKey,
+        file,
+        detectedFp ?? content.pdfFingerprint,
+      );
       this.mascot.onPdfLinked(file.name);
+      this.infoMessage.set(
+        `Documento "${file.name}" vuelto a conectar (tus anotaciones y nodos previos se conservaron).`,
+      );
     } catch (err) {
       this.errorMessage.set(
         err instanceof Error ? err.message : 'No se pudo cargar el archivo PDF.',
@@ -801,11 +989,13 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     try {
       const created = await this.persistExternalAnnotation(ext);
-      const updated = [...this.annotations(), created];
+      const updated = this.mergeAnnotationIntoList(this.annotations(), created);
       this.annotations.set(updated);
       this.annotationsChanged.emit(updated);
       this.selectedAnnotationId.set(created.id);
-      this.infoMessage.set(`Marca de la página ${ext.pageNumber} importada a Nodaria.`);
+      this.infoMessage.set(
+        `Anotación de la página ${ext.pageNumber} integrada en Nodaria.`,
+      );
 
       if (openNodeDraft) {
         this.emitNodeFromExistingAnnotation(created);
@@ -813,7 +1003,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.mascot.onAnnotationSaved(created.annotationType);
       }
     } catch {
-      this.errorMessage.set('No se pudo importar la marca externa del PDF.');
+      this.errorMessage.set('No se pudo integrar la anotación del documento PDF.');
     } finally {
       this.interopBusy.set(false);
     }
@@ -839,60 +1029,67 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
       if (pending.length === 0) {
         this.infoMessage.set(
-          'No se encontraron marcas externas nuevas en este PDF (todas ya están importadas o el PDF no contiene anotaciones incrustadas).',
+          'No se encontraron anotaciones ni resaltados nuevos en este PDF.',
         );
         return;
       }
 
-      const newlyCreated: TextAnnotation[] = [];
+      let currentList = [...this.annotations()];
+      let importedCount = 0;
       for (const ext of pending) {
         const created = await this.persistExternalAnnotation(ext);
-        newlyCreated.push(created);
+        currentList = this.mergeAnnotationIntoList(currentList, created);
+        importedCount += 1;
       }
 
-      const updated = [...this.annotations(), ...newlyCreated];
-      this.annotations.set(updated);
-      this.annotationsChanged.emit(updated);
+      this.annotations.set(currentList);
+      this.annotationsChanged.emit(currentList);
       this.infoMessage.set(
-        `Se importaron ${newlyCreated.length} marca(s) del PDF a Nodaria.`,
+        `Se integraron ${importedCount} anotación(es) y resaltado(s) desde el PDF.`,
       );
       this.mascot.showMessage(
-        `¡Importadas ${newlyCreated.length} marcas desde el PDF original!`,
+        `¡Se integraron ${importedCount} anotaciones desde tu PDF!`,
         'happy',
       );
-    } catch (err) {
-      this.errorMessage.set(
-        err instanceof Error
-          ? err.message
-          : 'Error al importar las anotaciones del PDF.',
-      );
+    } catch {
+      this.errorMessage.set('No se pudieron leer las anotaciones del documento PDF.');
     } finally {
       this.interopBusy.set(false);
     }
   }
 
-  async exportAnnotatedPdf(): Promise<void> {
+  async saveOrExportPdf(): Promise<void> {
     this.interopBusy.set(true);
     this.errorMessage.set(null);
     this.infoMessage.set(null);
 
     try {
-      const content = this.pdfContent();
-      const record = await this.pdfStorage.getFile(content.fileKey);
-      if (!record) {
+      const sourceBlob = await this.getLiveSourceBlob();
+      if (!sourceBlob) {
         this.errorMessage.set(
-          'Volvé a vincular el archivo PDF local antes de exportarlo.',
+          'Vuelve a conectar el archivo PDF desde tu equipo antes de guardar o exportar.',
         );
         return;
       }
 
-      const exportedBlob = await this.interop.exportPdfWithAnnotations(
-        record.blob,
+      const updatedBlob = await this.interop.exportPdfWithAnnotations(
+        sourceBlob,
         this.annotations(),
       );
 
-      const baseName = content.fileName.replace(/\.pdf$/i, '');
-      const downloadUrl = URL.createObjectURL(exportedBlob);
+      if (this.shouldWriteDirectToDisk() && this.activeFileHandle) {
+        await this.pdfStorage.writeBlobToHandle(this.activeFileHandle, updatedBlob);
+        this.activeBlob = updatedBlob;
+        this.unsavedPdfChanges.set(0);
+        this.infoMessage.set(
+          `Cambios guardados directamente en "${this.pdfContent().fileName}". Al abrirlo en otros lectores de PDF verás tus anotaciones y resaltados actualizados.`,
+        );
+        this.mascot.showMessage('¡PDF actualizado con tus anotaciones y resaltados!', 'happy');
+        return;
+      }
+
+      const baseName = this.pdfContent().fileName.replace(/\.pdf$/i, '');
+      const downloadUrl = URL.createObjectURL(updatedBlob);
       const link = document.createElement('a');
       link.href = downloadUrl;
       link.download = `${baseName}-nodaria.pdf`;
@@ -901,15 +1098,14 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
 
+      this.unsavedPdfChanges.set(0);
       this.infoMessage.set(
-        `PDF exportado con ${this.annotations().length} anotación(es) estándar ISO 32000 (compatible con Acrobat, Edge, Chrome, Foxit y Vista Previa).`,
+        `Copia "${baseName}-nodaria.pdf" descargada con tus anotaciones, resaltados y subrayados compatibles con otros lectores de PDF.`,
       );
       this.mascot.onPrintTriggered();
-    } catch (err) {
+    } catch {
       this.errorMessage.set(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo exportar el PDF con anotaciones.',
+        'No se pudo guardar o exportar el documento PDF con tus anotaciones.',
       );
     } finally {
       this.interopBusy.set(false);
@@ -1104,6 +1300,24 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
 
+    if (this.pdfSettings.settings().storagePolicy === 'pdf_priority') {
+      const localAnn = this.createLocalOnlyAnnotation(
+        type,
+        pending.pageNumber,
+        pending.rects,
+        pending.selectedText,
+        noteText,
+      );
+      const updated = [...this.annotations(), localAnn];
+      this.annotations.set(updated);
+      this.annotationsChanged.emit(updated);
+      this.selectedAnnotationId.set(localAnn.id);
+      this.unsavedPdfChanges.update((c) => c + 1);
+      this.clearPendingSelection();
+      this.mascot.onAnnotationSaved(type);
+      return;
+    }
+
     this.savingAnnotation.set(true);
     this.errorMessage.set(null);
 
@@ -1118,18 +1332,17 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       })
       .subscribe({
         next: (created) => {
-          const updated = [...this.annotations(), created];
+          const updated = this.mergeAnnotationIntoList(this.annotations(), created);
           this.annotations.set(updated);
           this.annotationsChanged.emit(updated);
           this.selectedAnnotationId.set(created.id);
+          this.unsavedPdfChanges.update((c) => c + 1);
           this.clearPendingSelection();
           this.savingAnnotation.set(false);
           this.mascot.onAnnotationSaved(type);
         },
-        error: (err) => {
-          this.errorMessage.set(
-            err?.error?.error ?? 'No se pudo guardar la anotación en el backend.',
-          );
+        error: () => {
+          this.errorMessage.set('No se pudo guardar la anotación. Intenta nuevamente.');
           this.savingAnnotation.set(false);
         },
       });
@@ -1143,6 +1356,25 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     const noteText = this.pendingNoteText().trim();
     const annotationType: AnnotationType = noteText ? 'note' : 'highlight';
+
+    if (this.pdfSettings.settings().storagePolicy === 'pdf_priority') {
+      const localAnn = this.createLocalOnlyAnnotation(
+        annotationType,
+        pending.pageNumber,
+        pending.rects,
+        pending.selectedText,
+        noteText || null,
+      );
+      const updated = [...this.annotations(), localAnn];
+      this.annotations.set(updated);
+      this.annotationsChanged.emit(updated);
+      this.selectedAnnotationId.set(localAnn.id);
+      this.unsavedPdfChanges.update((c) => c + 1);
+      this.clearPendingSelection();
+      this.emitNodeFromExistingAnnotation(localAnn);
+      return;
+    }
+
     this.savingAnnotation.set(true);
     this.errorMessage.set(null);
 
@@ -1157,10 +1389,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       })
       .subscribe({
         next: (created) => {
-          const updated = [...this.annotations(), created];
+          const updated = this.mergeAnnotationIntoList(this.annotations(), created);
           this.annotations.set(updated);
           this.annotationsChanged.emit(updated);
           this.selectedAnnotationId.set(created.id);
+          this.unsavedPdfChanges.update((c) => c + 1);
           this.clearPendingSelection();
           this.savingAnnotation.set(false);
           this.emitNodeFromExistingAnnotation(created);
@@ -1180,9 +1413,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const suggestedLabel = raw.length > 60 ? `${raw.slice(0, 57)}...` : raw;
     const suggestedSummary = ann.noteText ?? ann.selectedText ?? '';
 
+    const isLocalOnly = ann.id.startsWith('local-');
+
     this.createNodeRequested.emit({
       sourceBlockId: this.block.id,
-      sourceAnnotationId: ann.id,
+      sourceAnnotationId: isLocalOnly ? null : ann.id,
       sourcePageNumber: pageNum,
       suggestedLabel,
       suggestedSummary,
@@ -1207,10 +1442,31 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         ? 'highlight'
         : ann.annotationType;
 
+    // If edited in Nodaria, clear pdfext: prefix so export writes the edited version cleanly
+    const nextExternalUid = ann.externalUid?.startsWith('pdfext:') ? null : ann.externalUid;
+
+    if (ann.id.startsWith('local-')) {
+      const updatedAnn: TextAnnotation = {
+        ...ann,
+        annotationType: nextType,
+        noteText: text || null,
+        externalUid: nextExternalUid,
+      };
+      const nextList = this.annotations().map((item) =>
+        item.id === updatedAnn.id ? updatedAnn : item,
+      );
+      this.annotations.set(nextList);
+      this.annotationsChanged.emit(nextList);
+      this.editingAnnotationId.set(null);
+      this.unsavedPdfChanges.update((c) => c + 1);
+      return;
+    }
+
     this.annotationApi
       .updateAnnotation(ann.id, {
         annotationType: nextType,
         noteText: text || null,
+        externalUid: nextExternalUid ?? null,
       })
       .subscribe({
         next: (updatedAnn) => {
@@ -1220,6 +1476,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           this.annotations.set(nextList);
           this.annotationsChanged.emit(nextList);
           this.editingAnnotationId.set(null);
+          this.unsavedPdfChanges.update((c) => c + 1);
         },
         error: (err) => {
           this.errorMessage.set(err?.error?.error ?? 'No se pudo actualizar la anotación.');
@@ -1228,11 +1485,23 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   deleteAnnotation(ann: TextAnnotation): void {
+    if (ann.id.startsWith('local-')) {
+      const nextList = this.annotations().filter((item) => item.id !== ann.id);
+      this.annotations.set(nextList);
+      this.annotationsChanged.emit(nextList);
+      this.unsavedPdfChanges.update((c) => c + 1);
+      if (this.selectedAnnotationId() === ann.id) {
+        this.selectedAnnotationId.set(null);
+      }
+      return;
+    }
+
     this.annotationApi.deleteAnnotation(ann.id).subscribe({
       next: () => {
         const nextList = this.annotations().filter((item) => item.id !== ann.id);
         this.annotations.set(nextList);
         this.annotationsChanged.emit(nextList);
+        this.unsavedPdfChanges.update((c) => c + 1);
         if (this.selectedAnnotationId() === ann.id) {
           this.selectedAnnotationId.set(null);
         }
@@ -1256,12 +1525,51 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     return 'Nota';
   }
 
+  private createLocalOnlyAnnotation(
+    type: AnnotationType,
+    pageNumber: number,
+    rectsJson: PdfAnnotationRect[],
+    selectedText: string | null,
+    noteText: string | null,
+    externalUid: string | null = null,
+  ): TextAnnotation {
+    return {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      blockId: this.block.id,
+      annotationType: type,
+      colorHex: this.activeColor(),
+      startOffset: null,
+      endOffset: null,
+      pageNumber,
+      rectsJson,
+      selectedText,
+      externalUid,
+      noteText,
+    };
+  }
+
   private async persistExternalAnnotation(
     ext: ExternalPdfAnnotation,
   ): Promise<TextAnnotation> {
     const hasNoteText = Boolean(ext.noteText && ext.noteText.trim().length > 0);
     const annotationType: AnnotationType =
       ext.annotationType === 'note' && !hasNoteText ? 'highlight' : ext.annotationType;
+
+    if (this.pdfSettings.settings().storagePolicy === 'pdf_priority') {
+      return {
+        id: `local-ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        blockId: this.block.id,
+        annotationType,
+        colorHex: ext.colorHex,
+        startOffset: null,
+        endOffset: null,
+        pageNumber: ext.pageNumber,
+        rectsJson: ext.rectsJson,
+        selectedText: null,
+        externalUid: ext.isFromNodaria ? null : ext.externalUid,
+        noteText: hasNoteText ? ext.noteText : null,
+      };
+    }
 
     return firstValueFrom(
       this.annotationApi.createAnnotation(this.block.id, {
@@ -1270,35 +1578,85 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         pageNumber: ext.pageNumber,
         rectsJson: ext.rectsJson,
         selectedText: null,
+        externalUid: ext.isFromNodaria ? null : ext.externalUid,
         noteText: hasNoteText ? ext.noteText : null,
       }),
     );
+  }
+
+  private mergeAnnotationIntoList(
+    list: TextAnnotation[],
+    item: TextAnnotation,
+  ): TextAnnotation[] {
+    if (list.some((existing) => existing.id === item.id)) {
+      return list.map((existing) => (existing.id === item.id ? item : existing));
+    }
+    return [...list, item];
+  }
+
+  private async getLiveSourceBlob(): Promise<Blob | null> {
+    if (this.activeFileHandle) {
+      try {
+        return await this.activeFileHandle.getFile();
+      } catch {
+        // Fallback to cached activeBlob
+      }
+    }
+    if (this.activeBlob) {
+      return this.activeBlob;
+    }
+    const content = this.pdfContent();
+    const resolved = await this.pdfStorage.resolveLocalPdf({
+      fileKey: content.fileKey,
+      pdfFingerprint: content.pdfFingerprint,
+    });
+    return resolved.status === 'ready' ? resolved.blob : null;
   }
 
   private async loadStoredPdf(): Promise<void> {
     this.cleanupPdfInstance();
     this.errorMessage.set(null);
     this.loadingPdf.set(true);
+    this.needsPermissionHandle.set(null);
+    this.activeFileHandle = null;
+    this.canWriteDirect.set(false);
 
     try {
-      const record = await this.pdfStorage.getFile(this.pdfContent().fileKey);
-      if (!record) {
+      const content = this.pdfContent();
+      const resolved = await this.pdfStorage.resolveLocalPdf({
+        fileKey: content.fileKey,
+        pdfFingerprint: content.pdfFingerprint,
+      });
+
+      if (resolved.status === 'missing') {
         this.pdfLoaded.set(false);
         this.loadingPdf.set(false);
         return;
       }
-      await this.openPdfBlob(record.blob, false);
-    } catch (err) {
-      this.errorMessage.set(
-        err instanceof Error ? err.message : 'Error leyendo el PDF desde IndexedDB.',
-      );
+
+      if (resolved.status === 'needs_permission') {
+        this.needsPermissionHandle.set(resolved.handle);
+        this.pdfLoaded.set(false);
+        this.loadingPdf.set(false);
+        return;
+      }
+
+      this.activeFileHandle = resolved.handle ?? null;
+      this.canWriteDirect.set(resolved.canWriteDirect);
+      await this.openPdfBlob(resolved.blob, false);
+    } catch {
+      this.errorMessage.set('No se pudo abrir el documento PDF guardado.');
       this.pdfLoaded.set(false);
       this.loadingPdf.set(false);
     }
   }
 
-  private async openPdfBlob(blob: Blob, syncMetadata: boolean): Promise<void> {
+  private async openPdfBlob(
+    blob: Blob,
+    syncMetadata: boolean,
+  ): Promise<string | undefined> {
     this.cleanupPdfInstance();
+    this.activeBlob = blob;
     this.objectUrl = URL.createObjectURL(blob);
 
     const loadingTask = pdfjsLib.getDocument({ url: this.objectUrl });
@@ -1306,6 +1664,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     this.pdfDoc = doc;
     this.totalPages.set(doc.numPages);
+    const detectedFingerprint = this.interop.getDocumentFingerprint(doc);
 
     const content = this.pdfContent();
     const clampedPage = Math.max(1, Math.min(this.currentPage(), doc.numPages));
@@ -1314,13 +1673,18 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.pdfLoaded.set(true);
     this.loadingPdf.set(false);
 
-    if (syncMetadata && content.totalPages !== doc.numPages) {
-      this.persistBlockMetadata(doc.numPages, clampedPage);
+    const needsFpSync = Boolean(
+      detectedFingerprint && content.pdfFingerprint !== detectedFingerprint,
+    );
+    if ((syncMetadata && content.totalPages !== doc.numPages) || needsFpSync) {
+      this.persistBlockMetadata(doc.numPages, clampedPage, detectedFingerprint);
     }
 
     setTimeout(() => {
       void this.renderVisiblePages();
     }, 0);
+
+    return detectedFingerprint;
   }
 
   private getTargetPageNumbers(): number[] {
@@ -1349,7 +1713,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         return;
       }
 
-      // Extract standard embedded annotations from external PDF viewers on these pages
       const externalByPage = await Promise.all(
         pages.map((page, idx) =>
           this.interop.extractPageExternalAnnotations(page, pageNumbers[idx]),
@@ -1358,7 +1721,26 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       if (token !== this.renderVersion) {
         return;
       }
-      this.rawExternalVisibleAnnotations.set(externalByPage.flat());
+
+      const flatExternal = externalByPage.flat();
+      this.rawExternalVisibleAnnotations.set(flatExternal);
+
+      // Automatic import of external PDF annotations when enabled in user settings
+      if (this.pdfSettings.settings().autoImportExternal && flatExternal.length > 0) {
+        const pagesToAutoImport = pageNumbers.filter((p) => !this.autoImportedPages.has(p));
+        if (pagesToAutoImport.length > 0) {
+          for (const p of pagesToAutoImport) {
+            this.autoImportedPages.add(p);
+          }
+          const candidates = this.interop.filterUnimportedExternal(
+            flatExternal.filter((ext) => pagesToAutoImport.includes(ext.pageNumber)),
+            this.annotations(),
+          );
+          if (candidates.length > 0) {
+            void this.autoImportExternalList(candidates);
+          }
+        }
+      }
 
       const baseViewports = pages.map((p) => p.getViewport({ scale: 1 }));
       const containerWidth = Math.max(
@@ -1452,8 +1834,28 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     } catch (err) {
       const name = err instanceof Error ? err.name : '';
       if (name !== 'RenderingCancelledException' && token === this.renderVersion) {
-        this.errorMessage.set('Error al renderizar la página del PDF.');
+        this.errorMessage.set('No se pudo mostrar esta página del documento PDF.');
       }
+    }
+  }
+
+  private async autoImportExternalList(
+    candidates: ExternalPdfAnnotation[],
+  ): Promise<void> {
+    let nextList = [...this.annotations()];
+    let count = 0;
+    for (const ext of candidates) {
+      try {
+        const created = await this.persistExternalAnnotation(ext);
+        nextList = this.mergeAnnotationIntoList(nextList, created);
+        count += 1;
+      } catch {
+        // Non-blocking auto-import
+      }
+    }
+    if (count > 0) {
+      this.annotations.set(nextList);
+      this.annotationsChanged.emit(nextList);
     }
   }
 
@@ -1485,14 +1887,24 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }, 500);
   }
 
-  private persistBlockMetadata(totalPages: number, lastPage: number): void {
+  private persistBlockMetadata(
+    totalPages: number,
+    lastPage: number,
+    pdfFingerprint?: string,
+  ): void {
     const content = this.pdfContent();
-    if (content.totalPages === totalPages && content.lastPage === lastPage) {
+    const nextFingerprint = pdfFingerprint ?? content.pdfFingerprint;
+    if (
+      content.totalPages === totalPages &&
+      content.lastPage === lastPage &&
+      content.pdfFingerprint === nextFingerprint
+    ) {
       return;
     }
 
     const updatedContent: PdfDocumentContent = {
       ...content,
+      ...(nextFingerprint ? { pdfFingerprint: nextFingerprint } : {}),
       totalPages,
       lastPage,
     };

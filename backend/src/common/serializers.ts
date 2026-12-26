@@ -31,6 +31,7 @@ export interface SerializedAnnotation {
   pageNumber: number | null;
   rectsJson: PdfAnnotationRect[] | null;
   selectedText: string | null;
+  externalUid: string | null;
   noteText: string | null;
   createdAt: string;
   updatedAt: string;
@@ -44,6 +45,7 @@ export interface SerializedConceptNode {
   sourceBlockId: string | null;
   sourceAnnotationId: string | null;
   sourcePageNumber: number | null;
+  sourcePdfFingerprint: string | null;
   posX: number | null;
   posY: number | null;
   createdAt: string;
@@ -126,6 +128,7 @@ export function serializeAnnotation(annotation: TextAnnotation): SerializedAnnot
     pageNumber: annotation.pageNumber,
     rectsJson,
     selectedText: annotation.selectedText,
+    externalUid: annotation.externalUid,
     noteText: annotation.noteText,
     createdAt: annotation.createdAt.toISOString(),
     updatedAt: annotation.updatedAt.toISOString(),
@@ -142,6 +145,7 @@ export function serializeConceptNode(node: ConceptNode): SerializedConceptNode {
     sourceAnnotationId:
       node.sourceAnnotationId !== null ? node.sourceAnnotationId.toString() : null,
     sourcePageNumber: node.sourcePageNumber,
+    sourcePdfFingerprint: node.sourcePdfFingerprint,
     posX: node.posX,
     posY: node.posY,
     createdAt: node.createdAt.toISOString(),

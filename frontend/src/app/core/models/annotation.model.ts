@@ -17,6 +17,7 @@ export interface TextAnnotation {
   pageNumber: number | null;
   rectsJson: PdfAnnotationRect[] | null;
   selectedText: string | null;
+  externalUid?: string | null;
   noteText: string | null;
   createdAt?: string;
   updatedAt?: string;
@@ -37,6 +38,7 @@ export interface CreatePdfAnnotationPayload {
   pageNumber: number;
   rectsJson: PdfAnnotationRect[];
   selectedText?: string | null;
+  externalUid?: string | null;
   noteText?: string | null;
 }
 
@@ -45,6 +47,7 @@ export interface UpdateAnnotationPayload {
   colorHex?: string;
   noteText?: string | null;
   selectedText?: string | null;
+  externalUid?: string | null;
   pageNumber?: number;
   rectsJson?: PdfAnnotationRect[];
 }
