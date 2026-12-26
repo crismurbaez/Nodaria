@@ -224,18 +224,26 @@ export class PdfStorageService {
     return handle.getFile();
   }
 
+  async ensureWritePermission(handle: NodariaFileSystemFileHandle): Promise<boolean> {
+    if (!handle.queryPermission || !handle.requestPermission) {
+      return true;
+    }
+    let state = await handle.queryPermission({ mode: 'readwrite' });
+    if (state !== 'granted') {
+      state = await handle.requestPermission({ mode: 'readwrite' });
+    }
+    return state === 'granted';
+  }
+
   async writeBlobToHandle(
     handle: NodariaFileSystemFileHandle,
     blob: Blob,
   ): Promise<void> {
-    if (handle.queryPermission && handle.requestPermission) {
-      let state = await handle.queryPermission({ mode: 'readwrite' });
-      if (state !== 'granted') {
-        state = await handle.requestPermission({ mode: 'readwrite' });
-      }
-      if (state !== 'granted') {
-        throw new Error('Permiso de escritura denegado por el usuario.');
-      }
+    const allowed = await this.ensureWritePermission(handle);
+    if (!allowed) {
+      const err = new Error('Permiso de escritura denegado.');
+      err.name = 'PermissionDeniedError';
+      throw err;
     }
 
     const writable = await handle.createWritable();

@@ -8,6 +8,7 @@ import {
   PDFNumber,
   PDFString,
 } from 'pdf-lib';
+import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/display/api';
 import {
   AnnotationType,
@@ -152,19 +153,39 @@ export class PdfAnnotationInteropService {
   }
 
   /**
-   * Embeds Nodaria annotations into a PDF using standard ISO 32000 dictionaries
-   * (/Highlight, /Underline, /Text + /QuadPoints + /Contents + /NM).
+   * Embeds Nodaria annotations into a PDF using standard ISO 32000 dictionaries.
    *
-   * Idempotent: removes any previous `nodaria-*` annotations before writing the current set,
-   * so updating/deleting marks in Nodaria stays clean across repeated saves without touching
-   * annotations created by external PDF viewers (Adobe Acrobat, Edge, Foxit, Preview, etc.).
+   * Two-tier resilient engine:
+   * 1) Primary: `pdf-lib` (full /Highlight, /Underline, /Text + /NM support).
+   * 2) Automatic fallback: `pdfjs-dist` native incremental update (`saveDocument()`),
+   *    which handles older/scanned PDFs whose earlier objects fail strict parsers.
    */
   async exportPdfWithAnnotations(
     sourceBlob: Blob,
     annotations: TextAnnotation[],
+    touchedPages: number[] = [],
+  ): Promise<Blob> {
+    try {
+      return await this.exportWithPdfLib(sourceBlob, annotations);
+    } catch (pdfLibErr) {
+      console.warn(
+        'pdf-lib no pudo reescribir el documento; usando guardado incremental compatible:',
+        pdfLibErr,
+      );
+      return await this.exportWithPdfJsIncremental(sourceBlob, annotations, touchedPages);
+    }
+  }
+
+  private async exportWithPdfLib(
+    sourceBlob: Blob,
+    annotations: TextAnnotation[],
   ): Promise<Blob> {
     const buffer = await sourceBlob.arrayBuffer();
-    const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+    const pdfDoc = await PDFDocument.load(buffer, {
+      ignoreEncryption: true,
+      throwOnInvalidObject: false,
+      updateMetadata: false,
+    });
     const pages = pdfDoc.getPages();
 
     const byPage = new Map<number, TextAnnotation[]>();
@@ -298,8 +319,158 @@ export class PdfAnnotationInteropService {
       page.node.set(PDFName.of('Annots'), newAnnotsArray);
     }
 
-    const savedBytes = await pdfDoc.save();
+    const savedBytes = await pdfDoc.save({ useObjectStreams: false });
     return new Blob([savedBytes], { type: 'application/pdf' });
+  }
+
+  /**
+   * Fallback writer using pdfjs-dist's native ISO 32000 Incremental Update engine (`saveDocument()`).
+   * Appends only the modified page/annotation objects without re-parsing malformed legacy objects.
+   */
+  private async exportWithPdfJsIncremental(
+    sourceBlob: Blob,
+    annotations: TextAnnotation[],
+    touchedPages: number[] = [],
+  ): Promise<Blob> {
+    const tempUrl = URL.createObjectURL(sourceBlob);
+    let tempDoc: PDFDocumentProxy | null = null;
+
+    try {
+      tempDoc = await pdfjsLib.getDocument({ url: tempUrl }).promise;
+      const storage = tempDoc.annotationStorage;
+      const prefix = 'pdfjs_internal_editor_';
+
+      const byPage = new Map<number, TextAnnotation[]>();
+      for (const p of touchedPages) {
+        if (p >= 1 && p <= tempDoc.numPages && !byPage.has(p)) {
+          byPage.set(p, []);
+        }
+      }
+      for (const ann of annotations) {
+        if (ann.pageNumber === null || !ann.rectsJson || ann.rectsJson.length === 0) {
+          continue;
+        }
+        const list = byPage.get(ann.pageNumber) ?? [];
+        list.push(ann);
+        byPage.set(ann.pageNumber, list);
+      }
+
+      let editorCounter = 0;
+
+      for (const [pageNumber, pageAnnotations] of byPage.entries()) {
+        if (pageNumber < 1 || pageNumber > tempDoc.numPages) {
+          continue;
+        }
+
+        const page = await tempDoc.getPage(pageNumber);
+        const pageIndex = pageNumber - 1;
+        const viewport = page.getViewport({ scale: 1 });
+
+        // Remove previously saved Nodaria annotations on this page so saves stay idempotent
+        const existingRaw = (await page.getAnnotations({
+          intent: 'display',
+        })) as RawPdfJsAnnotation[];
+        for (const raw of existingRaw) {
+          const author = this.extractAuthor(raw);
+          if (author === 'Nodaria' && raw.id) {
+            storage.setValue(`${prefix}del_${editorCounter++}`, {
+              id: raw.id,
+              deleted: true,
+              pageIndex,
+            });
+          }
+        }
+
+        for (const ann of pageAnnotations) {
+          if (ann.externalUid && ann.externalUid.startsWith('pdfext:')) {
+            continue;
+          }
+
+          const rects = ann.rectsJson ?? [];
+          if (rects.length === 0) {
+            continue;
+          }
+
+          const pdfRects: Array<[number, number, number, number]> = rects.map((r) => {
+            const topY =
+              ann.annotationType === 'underline'
+                ? Math.min(1, r.y + r.height * 0.82)
+                : r.y;
+            const bottomY = Math.min(1, r.y + r.height);
+
+            const [px1, py1] = viewport.convertToPdfPoint(
+              r.x * viewport.width,
+              topY * viewport.height,
+            );
+            const [px2, py2] = viewport.convertToPdfPoint(
+              Math.min(1, r.x + r.width) * viewport.width,
+              bottomY * viewport.height,
+            );
+            return [
+              Math.min(px1, px2),
+              Math.min(py1, py2),
+              Math.max(px1, px2),
+              Math.max(py1, py2),
+            ];
+          });
+
+          const bounds = this.computeUnionRect(pdfRects);
+          const quadPoints = this.buildQuadPoints(pdfRects);
+          const outlines = pdfRects.map(([x1, y1, x2, y2]) => [
+            x1,
+            y1,
+            x2,
+            y1,
+            x2,
+            y2,
+            x1,
+            y2,
+          ]);
+          const rgb255 = this.hexToRgb255(ann.colorHex);
+
+          storage.setValue(`${prefix}hl_${editorCounter++}`, {
+            annotationType: 9, // AnnotationEditorType.HIGHLIGHT
+            pageIndex,
+            color: rgb255,
+            opacity: ann.annotationType === 'underline' ? 0.9 : 0.42,
+            rect: bounds,
+            quadPoints,
+            outlines,
+            rotation: page.rotate || 0,
+            user: 'Nodaria',
+          });
+
+          if (ann.annotationType === 'note' && ann.noteText) {
+            const first = pdfRects[0];
+            const noteWidth = Math.min(220, Math.max(120, first[2] - first[0]));
+            const noteHeight = 36;
+            const nx1 = first[0];
+            const ny1 = first[3] + 4;
+            const nx2 = nx1 + noteWidth;
+            const ny2 = ny1 + noteHeight;
+
+            storage.setValue(`${prefix}ft_${editorCounter++}`, {
+              annotationType: 3, // AnnotationEditorType.FREETEXT
+              pageIndex,
+              color: [31, 41, 55],
+              fontSize: 10,
+              value: ann.noteText,
+              rect: [nx1, ny1, nx2, ny2],
+              rotation: page.rotate || 0,
+              user: 'Nodaria',
+            });
+          }
+        }
+      }
+
+      const savedBytes = await tempDoc.saveDocument();
+      return new Blob([savedBytes], { type: 'application/pdf' });
+    } finally {
+      if (tempDoc) {
+        await tempDoc.destroy();
+      }
+      URL.revokeObjectURL(tempUrl);
+    }
   }
 
   private isNodariaOwnedPdfDict(dict: PDFDict): boolean {
@@ -513,6 +684,11 @@ export class PdfAnnotationInteropService {
       }
     }
     return [0.996, 0.941, 0.541];
+  }
+
+  private hexToRgb255(hex: string): [number, number, number] {
+    const [r, g, b] = this.hexToRgbUnit(hex);
+    return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
   }
 
   private isSimilarAnnotation(

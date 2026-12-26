@@ -262,7 +262,25 @@ interface PageSlot {
       @if (errorMessage()) {
         <div class="pdf-alert pdf-alert-error">
           <span>{{ errorMessage() }}</span>
-          <button type="button" class="alert-close" (click)="errorMessage.set(null)">×</button>
+          <div class="alert-actions">
+            @if (offerDownloadFallback()) {
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                [disabled]="interopBusy()"
+                (click)="saveOrExportPdf(true)"
+              >
+                Descargar copia PDF
+              </button>
+            }
+            <button
+              type="button"
+              class="alert-close"
+              (click)="errorMessage.set(null); offerDownloadFallback.set(false)"
+            >
+              ×
+            </button>
+          </div>
         </div>
       }
 
@@ -692,6 +710,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly unsavedPdfChanges = signal(0);
 
   readonly errorMessage = signal<string | null>(null);
+  readonly offerDownloadFallback = signal(false);
   readonly infoMessage = signal<string | null>(null);
   readonly currentPage = signal(1);
   readonly pageInput = signal(1);
@@ -760,6 +779,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private lastHandledJumpToken = 0;
   private boxStartPoint: { pageNumber: number; x: number; y: number } | null = null;
   private autoImportedPages = new Set<number>();
+  private touchedPages = new Set<number>();
 
   @HostListener('window:keydown', ['$event'])
   onWindowKeyDown(event: KeyboardEvent): void {
@@ -1058,12 +1078,28 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
   }
 
-  async saveOrExportPdf(): Promise<void> {
+  async saveOrExportPdf(forceDownloadCopy = false): Promise<void> {
     this.interopBusy.set(true);
     this.errorMessage.set(null);
+    this.offerDownloadFallback.set(false);
     this.infoMessage.set(null);
 
+    const writeDirect = !forceDownloadCopy && this.shouldWriteDirectToDisk() && this.activeFileHandle !== null;
+
     try {
+      // IMPORTANT: Request write permission IMMEDIATELY inside the user click gesture,
+      // before running pdf-lib on large PDFs (which can take several seconds and expire user activation).
+      if (writeDirect && this.activeFileHandle) {
+        const granted = await this.pdfStorage.ensureWritePermission(this.activeFileHandle);
+        if (!granted) {
+          this.errorMessage.set(
+            'No se otorgó permiso para modificar el archivo en tu equipo. Vuelve a intentarlo aceptando el permiso o descarga una copia actualizada.',
+          );
+          this.offerDownloadFallback.set(true);
+          return;
+        }
+      }
+
       const sourceBlob = await this.getLiveSourceBlob();
       if (!sourceBlob) {
         this.errorMessage.set(
@@ -1075,12 +1111,14 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const updatedBlob = await this.interop.exportPdfWithAnnotations(
         sourceBlob,
         this.annotations(),
+        Array.from(this.touchedPages),
       );
 
-      if (this.shouldWriteDirectToDisk() && this.activeFileHandle) {
+      if (writeDirect && this.activeFileHandle) {
         await this.pdfStorage.writeBlobToHandle(this.activeFileHandle, updatedBlob);
         this.activeBlob = updatedBlob;
         this.unsavedPdfChanges.set(0);
+        this.touchedPages.clear();
         this.infoMessage.set(
           `Cambios guardados directamente en "${this.pdfContent().fileName}". Al abrirlo en otros lectores de PDF verás tus anotaciones y resaltados actualizados.`,
         );
@@ -1103,10 +1141,41 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         `Copia "${baseName}-nodaria.pdf" descargada con tus anotaciones, resaltados y subrayados compatibles con otros lectores de PDF.`,
       );
       this.mascot.onPrintTriggered();
-    } catch {
-      this.errorMessage.set(
-        'No se pudo guardar o exportar el documento PDF con tus anotaciones.',
-      );
+    } catch (err) {
+      console.error('Error al guardar o exportar el PDF:', err);
+      const errName = err instanceof Error ? err.name : '';
+      const errMsg = err instanceof Error ? err.message : '';
+
+      if (
+        errName === 'NotAllowedError' ||
+        errName === 'SecurityError' ||
+        errName === 'PermissionDeniedError'
+      ) {
+        this.errorMessage.set(
+          'El navegador bloqueó el guardado directo sobre el archivo original. Puedes aceptar el permiso al reintentar o descargar una copia actualizada.',
+        );
+        this.offerDownloadFallback.set(true);
+      } else if (
+        errName === 'NoModificationAllowedError' ||
+        errName === 'InvalidStateError' ||
+        /locked|in use|being used/i.test(errMsg)
+      ) {
+        this.errorMessage.set(
+          'No se pudo modificar el archivo porque está abierto en otro programa o protegido contra escritura. Ciérralo en otros programas o descarga una copia actualizada.',
+        );
+        this.offerDownloadFallback.set(true);
+      } else if (/encrypted|password/i.test(errMsg)) {
+        this.errorMessage.set(
+          'Este documento PDF tiene una protección de seguridad que impide guardar cambios dentro del archivo. Tus anotaciones siguen guardadas en Nodaria.',
+        );
+      } else {
+        this.errorMessage.set(
+          'Este archivo PDF tiene una estructura especial que impidió guardar las anotaciones dentro del documento. Tus anotaciones siguen seguras en Nodaria.',
+        );
+        if (writeDirect) {
+          this.offerDownloadFallback.set(true);
+        }
+      }
     } finally {
       this.interopBusy.set(false);
     }
@@ -1489,6 +1558,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const nextList = this.annotations().filter((item) => item.id !== ann.id);
       this.annotations.set(nextList);
       this.annotationsChanged.emit(nextList);
+      if (ann.pageNumber !== null) {
+        this.touchedPages.add(ann.pageNumber);
+      }
       this.unsavedPdfChanges.update((c) => c + 1);
       if (this.selectedAnnotationId() === ann.id) {
         this.selectedAnnotationId.set(null);
@@ -1501,6 +1573,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         const nextList = this.annotations().filter((item) => item.id !== ann.id);
         this.annotations.set(nextList);
         this.annotationsChanged.emit(nextList);
+        if (ann.pageNumber !== null) {
+          this.touchedPages.add(ann.pageNumber);
+        }
         this.unsavedPdfChanges.update((c) => c + 1);
         if (this.selectedAnnotationId() === ann.id) {
           this.selectedAnnotationId.set(null);
