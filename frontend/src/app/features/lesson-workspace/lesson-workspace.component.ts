@@ -635,7 +635,10 @@ type LessonLayoutUndoAction =
       </section>
 
       @if (workspace.activeLesson(); as activeForLink) {
-        <app-cross-link-modal [lesson]="activeForLink" />
+        <app-cross-link-modal
+          [lesson]="activeForLink"
+          (blockAnnotationsAdded)="onCrossLinkAnnotationAdded($event)"
+        />
       }
     </div>
   `,
@@ -1476,6 +1479,19 @@ export class LessonWorkspaceComponent implements OnInit {
     this.workspace.setActiveLesson({
       ...current,
       blocks: current.blocks.map((b) => (b.id === blockId ? { ...b, annotations } : b)),
+    });
+  }
+
+  onCrossLinkAnnotationAdded(event: { blockId: string; annotation: TextAnnotation }): void {
+    const current = this.workspace.activeLesson();
+    if (!current) return;
+    this.workspace.setActiveLesson({
+      ...current,
+      blocks: current.blocks.map((b) =>
+        b.id === event.blockId
+          ? { ...b, annotations: [...(b.annotations ?? []), event.annotation] }
+          : b,
+      ),
     });
   }
 

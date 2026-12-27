@@ -2,6 +2,54 @@ import { computed, Injectable, signal } from '@angular/core';
 import { PdfAnnotationRect, TextAnnotation } from '../models/annotation.model';
 import { ConceptEdge, ConceptNode } from '../models/graph.model';
 
+export type RelationEndpointKind =
+  | 'pdf_markup'
+  | 'node'
+  | 'video_moment'
+  | 'note'
+  | 'free_text';
+
+/**
+ * Strict navigation priority requested by user:
+ * 1. PDF -> 2. Nodo -> 3. Video -> 4. Nota -> 5. Texto libre
+ */
+export const RELATION_PRIORITY: Record<RelationEndpointKind, number> = {
+  pdf_markup: 1,
+  node: 2,
+  video_moment: 3,
+  note: 4,
+  free_text: 5,
+};
+
+export interface RelationEndpoint {
+  kind: RelationEndpointKind;
+  media: 'pdf' | 'video' | 'graph';
+  blockId: string | null;
+  annotationId?: string | null;
+  nodeId?: string | null;
+  pageNumber?: number | null;
+  rectsJson?: PdfAnnotationRect[] | null;
+  timestampSec?: number | null;
+  endSec?: number | null;
+  label: string;
+}
+
+export interface StudyRelation {
+  id: string;
+  lessonId: string;
+  from: RelationEndpoint;
+  to: RelationEndpoint;
+  relationLabel: string | null;
+  createdAt: string;
+}
+
+export interface ResolvedRelationTarget {
+  relationId: string | null;
+  endpoint: RelationEndpoint;
+  relationLabel: string | null;
+  priority: number;
+}
+
 export interface PdfFocusRequest {
   blockId: string | null;
   pageNumber: number;
@@ -47,9 +95,11 @@ export interface NodeExternalDelete {
 }
 
 export interface CrossLinkRequest {
-  sourceKind: 'pdf' | 'video';
-  sourceBlockId: string;
+  sourceKind: 'pdf' | 'video' | 'node';
+  sourceEndpointKind?: RelationEndpointKind;
+  sourceBlockId: string | null;
   sourceAnnotationId?: string | null;
+  sourceNodeId?: string | null;
   sourcePageNumber?: number | null;
   sourceRectsJson?: PdfAnnotationRect[] | null;
   sourceTimestampSec?: number | null;
@@ -71,10 +121,28 @@ export interface CrossLinkTarget {
   sourceRectsJson?: PdfAnnotationRect[] | null;
 }
 
+const RELATIONS_STORAGE_KEY = 'nodaria_direct_relations_v1';
+
+export function classifyAnnotationEndpointKind(ann: TextAnnotation): RelationEndpointKind {
+  if (ann.annotationType === 'note') {
+    return ann.noteFormatJson?.kind === 'free_text' ? 'free_text' : 'note';
+  }
+  return 'pdf_markup';
+}
+
+export function formatEndpointKindLabel(kind: RelationEndpointKind): string {
+  if (kind === 'pdf_markup') return 'PDF';
+  if (kind === 'node') return 'Nodo';
+  if (kind === 'video_moment') return 'Video';
+  if (kind === 'note') return 'Nota';
+  return 'Texto libre';
+}
+
 @Injectable({ providedIn: 'root' })
 export class StudyLinkService {
   readonly nodes = signal<ConceptNode[]>([]);
   readonly edges = signal<ConceptEdge[]>([]);
+  readonly relations = signal<StudyRelation[]>(this.readAllRelations());
   private readonly annotationsByBlock = signal<Record<string, TextAnnotation[]>>({});
 
   readonly annotations = computed<TextAnnotation[]>(() => {
@@ -130,6 +198,310 @@ export class StudyLinkService {
     this.undoOwners = this.undoOwners.filter((o) => o !== owner);
   }
 
+  // --- Direct Relations CRUD (No Forced Concept Nodes!) ---
+  addRelation(
+    lessonId: string,
+    from: RelationEndpoint,
+    to: RelationEndpoint,
+    relationLabel: string | null = null,
+  ): StudyRelation {
+    const cleanLabel = relationLabel?.trim() || null;
+    const fromKey = this.endpointKey(from);
+    const toKey = this.endpointKey(to);
+    const existing = this.relations().find(
+      (r) =>
+        r.lessonId === lessonId &&
+        ((this.endpointKey(r.from) === fromKey && this.endpointKey(r.to) === toKey) ||
+          (this.endpointKey(r.from) === toKey && this.endpointKey(r.to) === fromKey)),
+    );
+    if (existing) {
+      if (cleanLabel && existing.relationLabel !== cleanLabel) {
+        const updated = { ...existing, relationLabel: cleanLabel };
+        const next = this.relations().map((r) => (r.id === existing.id ? updated : r));
+        this.relations.set(next);
+        this.persistAllRelations(next);
+        return updated;
+      }
+      return existing;
+    }
+
+    const created: StudyRelation = {
+      id: `rel-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      lessonId,
+      from,
+      to,
+      relationLabel: cleanLabel,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [...this.relations(), created];
+    this.relations.set(next);
+    this.persistAllRelations(next);
+    return created;
+  }
+
+  removeRelation(relationId: string): void {
+    const next = this.relations().filter((r) => r.id !== relationId);
+    this.relations.set(next);
+    this.persistAllRelations(next);
+  }
+
+  replaceAllRelations(list: StudyRelation[]): void {
+    this.relations.set(list);
+    this.persistAllRelations(list);
+  }
+
+  getRelationsForLesson(lessonId: string): StudyRelation[] {
+    return this.relations().filter((r) => r.lessonId === lessonId);
+  }
+
+  getDirectRelationsForVideoBlock(blockId: string): StudyRelation[] {
+    return this.relations().filter(
+      (r) =>
+        (r.from.media === 'video' && r.from.blockId === blockId) ||
+        (r.to.media === 'video' && r.to.blockId === blockId),
+    );
+  }
+
+  /**
+   * Returns ALL related targets for an annotation (direct relations + linked Concept Nodes + graph neighbors),
+   * sorted strictly by: 1. PDF -> 2. Nodo -> 3. Video -> 4. Nota -> 5. Texto libre
+   */
+  getResolvedTargetsForAnnotation(ann: TextAnnotation): ResolvedRelationTarget[] {
+    const targets: ResolvedRelationTarget[] = [];
+    const seen = new Set<string>();
+    const pushTarget = (t: ResolvedRelationTarget) => {
+      const k = this.endpointKey(t.endpoint);
+      if (t.endpoint.annotationId === ann.id) return;
+      if (seen.has(k)) return;
+      seen.add(k);
+      targets.push(t);
+    };
+
+    // 1. Direct StudyRelations touching this annotation
+    for (const rel of this.relations()) {
+      if (rel.from.annotationId === ann.id) {
+        pushTarget({
+          relationId: rel.id,
+          endpoint: rel.to,
+          relationLabel: rel.relationLabel,
+          priority: RELATION_PRIORITY[rel.to.kind],
+        });
+      } else if (rel.to.annotationId === ann.id) {
+        pushTarget({
+          relationId: rel.id,
+          endpoint: rel.from,
+          relationLabel: rel.relationLabel,
+          priority: RELATION_PRIORITY[rel.from.kind],
+        });
+      }
+    }
+
+    // 2. Linked Concept Nodes (Priority 2: Nodo) & their connected nodes
+    const linkedNodes = this.findNodesForAnnotation(ann.id);
+    for (const node of linkedNodes) {
+      pushTarget({
+        relationId: null,
+        endpoint: {
+          kind: 'node',
+          media: 'graph',
+          blockId: node.sourceBlockId,
+          nodeId: node.id,
+          annotationId: node.sourceAnnotationId,
+          label: node.label,
+        },
+        relationLabel: null,
+        priority: RELATION_PRIORITY.node,
+      });
+
+      // Graph neighbors of this node
+      for (const edge of this.edges()) {
+        const neighborId =
+          edge.fromNodeId === node.id
+            ? edge.toNodeId
+            : edge.toNodeId === node.id
+              ? edge.fromNodeId
+              : null;
+        if (!neighborId) continue;
+        const nb = this.nodes().find((n) => n.id === neighborId);
+        if (!nb) continue;
+        const nbEndpoint = this.nodeToBestEndpoint(nb);
+        pushTarget({
+          relationId: null,
+          endpoint: nbEndpoint,
+          relationLabel: edge.relationLabel,
+          priority: RELATION_PRIORITY[nbEndpoint.kind],
+        });
+      }
+    }
+
+    return targets.sort((a, b) => a.priority - b.priority);
+  }
+
+  /**
+   * Returns ALL related targets for a Concept Node (its PDF/Video origin + direct StudyRelations + graph neighbors),
+   * sorted strictly by: 1. PDF -> 2. Nodo -> 3. Video -> 4. Nota -> 5. Texto libre
+   */
+  getResolvedTargetsForNode(node: ConceptNode): ResolvedRelationTarget[] {
+    const targets: ResolvedRelationTarget[] = [];
+    const seen = new Set<string>();
+    const pushTarget = (t: ResolvedRelationTarget) => {
+      const k = this.endpointKey(t.endpoint);
+      if (t.endpoint.nodeId === node.id && t.endpoint.kind === 'node') return;
+      if (seen.has(k)) return;
+      seen.add(k);
+      targets.push(t);
+    };
+
+    // 1. Direct StudyRelations touching this node
+    for (const rel of this.relations()) {
+      if (rel.from.nodeId === node.id) {
+        pushTarget({
+          relationId: rel.id,
+          endpoint: rel.to,
+          relationLabel: rel.relationLabel,
+          priority: RELATION_PRIORITY[rel.to.kind],
+        });
+      } else if (rel.to.nodeId === node.id) {
+        pushTarget({
+          relationId: rel.id,
+          endpoint: rel.from,
+          relationLabel: rel.relationLabel,
+          priority: RELATION_PRIORITY[rel.from.kind],
+        });
+      }
+    }
+
+    // 2. Node's own source (PDF or Video or Note/FreeText)
+    const ownAnn = this.findAnnotationById(node.sourceAnnotationId);
+    const isVideo =
+      node.styleJson?.sourceKind === 'video' ||
+      typeof node.styleJson?.sourceTimestampSec === 'number';
+    if (isVideo) {
+      const kind: RelationEndpointKind = ownAnn
+        ? classifyAnnotationEndpointKind(ownAnn)
+        : 'video_moment';
+      pushTarget({
+        relationId: null,
+        endpoint: {
+          kind,
+          media: 'video',
+          blockId: node.sourceBlockId,
+          annotationId: node.sourceAnnotationId,
+          nodeId: node.id,
+          timestampSec: node.styleJson?.sourceTimestampSec ?? ownAnn?.noteFormatJson?.videoStartSec ?? 0,
+          endSec: node.styleJson?.sourceEndSec ?? ownAnn?.noteFormatJson?.videoEndSec ?? null,
+          label: node.label,
+        },
+        relationLabel: 'Origen',
+        priority: RELATION_PRIORITY[kind],
+      });
+    } else if (node.sourcePageNumber !== null) {
+      const kind: RelationEndpointKind = ownAnn
+        ? classifyAnnotationEndpointKind(ownAnn)
+        : 'pdf_markup';
+      pushTarget({
+        relationId: null,
+        endpoint: {
+          kind,
+          media: 'pdf',
+          blockId: node.sourceBlockId,
+          annotationId: node.sourceAnnotationId,
+          nodeId: node.id,
+          pageNumber: node.sourcePageNumber,
+          rectsJson: node.sourceRectsJson ?? ownAnn?.rectsJson ?? null,
+          label: node.label,
+        },
+        relationLabel: 'Origen',
+        priority: RELATION_PRIORITY[kind],
+      });
+    }
+
+    return targets.sort((a, b) => a.priority - b.priority);
+  }
+
+  /**
+   * Navigates directly to ANY resolved target endpoint (PDF, Node, Video, Note, or Free Text).
+   */
+  navigateToTarget(target: ResolvedRelationTarget): void {
+    const ep = target.endpoint;
+    if (ep.kind === 'node' && ep.nodeId) {
+      this.requestJumpToGraphNode(ep.nodeId, ep.annotationId ?? null);
+      return;
+    }
+    if (ep.media === 'video') {
+      this.requestJumpToVideoMoment(
+        ep.blockId,
+        ep.timestampSec ?? 0,
+        ep.annotationId ?? null,
+        ep.nodeId ?? null,
+      );
+      return;
+    }
+    if (ep.media === 'pdf') {
+      this.requestJumpToPdfAnnotation(
+        ep.blockId,
+        ep.pageNumber ?? 1,
+        ep.annotationId ?? null,
+        ep.nodeId ?? null,
+        ep.label,
+        ep.rectsJson ?? null,
+      );
+    }
+  }
+
+  private nodeToBestEndpoint(node: ConceptNode): RelationEndpoint {
+    const ownAnn = this.findAnnotationById(node.sourceAnnotationId);
+    const isVideo =
+      node.styleJson?.sourceKind === 'video' ||
+      typeof node.styleJson?.sourceTimestampSec === 'number';
+    if (isVideo) {
+      const kind: RelationEndpointKind = ownAnn
+        ? classifyAnnotationEndpointKind(ownAnn)
+        : 'video_moment';
+      return {
+        kind,
+        media: 'video',
+        blockId: node.sourceBlockId,
+        nodeId: node.id,
+        annotationId: node.sourceAnnotationId,
+        timestampSec: node.styleJson?.sourceTimestampSec ?? 0,
+        endSec: node.styleJson?.sourceEndSec ?? null,
+        label: node.label,
+      };
+    }
+    if (node.sourcePageNumber !== null) {
+      const kind: RelationEndpointKind = ownAnn
+        ? classifyAnnotationEndpointKind(ownAnn)
+        : 'pdf_markup';
+      return {
+        kind,
+        media: 'pdf',
+        blockId: node.sourceBlockId,
+        nodeId: node.id,
+        annotationId: node.sourceAnnotationId,
+        pageNumber: node.sourcePageNumber,
+        rectsJson: node.sourceRectsJson ?? null,
+        label: node.label,
+      };
+    }
+    return {
+      kind: 'node',
+      media: 'graph',
+      blockId: node.sourceBlockId,
+      nodeId: node.id,
+      annotationId: node.sourceAnnotationId,
+      label: node.label,
+    };
+  }
+
+  private endpointKey(ep: RelationEndpoint): string {
+    if (ep.kind === 'node' && ep.nodeId) return `node:${ep.nodeId}`;
+    if (ep.annotationId) return `ann:${ep.annotationId}`;
+    if (ep.media === 'video') return `vid:${ep.blockId ?? ''}:${ep.timestampSec ?? 0}`;
+    if (ep.media === 'pdf') return `pdf:${ep.blockId ?? ''}:${ep.pageNumber ?? 1}`;
+    return `${ep.kind}:${ep.label}`;
+  }
+
   readonly relatedNodeIds = computed<Set<string>>(() => {
     const result = new Set<string>();
     const allNodes = this.nodes();
@@ -147,6 +519,11 @@ export class StudyLinkService {
         if (n.sourceAnnotationId === fAnnId) {
           seedNodes.push(n.id);
         }
+      }
+      // Also include nodes directly linked via StudyRelation
+      for (const rel of this.relations()) {
+        if (rel.from.annotationId === fAnnId && rel.to.nodeId) seedNodes.push(rel.to.nodeId);
+        if (rel.to.annotationId === fAnnId && rel.from.nodeId) seedNodes.push(rel.from.nodeId);
       }
     }
 
@@ -196,8 +573,26 @@ export class StudyLinkService {
   readonly relatedAnnotationIds = computed<Set<string>>(() => {
     const result = new Set<string>();
     const fAnnId = this.focusedAnnotationId();
+    const fNodeId = this.focusedNodeId();
     if (fAnnId) {
       result.add(fAnnId);
+      // Include direct StudyRelation partners
+      for (const rel of this.relations()) {
+        if (rel.from.annotationId === fAnnId && rel.to.annotationId) {
+          result.add(rel.to.annotationId);
+        } else if (rel.to.annotationId === fAnnId && rel.from.annotationId) {
+          result.add(rel.from.annotationId);
+        }
+      }
+    }
+    if (fNodeId) {
+      for (const rel of this.relations()) {
+        if (rel.from.nodeId === fNodeId && rel.to.annotationId) {
+          result.add(rel.to.annotationId);
+        } else if (rel.to.nodeId === fNodeId && rel.from.annotationId) {
+          result.add(rel.from.annotationId);
+        }
+      }
     }
     const relNodes = this.relatedNodeIds();
     for (const n of this.nodes()) {
@@ -213,7 +608,6 @@ export class StudyLinkService {
     this.edges.set(edges);
   }
 
-  /** Merges annotations for a specific block so PDF & Video annotations coexist cleanly. */
   setBlockAnnotations(blockId: string, annotations: TextAnnotation[]): void {
     this.annotationsByBlock.update((cur) => ({
       ...cur,
@@ -221,14 +615,11 @@ export class StudyLinkService {
     }));
   }
 
-  /** Backward-compatible helper used when blockId is inferred from annotations array. */
   setAnnotationsSnapshot(annotations: TextAnnotation[], blockId?: string): void {
     const resolvedBlockId = blockId ?? annotations[0]?.blockId;
     if (resolvedBlockId) {
       this.setBlockAnnotations(resolvedBlockId, annotations);
-      return;
     }
-    // If called with empty array and no blockId, keep other blocks intact
   }
 
   reportVideoTime(blockId: string, seconds: number): void {
@@ -255,24 +646,85 @@ export class StudyLinkService {
     return this.annotations().find((a) => a.id === annotationId) ?? null;
   }
 
-  /**
-   * Returns all cross-media targets (PDF <-> Video) directly connected via Concept Graph edges
-   * to any node linked with the given annotationId.
-   */
   getCrossTargetsForAnnotation(
     annotationId: string,
     targetKind: 'pdf' | 'video',
   ): CrossLinkTarget[] {
-    const seedNodes = this.findNodesForAnnotation(annotationId);
-    if (seedNodes.length === 0) return [];
-    return this.collectCrossTargetsFromSeedNodes(
-      seedNodes.map((n) => n.id),
-      targetKind,
-    );
+    const ann = this.findAnnotationById(annotationId);
+    const out: CrossLinkTarget[] = [];
+    const seen = new Set<string>();
+
+    // Direct StudyRelations first
+    for (const rel of this.relations()) {
+      const other =
+        rel.from.annotationId === annotationId
+          ? rel.to
+          : rel.to.annotationId === annotationId
+            ? rel.from
+            : null;
+      if (!other || other.media !== targetKind) continue;
+      const k = this.endpointKey(other);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({
+        kind: targetKind,
+        blockId: other.blockId,
+        nodeId: other.nodeId ?? rel.id,
+        annotationId: other.annotationId ?? null,
+        label: other.label,
+        relationLabel: rel.relationLabel,
+        pageNumber: other.pageNumber ?? null,
+        timestampSec: other.timestampSec ?? null,
+        sourceRectsJson: other.rectsJson ?? null,
+      });
+    }
+
+    // Plus any Concept Graph edges if linked to a node
+    if (ann) {
+      const seedNodes = this.findNodesForAnnotation(ann.id);
+      const fromGraph = this.collectCrossTargetsFromSeedNodes(
+        seedNodes.map((n) => n.id),
+        targetKind,
+      );
+      for (const item of fromGraph) {
+        const k = item.annotationId
+          ? `ann:${item.annotationId}`
+          : item.kind === 'video'
+            ? `vid:${item.blockId ?? ''}:${item.timestampSec ?? 0}`
+            : `pdf:${item.blockId ?? ''}:${item.pageNumber ?? 1}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push(item);
+        }
+      }
+    }
+
+    return out;
   }
 
   getCrossTargetsForNode(nodeId: string, targetKind: 'pdf' | 'video'): CrossLinkTarget[] {
-    return this.collectCrossTargetsFromSeedNodes([nodeId], targetKind);
+    const out = this.collectCrossTargetsFromSeedNodes([nodeId], targetKind);
+    const seen = new Set(out.map((o) => o.nodeId));
+    for (const rel of this.relations()) {
+      const other =
+        rel.from.nodeId === nodeId ? rel.to : rel.to.nodeId === nodeId ? rel.from : null;
+      if (!other || other.media !== targetKind) continue;
+      const key = other.nodeId ?? rel.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        kind: targetKind,
+        blockId: other.blockId,
+        nodeId: key,
+        annotationId: other.annotationId ?? null,
+        label: other.label,
+        relationLabel: rel.relationLabel,
+        pageNumber: other.pageNumber ?? null,
+        timestampSec: other.timestampSec ?? null,
+        sourceRectsJson: other.rectsJson ?? null,
+      });
+    }
+    return out;
   }
 
   private collectCrossTargetsFromSeedNodes(
@@ -438,6 +890,14 @@ export class StudyLinkService {
       }
       return next;
     });
+    // Also clean up direct relations pointing to this deleted annotation
+    const nextRels = this.relations().filter(
+      (r) => r.from.annotationId !== annotationId && r.to.annotationId !== annotationId,
+    );
+    if (nextRels.length !== this.relations().length) {
+      this.relations.set(nextRels);
+      this.persistAllRelations(nextRels);
+    }
     this.annotationDeleted.set({ annotationId, token: ++this.seq });
   }
 
@@ -451,6 +911,32 @@ export class StudyLinkService {
     this.edges.set(
       this.edges().filter((e) => e.fromNodeId !== nodeId && e.toNodeId !== nodeId),
     );
+    const nextRels = this.relations().filter(
+      (r) => r.from.nodeId !== nodeId && r.to.nodeId !== nodeId,
+    );
+    if (nextRels.length !== this.relations().length) {
+      this.relations.set(nextRels);
+      this.persistAllRelations(nextRels);
+    }
     this.nodeDeleted.set({ nodeId, token: ++this.seq });
+  }
+
+  private readAllRelations(): StudyRelation[] {
+    try {
+      const raw = localStorage.getItem(RELATIONS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as StudyRelation[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private persistAllRelations(list: StudyRelation[]): void {
+    try {
+      localStorage.setItem(RELATIONS_STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      // Ignore quota errors
+    }
   }
 }

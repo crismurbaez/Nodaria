@@ -50,7 +50,10 @@ import {
 } from '../../core/services/pdf-storage.service';
 import { PdfViewPrefsService, SummaryItemPos } from '../../core/services/pdf-view-prefs.service';
 import {
+  classifyAnnotationEndpointKind,
   CrossLinkTarget,
+  formatEndpointKindLabel,
+  ResolvedRelationTarget,
   StudyLinkService,
 } from '../../core/services/study-link.service';
 import { formatTimestamp } from '../interactive-video/youtube.util';
@@ -1718,8 +1721,39 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               class="ctx-item"
               (click)="relateAnnotationToVideo(target); closeContextMenu()"
             >
-              🔗 Relacionar con video…
+              🔗 Relacionar con video / PDF / nodo…
             </button>
+
+            @if (getResolvedRelations(target); as relTargets) {
+              @if (relTargets.length > 0) {
+                <div class="ctx-divider"></div>
+                <div class="ctx-sub-label" style="padding: 0.15rem 0.45rem;">
+                  Ir a relación ({{ relTargets.length }}):
+                </div>
+                @for (rt of relTargets; track $index) {
+                  <div class="ctx-rel-row" style="display:flex;align-items:center;gap:0.25rem;">
+                    <button
+                      type="button"
+                      class="ctx-item"
+                      style="flex:1;"
+                      (click)="studyLink.navigateToTarget(rt); closeContextMenu()"
+                    >
+                      {{ formatRelationTargetLabel(rt) }}
+                    </button>
+                    @if (rt.relationId) {
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        title="Quitar esta relación"
+                        (click)="studyLink.removeRelation(rt.relationId); closeContextMenu()"
+                      >
+                        ×
+                      </button>
+                    }
+                  </div>
+                }
+              }
+            }
 
             @if (menu.fromTray && target.pageNumber !== null) {
               <button type="button" class="ctx-item" (click)="jumpToAnnotationInPdf(target); closeContextMenu()">
@@ -4640,8 +4674,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   onFloatingNoteDblClick(event: MouseEvent, note: TextAnnotation): void {
     event.stopPropagation();
     window.getSelection()?.removeAllRanges();
-    if (this.hasLinkedNode(note.id)) {
-      this.jumpToLinkedNode(note);
+    const targets = this.studyLink.getResolvedTargetsForAnnotation(note);
+    if (targets.length > 0) {
+      this.studyLink.navigateToTarget(targets[0]);
     } else {
       this.jumpToAnnotationInTray(note);
     }
@@ -4650,8 +4685,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   onFreeTextDblClick(event: MouseEvent, ft: TextAnnotation): void {
     event.stopPropagation();
     window.getSelection()?.removeAllRanges();
-    if (this.hasLinkedNode(ft.id)) {
-      this.jumpToLinkedNode(ft);
+    const targets = this.studyLink.getResolvedTargetsForAnnotation(ft);
+    if (targets.length > 0) {
+      this.studyLink.navigateToTarget(targets[0]);
     } else {
       this.jumpToAnnotationInTray(ft);
     }
@@ -4813,13 +4849,15 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const hits = this.hitTestAnnotations(pageNumber, coords.nx, coords.ny);
     if (hits.length === 0) return;
 
-    const linkedAnn = hits.find((h) => this.hasLinkedNode(h.id)) ?? hits[0];
+    const linkedAnn =
+      hits.find((h) => this.studyLink.getResolvedTargetsForAnnotation(h).length > 0) ?? hits[0];
     window.getSelection()?.removeAllRanges();
     this.pendingSelection.set(null);
     this.overlapPicker.set(null);
 
-    if (this.hasLinkedNode(linkedAnn.id)) {
-      this.jumpToLinkedNode(linkedAnn);
+    const targets = this.studyLink.getResolvedTargetsForAnnotation(linkedAnn);
+    if (targets.length > 0) {
+      this.studyLink.navigateToTarget(targets[0]);
     } else {
       this.jumpToAnnotationInTray(linkedAnn);
     }
@@ -7655,11 +7693,30 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     );
   }
 
+  getResolvedRelations(ann: TextAnnotation): ResolvedRelationTarget[] {
+    return this.studyLink.getResolvedTargetsForAnnotation(ann);
+  }
+
+  formatRelationTargetLabel(rt: ResolvedRelationTarget): string {
+    const ep = rt.endpoint;
+    const kindLbl = formatEndpointKindLabel(ep.kind);
+    const loc =
+      ep.media === 'video'
+        ? formatTimestamp(ep.timestampSec ?? 0)
+        : ep.media === 'pdf' && ep.pageNumber
+          ? `p. ${ep.pageNumber}`
+          : '';
+    const extra = rt.relationLabel ? ` · ${rt.relationLabel}` : '';
+    const text = ep.label.length > 26 ? `${ep.label.slice(0, 25)}…` : ep.label;
+    return `[${kindLbl}${loc ? ' ' + loc : ''}] ${text}${extra}`;
+  }
+
   relateAnnotationToVideo(ann: TextAnnotation): void {
     const rawText = ann.noteText ? stripNoteFormatting(ann.noteText) : (ann.selectedText ?? '');
     const suggested = rawText.trim().slice(0, 80) || `PDF pág. ${ann.pageNumber ?? this.currentPage()}`;
     this.studyLink.openCrossLinkDialog({
       sourceKind: 'pdf',
+      sourceEndpointKind: classifyAnnotationEndpointKind(ann),
       sourceBlockId: this.block.id,
       sourceAnnotationId: ann.id.startsWith('local-') ? null : ann.id,
       sourcePageNumber: ann.pageNumber ?? this.currentPage(),

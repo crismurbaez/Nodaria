@@ -36,8 +36,12 @@ import { GraphApiService } from '../../core/services/graph-api.service';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
 import {
+  classifyAnnotationEndpointKind,
   CrossLinkTarget,
+  formatEndpointKindLabel,
+  ResolvedRelationTarget,
   StudyLinkService,
+  StudyRelation,
 } from '../../core/services/study-link.service';
 import {
   renderFormattedNoteHtml,
@@ -1021,6 +1025,52 @@ function parseTimeStringToSeconds(raw: string | number): number {
             (mousedown)="onTrayMarqueeMouseDown($event)"
             (click)="clearTraySelection()"
           >
+            <!-- Direct Video <-> PDF / Node Relations Strip -->
+            @if (directVideoRelations().length > 0) {
+              <div class="video-nodes-strip">
+                <span class="subgroups-index-label">Relaciones directas con este video:</span>
+                <div class="video-nodes-chips">
+                  @for (rel of directVideoRelations(); track rel.id) {
+                    @let vidEp = rel.from.media === 'video' && rel.from.blockId === block.id ? rel.from : rel.to;
+                    @let otherEp = vidEp === rel.from ? rel.to : rel.from;
+                    <div class="video-node-pill">
+                      <button
+                        type="button"
+                        class="badge badge-primary cross-jump-chip"
+                        (click)="seekToSecond(vidEp.timestampSec ?? 0); $event.stopPropagation()"
+                        title="Ir a este momento del video"
+                      >
+                        🎬 {{ formatTime(vidEp.timestampSec ?? 0) }}
+                      </button>
+                      <button
+                        type="button"
+                        class="badge badge-emerald cross-jump-chip"
+                        (click)="navigateToDirectEndpoint(otherEp, rel.relationLabel, rel.id, $event)"
+                        [title]="'Ir a ' + formatEndpointLabel(otherEp.kind) + ': ' + otherEp.label"
+                      >
+                        → {{ formatEndpointLabel(otherEp.kind) }}
+                        @if (otherEp.media === 'pdf' && otherEp.pageNumber) {
+                          p. {{ otherEp.pageNumber }}
+                        } @else if (otherEp.media === 'video') {
+                          {{ formatTime(otherEp.timestampSec ?? 0) }}
+                        }
+                        · {{ otherEp.label.slice(0, 28) }}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        style="padding:0 0.3rem;min-height:auto;"
+                        title="Quitar esta relación"
+                        (click)="studyLink.removeRelation(rel.id); $event.stopPropagation()"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+
             <!-- Linked Concepts of this Video -->
             @if (videoNodes().length > 0) {
               <div class="video-nodes-strip">
@@ -1260,8 +1310,39 @@ function parseTimeStringToSeconds(raw: string | number): number {
               class="ctx-item"
               (click)="relateAnnotationToPdf(target); closeContextMenu()"
             >
-              🔗 Relacionar con PDF…
+              🔗 Relacionar con PDF / video / nodo…
             </button>
+
+            @if (getResolvedRelationsForAnn(target); as relTargets) {
+              @if (relTargets.length > 0) {
+                <div class="ctx-divider"></div>
+                <div class="yt-mini-label" style="padding: 0.15rem 0.45rem;">
+                  Ir a relación ({{ relTargets.length }}):
+                </div>
+                @for (rt of relTargets; track $index) {
+                  <div style="display:flex;align-items:center;gap:0.25rem;">
+                    <button
+                      type="button"
+                      class="ctx-item"
+                      style="flex:1;"
+                      (click)="studyLink.navigateToTarget(rt); closeContextMenu()"
+                    >
+                      {{ formatRelationTargetLabel(rt) }}
+                    </button>
+                    @if (rt.relationId) {
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        title="Quitar relación"
+                        (click)="studyLink.removeRelation(rt.relationId); closeContextMenu()"
+                      >
+                        ×
+                      </button>
+                    }
+                  </div>
+                }
+              }
+            }
 
             <div class="ctx-submenu-group">
               <span class="yt-mini-label">Subgrupo:</span>
@@ -1346,6 +1427,8 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   readonly annotations = signal<TextAnnotation[]>([]);
   readonly transcriptSegments = signal<YoutubeTranscriptSegment[]>([]);
   readonly currentTimeSec = signal(0);
+  readonly currentTimeExact = signal(0);
+  readonly isPlaying = signal(false);
   readonly playerReady = signal(false);
   readonly playerError = signal<string | null>(null);
   readonly activeCheckpoint = signal<VideoCheckpoint | null>(null);
@@ -1468,6 +1551,11 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     }),
   );
 
+  readonly directVideoRelations = computed<StudyRelation[]>(() => {
+    if (!this.block) return [];
+    return this.studyLink.getDirectRelationsForVideoBlock(this.block.id);
+  });
+
   readonly videoNodes = computed<ConceptNode[]>(() => {
     if (!this.block) return [];
     return this.studyLink
@@ -1479,15 +1567,15 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   });
 
   readonly visibleOverlayAnnotations = computed<TextAnnotation[]>(() => {
-    const now = this.currentTimeSec();
+    const now = this.currentTimeExact();
     const showAll = this.showAllOverlaysAlways();
-    const selId = this.selectedAnnotationId();
     const editId = this.editingAnnotationId();
     return this.sortedAnnotations().filter((ann) => {
-      if (showAll || ann.id === selId || ann.id === editId) return true;
+      if (showAll || ann.id === editId) return true;
       const start = ann.noteFormatJson?.videoStartSec ?? 0;
-      const end = ann.noteFormatJson?.videoEndSec ?? start + 10;
-      return now >= start && now <= Math.max(start, end);
+      const rawEnd = ann.noteFormatJson?.videoEndSec;
+      const end = typeof rawEnd === 'number' && rawEnd > start ? rawEnd : start + 1;
+      return now >= start && now < end;
     });
   });
 
@@ -1938,11 +2026,49 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     });
   }
 
+  formatEndpointLabel(kind: ResolvedRelationTarget['endpoint']['kind']): string {
+    return formatEndpointKindLabel(kind);
+  }
+
+  getResolvedRelationsForAnn(ann: TextAnnotation): ResolvedRelationTarget[] {
+    return this.studyLink.getResolvedTargetsForAnnotation(ann);
+  }
+
+  formatRelationTargetLabel(rt: ResolvedRelationTarget): string {
+    const ep = rt.endpoint;
+    const kindLbl = formatEndpointKindLabel(ep.kind);
+    const loc =
+      ep.media === 'video'
+        ? formatTimestamp(ep.timestampSec ?? 0)
+        : ep.media === 'pdf' && ep.pageNumber
+          ? `p. ${ep.pageNumber}`
+          : '';
+    const extra = rt.relationLabel ? ` · ${rt.relationLabel}` : '';
+    const text = ep.label.length > 26 ? `${ep.label.slice(0, 25)}…` : ep.label;
+    return `[${kindLbl}${loc ? ' ' + loc : ''}] ${text}${extra}`;
+  }
+
+  navigateToDirectEndpoint(
+    endpoint: ResolvedRelationTarget['endpoint'],
+    relationLabel: string | null,
+    relationId: string,
+    event: Event,
+  ): void {
+    event.stopPropagation();
+    this.studyLink.navigateToTarget({
+      relationId,
+      endpoint,
+      relationLabel,
+      priority: 1,
+    });
+  }
+
   relateCurrentTimeToPdf(): void {
     const sec = this.getLiveCurrentSec();
     const sub = this.getSubtitleAround(sec);
     this.studyLink.openCrossLinkDialog({
       sourceKind: 'video',
+      sourceEndpointKind: 'video_moment',
       sourceBlockId: this.block.id,
       sourceAnnotationId: null,
       sourceTimestampSec: sec,
@@ -1957,6 +2083,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     const plain = stripNoteFormatting(ann.noteText).trim();
     this.studyLink.openCrossLinkDialog({
       sourceKind: 'video',
+      sourceEndpointKind: classifyAnnotationEndpointKind(ann),
       sourceBlockId: this.block.id,
       sourceAnnotationId: ann.id,
       sourceTimestampSec: startSec,
@@ -2121,8 +2248,9 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   onOverlayDblClick(event: MouseEvent, ann: TextAnnotation): void {
     event.stopPropagation();
     window.getSelection()?.removeAllRanges();
-    if (this.hasLinkedNode(ann.id)) {
-      this.jumpToLinkedNode(ann);
+    const targets = this.studyLink.getResolvedTargetsForAnnotation(ann);
+    if (targets.length > 0) {
+      this.studyLink.navigateToTarget(targets[0]);
     } else {
       this.startEditAnnotation(ann);
     }
@@ -2979,6 +3107,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   seekToSecond(seconds: number): void {
     const safe = Math.max(0, Math.floor(seconds));
+    this.currentTimeExact.set(safe);
     this.currentTimeSec.set(safe);
     this.studyLink.reportVideoTime(this.block.id, safe);
     try {
@@ -2991,7 +3120,9 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   private getLiveCurrentSec(): number {
     try {
       if (this.player) {
-        const sec = Math.max(0, Math.floor(this.player.getCurrentTime()));
+        const exact = Math.max(0, this.player.getCurrentTime());
+        const sec = Math.floor(exact);
+        this.currentTimeExact.set(exact);
         this.currentTimeSec.set(sec);
         this.studyLink.reportVideoTime(this.block.id, sec);
         return sec;
@@ -3061,8 +3192,10 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
             this.ngZone.run(() => {
               this.getLiveCurrentSec();
               if (event.data === YT.PlayerState.PLAYING) {
+                this.isPlaying.set(true);
                 this.startPolling();
               } else {
+                this.isPlaying.set(false);
                 this.stopPolling();
               }
             });
@@ -3087,7 +3220,9 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
     this.pollTimer = setInterval(() => {
       if (!this.player) return;
-      const currentSec = Math.max(0, Math.floor(this.player.getCurrentTime()));
+      const exact = Math.max(0, this.player.getCurrentTime());
+      this.currentTimeExact.set(exact);
+      const currentSec = Math.floor(exact);
       if (currentSec !== this.currentTimeSec()) {
         this.currentTimeSec.set(currentSec);
         this.studyLink.reportVideoTime(this.block.id, currentSec);

@@ -32,7 +32,11 @@ import { AnnotationApiService } from '../../core/services/annotation-api.service
 import { GraphApiService } from '../../core/services/graph-api.service';
 import { MascotService } from '../../core/services/mascot.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
-import { StudyLinkService } from '../../core/services/study-link.service';
+import {
+  formatEndpointKindLabel,
+  ResolvedRelationTarget,
+  StudyLinkService,
+} from '../../core/services/study-link.service';
 import {
   renderFormattedNoteHtml,
   stripNoteFormatting,
@@ -983,6 +987,40 @@ type GraphUndoAction =
             <button type="button" class="ctx-item" (click)="startClickConnectMode(n); closeContextMenu()">
               Conectar con otro concepto…
             </button>
+            <button type="button" class="ctx-item" (click)="relateNodeToMedia(n); closeContextMenu()">
+              🔗 Relacionar con PDF o video…
+            </button>
+
+            @if (getResolvedRelationsForNode(n); as relTargets) {
+              @if (relTargets.length > 0) {
+                <div class="ctx-divider"></div>
+                <div style="font-size:0.74rem;color:var(--text-muted);padding:0.15rem 0.45rem;">
+                  Ir a relación ({{ relTargets.length }}):
+                </div>
+                @for (rt of relTargets; track $index) {
+                  <div style="display:flex;align-items:center;gap:0.25rem;">
+                    <button
+                      type="button"
+                      class="ctx-item"
+                      style="flex:1;"
+                      (click)="studyLink.navigateToTarget(rt); closeContextMenu()"
+                    >
+                      {{ formatRelationTargetLabel(rt) }}
+                    </button>
+                    @if (rt.relationId) {
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        title="Quitar relación"
+                        (click)="studyLink.removeRelation(rt.relationId); closeContextMenu()"
+                      >
+                        ×
+                      </button>
+                    }
+                  </div>
+                }
+              }
+            }
             <button type="button" class="ctx-item" (click)="duplicateNode(n); closeContextMenu()">
               Duplicar concepto
             </button>
@@ -2479,10 +2517,9 @@ export class ConceptGraphComponent implements OnChanges {
   onNodeDblClick(event: MouseEvent, node: ConceptNode): void {
     event.stopPropagation();
     this.selectNode(node, true);
-    if (this.isVideoNode(node)) {
-      this.emitJumpToVideo(node);
-    } else if (node.sourcePageNumber !== null) {
-      this.emitJumpToPage(node);
+    const targets = this.studyLink.getResolvedTargetsForNode(node);
+    if (targets.length > 0) {
+      this.studyLink.navigateToTarget(targets[0]);
     } else {
       this.openInlineEditNode(node);
     }
@@ -2559,6 +2596,36 @@ export class ConceptGraphComponent implements OnChanges {
   startClickConnectMode(node: ConceptNode): void {
     this.connectFromNodeId.set(node.id);
     this.selectNode(node, true);
+  }
+
+  getResolvedRelationsForNode(node: ConceptNode): ResolvedRelationTarget[] {
+    return this.studyLink.getResolvedTargetsForNode(node);
+  }
+
+  formatRelationTargetLabel(rt: ResolvedRelationTarget): string {
+    const ep = rt.endpoint;
+    const kindLbl = formatEndpointKindLabel(ep.kind);
+    const loc =
+      ep.media === 'video'
+        ? formatTimestamp(ep.timestampSec ?? 0)
+        : ep.media === 'pdf' && ep.pageNumber
+          ? `p. ${ep.pageNumber}`
+          : '';
+    const extra = rt.relationLabel ? ` · ${rt.relationLabel}` : '';
+    const text = ep.label.length > 26 ? `${ep.label.slice(0, 25)}…` : ep.label;
+    return `[${kindLbl}${loc ? ' ' + loc : ''}] ${text}${extra}`;
+  }
+
+  relateNodeToMedia(node: ConceptNode): void {
+    this.studyLink.openCrossLinkDialog({
+      sourceKind: 'node',
+      sourceEndpointKind: 'node',
+      sourceBlockId: node.sourceBlockId,
+      sourceNodeId: node.id,
+      sourceAnnotationId: node.sourceAnnotationId,
+      suggestedLabel: node.label,
+      suggestedSummary: node.summary ?? '',
+    });
   }
 
   isVideoNode(node: ConceptNode): boolean {
