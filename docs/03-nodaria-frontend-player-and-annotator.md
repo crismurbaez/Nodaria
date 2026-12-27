@@ -217,8 +217,9 @@ Soporte mínimo recomendado en helper puro:
    - Al pulsar **Continuar**:
      - Agregar `checkpoint.id` a `resolvedCheckpointIds`.
      - Cerrar el modal y llamar a `player.playVideo()`.
-4. **Botón "Repasar pregunta":** en la lista de *checkpoints* del video, permitir que el usuario abra manualmente cualquier pregunta para repasarla sin bloquear la reproducción normal.
-5. **Manejo de errores (`onError`):** si el código es `101` o `150` (inserción deshabilitada por el creador) u otro error (`2`, `5`, `100`), mostrar un mensaje claro y un enlace directo a `[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=)<id>`.
+4. **Barra de estudio unificada y creador/editor en tarjeta:** en la barra superior del video (`.yt-study-bar`) conviven `+ Nodo en mm:ss`, `+ Nota aquí`, `+ Texto libre aquí`, **`+ Pausa interactiva`** y `🔗 Relacionar con PDF`. Al pulsar `+ Pausa interactiva` (o **Editar** en una pausa de la lista) se pausa automáticamente el video, se cierra cualquier otro editor abierto y se despliega el formulario `.yt-composer.card` justo debajo del video con el mismo diseño que el de notas y textos libres.
+5. **Botón "Repasar pregunta":** en la lista de *checkpoints* del video, permitir que el usuario abra manualmente cualquier pregunta para repasarla sin bloquear la reproducción normal.
+6. **Manejo de errores (`onError`):** si el código es `101` o `150` (inserción deshabilitada por el creador) u otro error (`2`, `5`, `100`), mostrar un mensaje claro y un enlace directo a `[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=)<id>`.
 
 ---
 

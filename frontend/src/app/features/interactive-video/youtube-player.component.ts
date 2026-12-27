@@ -192,6 +192,15 @@ function parseTimeStringToSeconds(raw: string | number): number {
         <button
           type="button"
           class="btn btn-sm"
+          [class.btn-primary]="showCreator()"
+          (click)="toggleCreator()"
+          title="Agregar una pregunta interactiva que pausará el video en el segundo actual"
+        >
+          + Pausa interactiva
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
           (click)="relateCurrentTimeToPdf()"
           title="Relacionar el segundo actual del video con un texto, página o anotación de un PDF"
         >
@@ -617,32 +626,24 @@ function parseTimeStringToSeconds(raw: string | number): number {
             </div>
           </div>
         }
-      </div>
 
-      <!-- Checkpoints (Interactive Questions) Section with Full Create & Edit Support -->
-      <div class="cp-section no-print">
-        <div class="cp-section-header">
-          <h4>Pausas interactivas ({{ sortedCheckpoints().length }})</h4>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary"
-            (click)="toggleCreator()"
-          >
-            {{ showCreator() ? 'Cerrar formulario' : '+ Agregar pausa' }}
-          </button>
-        </div>
-
-        @if (creatorError()) {
-          <div class="cp-error">{{ creatorError() }}</div>
-        }
-
+        <!-- New / Edit Interactive Checkpoint Composer (same style & location as Note / Free Text) -->
         @if (showCreator()) {
-          <form class="cp-form" (ngSubmit)="saveCheckpointForm()">
-            <div class="cp-form-title">
+          <form
+            class="yt-composer card"
+            #checkpointComposerForm
+            (ngSubmit)="saveCheckpointForm()"
+          >
+            <div class="yt-composer-header">
               <strong>
                 {{ editingCheckpointId() ? 'Editar pausa interactiva' : 'Nueva pausa interactiva' }}
               </strong>
+              <button type="button" class="btn btn-sm" (click)="cancelCheckpointForm()">✕</button>
             </div>
+
+            @if (creatorError()) {
+              <div class="cp-error">{{ creatorError() }}</div>
+            }
 
             <div class="cp-time-row">
               <label>
@@ -744,10 +745,7 @@ function parseTimeStringToSeconds(raw: string | number): number {
               (ngModelChange)="newExplanation.set($event)"
             />
 
-            <div class="cp-form-actions">
-              <button type="button" class="btn btn-sm" (click)="cancelCheckpointForm()">
-                Cancelar
-              </button>
+            <div class="yt-editor-actions">
               <button
                 type="submit"
                 class="btn btn-sm btn-primary"
@@ -761,8 +759,22 @@ function parseTimeStringToSeconds(raw: string | number): number {
                       : 'Guardar pausa'
                 }}
               </button>
+              <button type="button" class="btn btn-sm" (click)="cancelCheckpointForm()">
+                Cancelar
+              </button>
             </div>
           </form>
+        }
+      </div>
+
+      <!-- Checkpoints (Interactive Questions) Section with Full Create & Edit Support -->
+      <div class="cp-section no-print">
+        <div class="cp-section-header">
+          <h4>Pausas interactivas ({{ sortedCheckpoints().length }})</h4>
+        </div>
+
+        @if (creatorError() && !showCreator()) {
+          <div class="cp-error">{{ creatorError() }}</div>
         }
 
         @if (sortedCheckpoints().length === 0) {
@@ -1411,6 +1423,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   @ViewChild('videoStage') videoStageRef?: ElementRef<HTMLDivElement>;
   @ViewChild('ytContainer') ytContainerRef?: ElementRef<HTMLDivElement>;
   @ViewChild('trayScrollBody') trayScrollBodyRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('checkpointComposerForm') checkpointComposerRef?: ElementRef<HTMLFormElement>;
 
   readonly palette = [
     '#FEF08A',
@@ -2117,6 +2130,9 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   // --- Video Notes & Free Texts Composer / Editor ---
   openOverlayComposer(kind: 'note' | 'free_text'): void {
+    if (this.showCreator()) {
+      this.cancelCheckpointForm();
+    }
     const sec = this.getLiveCurrentSec();
     try {
       this.player?.pauseVideo();
@@ -2734,23 +2750,42 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   // --- Checkpoints Create, Edit & Delete ---
   toggleCreator(): void {
-    if (this.showCreator()) {
+    if (this.showCreator() && !this.editingCheckpointId()) {
       this.cancelCheckpointForm();
-    } else {
-      this.editingCheckpointId.set(null);
-      this.newTimestampText.set(formatTimestamp(this.getLiveCurrentSec()));
-      this.newQuestionType.set('multiple_choice');
-      this.newPrompt.set('');
-      this.newOptions.set(['', '']);
-      this.newCorrectIndex.set(0);
-      this.newReferenceAnswer.set('');
-      this.newExplanation.set('');
-      this.creatorError.set(null);
-      this.showCreator.set(true);
+      return;
     }
+    this.composerKind.set(null);
+    const sec = this.getLiveCurrentSec();
+    try {
+      this.player?.pauseVideo();
+    } catch {
+      // Ignore
+    }
+    this.editingCheckpointId.set(null);
+    this.newTimestampText.set(formatTimestamp(sec));
+    this.newQuestionType.set('multiple_choice');
+    this.newPrompt.set('');
+    this.newOptions.set(['', '']);
+    this.newCorrectIndex.set(0);
+    this.newReferenceAnswer.set('');
+    this.newExplanation.set('');
+    this.creatorError.set(null);
+    this.showCreator.set(true);
+    setTimeout(() => {
+      this.checkpointComposerRef?.nativeElement.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }, 30);
   }
 
   startEditCheckpoint(cp: VideoCheckpoint): void {
+    this.composerKind.set(null);
+    try {
+      this.player?.pauseVideo();
+    } catch {
+      // Ignore
+    }
     this.editingCheckpointId.set(cp.id);
     this.newTimestampText.set(formatTimestamp(cp.timestampSec));
     this.newQuestionType.set(cp.questionType);
@@ -2761,6 +2796,12 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     this.newExplanation.set(cp.explanation ?? '');
     this.creatorError.set(null);
     this.showCreator.set(true);
+    setTimeout(() => {
+      this.checkpointComposerRef?.nativeElement.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }, 30);
   }
 
   cancelCheckpointForm(): void {

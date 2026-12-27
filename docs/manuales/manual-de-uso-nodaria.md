@@ -219,7 +219,7 @@ Puedes sumar videos explicativos de YouTube, crear preguntas interactivas modifi
 2. Escribe un título opcional, pega el enlace del video de YouTube y pulsa **`Agregar video`**.
 
 ### Crear y editar pausas interactivas (preguntas y minuto/segundo)
-1. Debajo del reproductor, pulsa **`+ Agregar pausa`** (o pulsa **`Editar`** en cualquier pausa ya creada para cambiar su pregunta, opciones, respuesta o minuto/segundo).
+1. En la barra de estudio ubicada encima del video —junto a **`+ Nodo`**, **`+ Nota aquí`** y **`+ Texto libre aquí`**—, pulsa **`+ Pausa interactiva`** (o pulsa **`Editar`** en cualquier pausa ya creada en la lista inferior). El video se pausará automáticamente y el formulario se abrirá justo debajo de la imagen del video, de la misma forma que al crear una nota o un texto libre.
 2. Define el momento exacto escribiendo **`mm:ss`** (por ejemplo `02:35`) o pulsando **`Capturar tiempo actual`** mientras ves el video.
 3. Elige el tipo de pregunta:
    - **Opción múltiple:** escribe la consigna, agrega 2 o más opciones y marca el círculo de la respuesta correcta.
