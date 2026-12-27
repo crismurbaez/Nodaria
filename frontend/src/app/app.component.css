@@ -168,6 +168,81 @@
   padding: 0.85rem 1.15rem 4rem;
 }
 
+.app-layout.is-popout-layout {
+  min-height: 100vh;
+}
+
+.popout-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.38rem 0.85rem;
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-color);
+  box-shadow: var(--shadow-sm);
+}
+
+.popout-topbar-left,
+.popout-topbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.popout-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.popout-section-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.popout-lesson-sep {
+  color: var(--text-muted);
+}
+
+.popout-lesson-title {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+
+.popout-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  background-color: var(--accent-emerald-soft);
+  color: var(--accent-emerald);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.popout-sync-badge .sync-dot {
+  background-color: var(--accent-emerald);
+}
+
+.app-content.is-popout-content {
+  padding: 0.55rem 0.75rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+}
+
 .sync-pill-btn {
   display: inline-flex;
   align-items: center;

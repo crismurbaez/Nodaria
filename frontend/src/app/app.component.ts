@@ -6,6 +6,7 @@ import { LessonApiService } from './core/services/lesson-api.service';
 import { MascotService } from './core/services/mascot.service';
 import { NodariaDialogService } from './core/services/nodaria-dialog.service';
 import { ThemeService } from './core/services/theme.service';
+import { WindowSyncService } from './core/services/window-sync.service';
 import {
   AddBlockMode,
   WorkspaceStateService,
@@ -39,6 +40,7 @@ export class AppComponent {
   readonly mascotService = inject(MascotService);
   readonly workspace = inject(WorkspaceStateService);
   readonly storage = inject(HybridStorageRepository);
+  readonly windowSync = inject(WindowSyncService);
   private readonly lessonApi = inject(LessonApiService);
   private readonly dialog = inject(NodariaDialogService);
 

@@ -316,6 +316,65 @@
   min-height: 540px;
 }
 
+.study-main.is-popout-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.popout-section-shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.popout-body-frame {
+  flex: 1;
+}
+
+.popout-body-frame.is-graph-frame {
+  min-height: calc(100vh - 64px);
+  height: calc(100vh - 64px);
+}
+
+.detached-section-placeholder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.95rem 1.15rem;
+  border: 1.5px dashed var(--accent-primary);
+  background-color: var(--bg-subtle);
+}
+
+.detached-placeholder-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: 640px;
+}
+
+.detached-placeholder-info strong {
+  font-size: 0.92rem;
+  color: var(--text-primary);
+}
+
+.detached-placeholder-info p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.detached-placeholder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
 .section-resize-x {
   position: absolute;
   top: 2.2rem;

@@ -6,12 +6,13 @@ import {
   ElementRef,
   HostListener,
   inject,
+  OnDestroy,
   OnInit,
   signal,
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, Subscription } from 'rxjs';
 import * as pdfjsLib from 'pdfjs-dist';
 import { TextAnnotation } from '../../core/models/annotation.model';
 import {
@@ -32,6 +33,10 @@ import {
 } from '../../core/services/pdf-storage.service';
 import { PdfViewPrefsService } from '../../core/services/pdf-view-prefs.service';
 import { StudyLinkService } from '../../core/services/study-link.service';
+import {
+  RemoteNodeDraftPayload,
+  WindowSyncService,
+} from '../../core/services/window-sync.service';
 import { WorkspaceStateService } from '../../core/services/workspace-state.service';
 import { CrossLinkModalComponent } from '../../shared/cross-link-modal/cross-link-modal.component';
 import {
@@ -173,7 +178,7 @@ type LessonLayoutUndoAction =
       }
 
       <!-- Main Full-Width Study Area -->
-      <section class="study-main">
+      <section class="study-main" [class.is-popout-stage]="windowSync.isPopoutMode()">
         @if (workspace.loadingLesson()) {
           <div class="card empty-state">Cargando lección…</div>
         } @else if (!workspace.activeLesson()) {
@@ -183,14 +188,81 @@ type LessonLayoutUndoAction =
               Crea o elige una lección en la barra superior para abrir un documento PDF, organizar
               tus ideas en la red conceptual o practicar con videos interactivos.
             </p>
-            <button
-              type="button"
-              class="btn btn-primary"
-              (click)="workspace.toggleCreateLesson()"
-            >
-              Crear mi primera lección
-            </button>
+            @if (!windowSync.isPopoutMode()) {
+              <button
+                type="button"
+                class="btn btn-primary"
+                (click)="workspace.toggleCreateLesson()"
+              >
+                Crear mi primera lección
+              </button>
+            }
           </div>
+        } @else if (windowSync.isPopoutMode()) {
+          @let lesson = workspace.activeLesson()!;
+          @if (popoutTargetSection(); as section) {
+            <div
+              class="popout-section-shell"
+              [attr.data-block-id]="section.block ? section.block.id : null"
+              [attr.id]="section.kind === 'graph' ? 'concept-graph-section' : null"
+            >
+              <div
+                class="section-body-frame popout-body-frame"
+                [class.is-graph-frame]="section.kind === 'graph'"
+              >
+                @if (section.kind === 'graph') {
+                  <app-concept-graph
+                    [lessonId]="lesson.id"
+                    [sectionTitle]="graphSectionTitle() || 'Mapa de conceptos'"
+                    [pendingNodeDraft]="pendingNodeDraft()"
+                    [refreshToken]="graphRefreshToken() + studyLink.graphRefreshNeeded()"
+                    (draftConsumed)="pendingNodeDraft.set(null)"
+                    (jumpToPdfPage)="onJumpToPdfPage($event)"
+                  />
+                } @else if (section.block!.type === 'pdf_document') {
+                  <app-pdf-viewer
+                    [block]="section.block!"
+                    [lessonId]="lesson.id"
+                    [targetPage]="
+                      jumpTargetBlockId() === null || jumpTargetBlockId() === section.block!.id
+                        ? jumpTargetPage()
+                        : null
+                    "
+                    [jumpToken]="jumpToken()"
+                    (annotationsChanged)="onBlockAnnotationsChanged(section.block!.id, $event)"
+                    (blockUpdated)="onBlockUpdated($event)"
+                    (createNodeRequested)="onNodeRequestedFromPdf($event)"
+                  />
+                } @else if (section.block!.type === 'video_interactive') {
+                  <app-youtube-player
+                    [block]="section.block!"
+                    [lessonId]="lesson.id"
+                    (checkpointsChanged)="onBlockCheckpointsChanged(section.block!.id, $event)"
+                    (annotationsChanged)="onBlockAnnotationsChanged(section.block!.id, $event)"
+                    (createNodeRequested)="onNodeRequestedFromVideo($event)"
+                  />
+                } @else {
+                  <article class="card rich-text-card">
+                    @if (asRichText(section.block!).title) {
+                      <h3>{{ asRichText(section.block!).title }}</h3>
+                    }
+                    <p class="rich-text-body">{{ asRichText(section.block!).plainText }}</p>
+                  </article>
+                }
+              </div>
+            </div>
+          } @else {
+            <div class="card empty-state">
+              <p>La sección solicitada ya no existe en esta lección.</p>
+              <button
+                type="button"
+                class="btn btn-primary"
+                (click)="windowSync.closeSelfPopout()"
+              >
+                Volver a la ventana principal
+              </button>
+            </div>
+          }
         } @else {
           @let lesson = workspace.activeLesson()!;
 
@@ -211,6 +283,16 @@ type LessonLayoutUndoAction =
               }
             </div>
             <div class="lesson-header-actions no-print" style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+              @if (detachedCountForActiveLesson() > 0) {
+                <button
+                  type="button"
+                  class="btn btn-sm btn-emerald"
+                  (click)="windowSync.reattachAllSections(lesson.id)"
+                  title="Cerrar todas las ventanas secundarias y reunir las secciones aquí"
+                >
+                  🖥 {{ detachedCountForActiveLesson() }} en otra pantalla · Reunir aquí
+                </button>
+              }
               <app-undo-split-button
                 [items]="layoutUndoDisplayItems()"
                 [busy]="layoutUndoBusy()"
@@ -539,6 +621,24 @@ type LessonLayoutUndoAction =
                     <button
                       type="button"
                       class="mini-size-btn"
+                      [class.active]="windowSync.isSectionDetached(lesson.id, section.key)"
+                      (click)="onDetachOrFocusSection(lesson.id, section.key)"
+                      [title]="
+                        windowSync.isSectionDetached(lesson.id, section.key)
+                          ? 'Traer al frente la ventana donde está abierta esta sección'
+                          : 'Abrir esta sección en una ventana aparte para llevarla a otra pantalla'
+                      "
+                    >
+                      {{
+                        windowSync.isSectionDetached(lesson.id, section.key)
+                          ? '↗ En otra pantalla'
+                          : '↗ Otra ventana'
+                      }}
+                    </button>
+
+                    <button
+                      type="button"
+                      class="mini-size-btn"
                       [class.active]="fullscreenSectionKey() === section.key"
                       (click)="toggleSectionFullscreen(section.key)"
                       [title]="
@@ -562,6 +662,33 @@ type LessonLayoutUndoAction =
                   </div>
                 </div>
 
+                @if (windowSync.isSectionDetached(lesson.id, section.key)) {
+                  <div class="card detached-section-placeholder no-print">
+                    <div class="detached-placeholder-info">
+                      <strong>🖥 {{ section.title }} está abierta en otra ventana</strong>
+                      <p>
+                        Puedes arrastrarla y maximizarla en otro monitor. Todos los cambios,
+                        nodos, resaltados y saltos entre secciones se sincronizan en vivo.
+                      </p>
+                    </div>
+                    <div class="detached-placeholder-actions">
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        (click)="windowSync.focusDetachedSection(lesson.id, section.key)"
+                      >
+                        Traer al frente
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        (click)="windowSync.reattachSection(lesson.id, section.key)"
+                      >
+                        ↙ Devolver aquí
+                      </button>
+                    </div>
+                  </div>
+                } @else {
                 <div
                   class="section-body-frame"
                   [class.is-graph-frame]="section.kind === 'graph'"
@@ -614,6 +741,7 @@ type LessonLayoutUndoAction =
                     </article>
                   }
                 </div>
+                }
 
                 <!-- Right-edge width drag handle -->
                 <div
@@ -644,10 +772,11 @@ type LessonLayoutUndoAction =
   `,
   styleUrl: './lesson-workspace.component.css',
 })
-export class LessonWorkspaceComponent implements OnInit {
+export class LessonWorkspaceComponent implements OnInit, OnDestroy {
   private readonly lessonApi = inject(LessonApiService);
   readonly workspace = inject(WorkspaceStateService);
   readonly studyLink = inject(StudyLinkService);
+  readonly windowSync = inject(WindowSyncService);
   readonly pdfStorage = inject(PdfStorageService);
   readonly pdfSettings = inject(PdfSettingsService);
   private readonly interop = inject(PdfAnnotationInteropService);
@@ -718,6 +847,18 @@ export class LessonWorkspaceComponent implements OnInit {
     );
   });
 
+  readonly popoutTargetSection = computed(() => {
+    const targetKey = this.windowSync.popoutSectionKey();
+    if (!targetKey) return null;
+    return this.orderedSections().find((s) => s.key === targetKey) ?? null;
+  });
+
+  readonly detachedCountForActiveLesson = computed(() => {
+    const lesson = this.workspace.activeLesson();
+    if (!lesson) return 0;
+    return this.windowSync.getDetachedKeys(lesson.id).length;
+  });
+
   readonly newLessonTitle = signal('');
   readonly newBookTitle = signal('');
   readonly newChapterOrder = signal<number | null>(null);
@@ -742,6 +883,7 @@ export class LessonWorkspaceComponent implements OnInit {
 
   private selectedPdfHandle: NodariaFileSystemFileHandle | null = null;
   private loadedLayoutLessonId: string | null = null;
+  private windowSyncSub: Subscription | null = null;
   private widthResizeState: {
     key: string;
     startX: number;
@@ -765,10 +907,76 @@ export class LessonWorkspaceComponent implements OnInit {
           this.loadedLayoutLessonId = lesson.id;
           this.layoutUndoStack.set([]);
           this.loadLessonLayout(lesson.id);
+          this.studyLink.setActiveLessonId(lesson.id);
+          // Seed initial annotations for every block so cross-links work even before opening a section
+          for (const b of lesson.blocks) {
+            if (b.annotations) {
+              this.studyLink.setBlockAnnotations(b.id, b.annotations);
+            }
+          }
+          if (!this.windowSync.isPopoutMode()) {
+            this.windowSync.pingPopouts(lesson.id);
+          }
         }
       },
       { allowSignalWrites: true },
     );
+
+    effect(
+      () => {
+        if (!this.windowSync.isPopoutMode()) return;
+        const lesson = this.workspace.activeLesson();
+        const section = this.popoutTargetSection();
+        if (lesson && section) {
+          this.windowSync.popoutLessonTitle.set(lesson.title);
+          this.windowSync.popoutSectionTitle.set(section.title);
+          if (typeof document !== 'undefined') {
+            document.title = `${section.title} — ${lesson.title} · Nodaria`;
+          }
+        }
+      },
+      { allowSignalWrites: true },
+    );
+
+    this.windowSyncSub = this.windowSync.messages$.subscribe((msg) => {
+      const lesson = this.workspace.activeLesson();
+      if (!lesson || (msg.lessonId && msg.lessonId !== lesson.id)) return;
+
+      if (msg.type === 'node_draft_request' && msg.payload) {
+        const hostsGraph = this.windowSync.isPopoutMode()
+          ? this.windowSync.popoutSectionKey() === 'section:graph'
+          : !this.windowSync.isSectionDetached(lesson.id, 'section:graph');
+        if (hostsGraph) {
+          const draft = msg.payload as RemoteNodeDraftPayload;
+          this.pendingNodeDraft.set(draft);
+          if (this.windowSync.isPopoutMode()) {
+            try {
+              window.focus();
+            } catch {
+              // Ignore
+            }
+          } else {
+            setTimeout(() => {
+              document
+                .getElementById('concept-graph-section')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 50);
+          }
+        }
+      } else if (msg.type === 'lesson_updated') {
+        this.lessonApi.getLesson(lesson.id).subscribe({
+          next: (fresh) => {
+            this.workspace.activeLesson.set(fresh);
+            this.loadLessonLayout(fresh.id);
+          },
+        });
+      }
+    });
+  }
+
+  ngOnDestroy(): void {
+    this.windowSyncSub?.unsubscribe();
+    this.windowSyncSub = null;
   }
 
   @HostListener('window:keydown.escape')
@@ -837,7 +1045,43 @@ export class LessonWorkspaceComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    if (this.windowSync.isPopoutMode()) {
+      const lessonId = this.windowSync.popoutLessonId();
+      const sectionKey = this.windowSync.popoutSectionKey();
+      if (lessonId && sectionKey) {
+        this.workspace.loadingLesson.set(true);
+        this.lessonApi.getLesson(lessonId).subscribe({
+          next: (lesson) => {
+            this.workspace.activeLesson.set(lesson);
+            this.workspace.loadingLesson.set(false);
+            this.studyLink.setActiveLessonId(lesson.id);
+            this.windowSync.announcePopoutReady(lesson.id, sectionKey);
+          },
+          error: () => {
+            this.workspace.errorBanner.set('No se pudo cargar la sección en esta ventana.');
+            this.workspace.loadingLesson.set(false);
+          },
+        });
+      }
+      return;
+    }
     this.workspace.loadLessons();
+  }
+
+  onDetachOrFocusSection(lessonId: string, sectionKey: string): void {
+    if (this.windowSync.isSectionDetached(lessonId, sectionKey)) {
+      this.windowSync.focusDetachedSection(lessonId, sectionKey);
+      return;
+    }
+    if (this.fullscreenSectionKey() === sectionKey) {
+      this.fullscreenSectionKey.set(null);
+    }
+    const res = this.windowSync.detachSection(lessonId, sectionKey);
+    if (res.blocked) {
+      this.workspace.errorBanner.set(
+        'Tu navegador bloqueó la apertura de una nueva ventana. Permite ventanas emergentes para este sitio en la barra de dirección y vuelve a pulsar «Otra ventana».',
+      );
+    }
   }
 
   // --- Flexible Section Layout (Drag Reorder & Resize) ---
@@ -1493,6 +1737,7 @@ export class LessonWorkspaceComponent implements OnInit {
           : b,
       ),
     });
+    this.studyLink.notifyAnnotationUpdated(event.annotation);
   }
 
   onBlockCheckpointsChanged(blockId: string, checkpoints: VideoCheckpoint[]): void {
@@ -1529,6 +1774,22 @@ export class LessonWorkspaceComponent implements OnInit {
   }
 
   onNodeRequestedFromPdf(request: NodeFromPdfRequest): void {
+    const lesson = this.workspace.activeLesson();
+    const graphIsRemote =
+      this.windowSync.isPopoutMode() ||
+      (lesson !== null && this.windowSync.isSectionDetached(lesson.id, 'section:graph'));
+
+    if (graphIsRemote && lesson) {
+      this.windowSync.post(lesson.id, 'node_draft_request', {
+        sourceKind: 'pdf',
+        ...request,
+      } satisfies RemoteNodeDraftPayload);
+      if (!this.windowSync.isPopoutMode()) {
+        this.windowSync.focusDetachedSection(lesson.id, 'section:graph');
+      }
+      return;
+    }
+
     this.pendingNodeDraft.set(request);
     setTimeout(() => {
       document
@@ -1538,6 +1799,22 @@ export class LessonWorkspaceComponent implements OnInit {
   }
 
   onNodeRequestedFromVideo(request: NodeFromVideoRequest): void {
+    const lesson = this.workspace.activeLesson();
+    const graphIsRemote =
+      this.windowSync.isPopoutMode() ||
+      (lesson !== null && this.windowSync.isSectionDetached(lesson.id, 'section:graph'));
+
+    if (graphIsRemote && lesson) {
+      this.windowSync.post(lesson.id, 'node_draft_request', {
+        sourceKind: 'video',
+        ...request,
+      } satisfies RemoteNodeDraftPayload);
+      if (!this.windowSync.isPopoutMode()) {
+        this.windowSync.focusDetachedSection(lesson.id, 'section:graph');
+      }
+      return;
+    }
+
     this.pendingNodeDraft.set(request);
     setTimeout(() => {
       document

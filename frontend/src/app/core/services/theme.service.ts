@@ -1,4 +1,4 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, NgZone, signal } from '@angular/core';
 import { ThemeMode } from '../models/user-preference.model';
 
 const THEME_STORAGE_KEY = 'nodaria_theme';
@@ -7,9 +7,17 @@ const THEME_STORAGE_KEY = 'nodaria_theme';
 export class ThemeService {
   readonly theme = signal<ThemeMode>('light');
 
-  constructor() {
+  constructor(private readonly ngZone: NgZone) {
     const saved = this.readSavedTheme();
     this.applyTheme(saved, false);
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', (event: StorageEvent) => {
+        if (event.key === THEME_STORAGE_KEY && (event.newValue === 'light' || event.newValue === 'dark')) {
+          this.ngZone.run(() => this.applyTheme(event.newValue as ThemeMode, false));
+        }
+      });
+    }
   }
 
   toggleTheme(): void {

@@ -1775,8 +1775,12 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
         if (!synced || synced.token === this.lastHandledAnnSyncToken) return;
         if (!this.block || synced.annotation.blockId !== this.block.id) return;
         this.lastHandledAnnSyncToken = synced.token;
+        const cur = this.annotations();
+        const exists = cur.some((a) => a.id === synced.annotation.id);
         this.setAnnotationsAndBroadcast(
-          this.annotations().map((a) => (a.id === synced.annotation.id ? synced.annotation : a)),
+          exists
+            ? cur.map((a) => (a.id === synced.annotation.id ? synced.annotation : a))
+            : [...cur, synced.annotation],
         );
       },
       { allowSignalWrites: true },

@@ -1,6 +1,11 @@
-import { computed, Injectable, signal } from '@angular/core';
+import { computed, inject, Injectable, signal } from '@angular/core';
 import { PdfAnnotationRect, TextAnnotation } from '../models/annotation.model';
 import { ConceptEdge, ConceptNode } from '../models/graph.model';
+import {
+  StudyStateSnapshotPayload,
+  WindowSyncEnvelope,
+  WindowSyncService,
+} from './window-sync.service';
 
 export type RelationEndpointKind =
   | 'pdf_markup'
@@ -140,6 +145,9 @@ export function formatEndpointKindLabel(kind: RelationEndpointKind): string {
 
 @Injectable({ providedIn: 'root' })
 export class StudyLinkService {
+  private readonly windowSync = inject(WindowSyncService);
+
+  readonly activeLessonId = signal<string | null>(null);
   readonly nodes = signal<ConceptNode[]>([]);
   readonly edges = signal<ConceptEdge[]>([]);
   readonly relations = signal<StudyRelation[]>(this.readAllRelations());
@@ -173,6 +181,207 @@ export class StudyLinkService {
 
   private seq = 0;
   private undoOwners: Array<'pdf' | 'graph' | 'video'> = [];
+  private applyingRemote = false;
+
+  constructor() {
+    this.windowSync.messages$.subscribe((msg) => this.handleRemoteSyncMessage(msg));
+  }
+
+  setActiveLessonId(lessonId: string | null): void {
+    this.activeLessonId.set(lessonId);
+  }
+
+  private broadcastIfLocal(
+    type: Parameters<WindowSyncService['post']>[1],
+    payload?: unknown,
+  ): void {
+    if (this.applyingRemote) return;
+    const lessonId = this.activeLessonId() ?? this.windowSync.popoutLessonId();
+    if (!lessonId) return;
+    this.windowSync.post(lessonId, type, payload);
+  }
+
+  private handleRemoteSyncMessage(msg: WindowSyncEnvelope): void {
+    const currentLesson = this.activeLessonId() ?? this.windowSync.popoutLessonId();
+    if (msg.lessonId && currentLesson && msg.lessonId !== currentLesson) {
+      return;
+    }
+
+    if (msg.type === 'state_request') {
+      if (!this.windowSync.isPopoutMode() && currentLesson) {
+        const snapshot: StudyStateSnapshotPayload = {
+          nodes: this.nodes(),
+          edges: this.edges(),
+          annotationsByBlock: this.annotationsByBlock(),
+          relations: this.relations(),
+          activeVideoTimeByBlock: this.activeVideoTimeByBlock(),
+          activePdfPageByBlock: this.activePdfPageByBlock(),
+          focusedAnnotationId: this.focusedAnnotationId(),
+          focusedNodeId: this.focusedNodeId(),
+        };
+        this.windowSync.post(currentLesson, 'state_snapshot', snapshot);
+      }
+      return;
+    }
+
+    this.applyingRemote = true;
+    try {
+      switch (msg.type) {
+        case 'state_snapshot': {
+          const snap = msg.payload as StudyStateSnapshotPayload | undefined;
+          if (!snap) break;
+          if (Array.isArray(snap.nodes) && Array.isArray(snap.edges)) {
+            this.nodes.set(snap.nodes);
+            this.edges.set(snap.edges);
+          }
+          if (snap.annotationsByBlock && typeof snap.annotationsByBlock === 'object') {
+            this.annotationsByBlock.update((cur) => ({ ...snap.annotationsByBlock, ...cur }));
+          }
+          if (Array.isArray(snap.relations)) {
+            this.relations.set(snap.relations);
+          }
+          if (snap.activeVideoTimeByBlock) {
+            this.activeVideoTimeByBlock.update((cur) => ({
+              ...cur,
+              ...snap.activeVideoTimeByBlock,
+            }));
+          }
+          if (snap.activePdfPageByBlock) {
+            this.activePdfPageByBlock.update((cur) => ({
+              ...cur,
+              ...snap.activePdfPageByBlock,
+            }));
+          }
+          this.focusedAnnotationId.set(snap.focusedAnnotationId ?? null);
+          this.focusedNodeId.set(snap.focusedNodeId ?? null);
+          break;
+        }
+        case 'graph_snapshot': {
+          const p = msg.payload as { nodes: ConceptNode[]; edges: ConceptEdge[] } | undefined;
+          if (p) {
+            this.nodes.set(p.nodes);
+            this.edges.set(p.edges);
+          }
+          break;
+        }
+        case 'graph_refresh': {
+          this.graphRefreshNeeded.set(++this.seq);
+          break;
+        }
+        case 'block_annotations': {
+          const p = msg.payload as { blockId: string; annotations: TextAnnotation[] } | undefined;
+          if (p?.blockId && Array.isArray(p.annotations)) {
+            this.annotationsByBlock.update((cur) => ({
+              ...cur,
+              [p.blockId]: p.annotations,
+            }));
+          }
+          break;
+        }
+        case 'annotation_updated': {
+          const ann = msg.payload as TextAnnotation | undefined;
+          if (ann) this.notifyAnnotationUpdated(ann);
+          break;
+        }
+        case 'annotation_deleted': {
+          const p = msg.payload as { annotationId: string } | undefined;
+          if (p?.annotationId) this.notifyAnnotationDeleted(p.annotationId);
+          break;
+        }
+        case 'node_updated': {
+          const node = msg.payload as ConceptNode | undefined;
+          if (node) this.notifyNodeUpdated(node);
+          break;
+        }
+        case 'node_deleted': {
+          const p = msg.payload as { nodeId: string } | undefined;
+          if (p?.nodeId) this.notifyNodeDeleted(p.nodeId);
+          break;
+        }
+        case 'relations_updated': {
+          const list = msg.payload as StudyRelation[] | undefined;
+          if (Array.isArray(list)) {
+            this.relations.set(list);
+          }
+          break;
+        }
+        case 'pdf_page_changed': {
+          const p = msg.payload as { blockId: string; pageNumber: number } | undefined;
+          if (p?.blockId) {
+            this.activePdfPageByBlock.update((cur) => ({ ...cur, [p.blockId]: p.pageNumber }));
+          }
+          break;
+        }
+        case 'video_time_changed': {
+          const p = msg.payload as { blockId: string; seconds: number } | undefined;
+          if (p?.blockId) {
+            this.activeVideoTimeByBlock.update((cur) => ({ ...cur, [p.blockId]: p.seconds }));
+          }
+          break;
+        }
+        case 'focus_annotation': {
+          const p = msg.payload as { annotationId: string | null } | undefined;
+          if (p) this.focusAnnotation(p.annotationId);
+          break;
+        }
+        case 'focus_node': {
+          const p = msg.payload as { node: ConceptNode | null } | undefined;
+          if (p) this.focusNode(p.node);
+          break;
+        }
+        case 'clear_focus': {
+          this.clearFocus();
+          break;
+        }
+        case 'jump_graph': {
+          const p = msg.payload as { nodeId: string; annotationId: string | null } | undefined;
+          if (p?.nodeId) this.requestJumpToGraphNode(p.nodeId, p.annotationId);
+          break;
+        }
+        case 'jump_pdf': {
+          const p = msg.payload as
+            | {
+                blockId: string | null;
+                pageNumber: number;
+                annotationId: string | null;
+                nodeId: string | null;
+                nodeLabel?: string | null;
+                sourceRectsJson?: PdfAnnotationRect[] | null;
+              }
+            | undefined;
+          if (p) {
+            this.requestJumpToPdfAnnotation(
+              p.blockId,
+              p.pageNumber,
+              p.annotationId,
+              p.nodeId,
+              p.nodeLabel,
+              p.sourceRectsJson,
+            );
+          }
+          break;
+        }
+        case 'jump_video': {
+          const p = msg.payload as
+            | {
+                blockId: string | null;
+                timestampSec: number;
+                annotationId: string | null;
+                nodeId: string | null;
+              }
+            | undefined;
+          if (p) {
+            this.requestJumpToVideoMoment(p.blockId, p.timestampSec, p.annotationId, p.nodeId);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    } finally {
+      this.applyingRemote = false;
+    }
+  }
 
   pushUndoOwner(owner: 'pdf' | 'graph' | 'video'): void {
     this.undoOwners.push(owner);
@@ -220,6 +429,7 @@ export class StudyLinkService {
         const next = this.relations().map((r) => (r.id === existing.id ? updated : r));
         this.relations.set(next);
         this.persistAllRelations(next);
+        this.broadcastIfLocal('relations_updated', next);
         return updated;
       }
       return existing;
@@ -236,6 +446,7 @@ export class StudyLinkService {
     const next = [...this.relations(), created];
     this.relations.set(next);
     this.persistAllRelations(next);
+    this.broadcastIfLocal('relations_updated', next);
     return created;
   }
 
@@ -243,11 +454,13 @@ export class StudyLinkService {
     const next = this.relations().filter((r) => r.id !== relationId);
     this.relations.set(next);
     this.persistAllRelations(next);
+    this.broadcastIfLocal('relations_updated', next);
   }
 
   replaceAllRelations(list: StudyRelation[]): void {
     this.relations.set(list);
     this.persistAllRelations(list);
+    this.broadcastIfLocal('relations_updated', list);
   }
 
   getRelationsForLesson(lessonId: string): StudyRelation[] {
@@ -606,6 +819,7 @@ export class StudyLinkService {
   setGraphSnapshot(nodes: ConceptNode[], edges: ConceptEdge[]): void {
     this.nodes.set(nodes);
     this.edges.set(edges);
+    this.broadcastIfLocal('graph_snapshot', { nodes, edges });
   }
 
   setBlockAnnotations(blockId: string, annotations: TextAnnotation[]): void {
@@ -613,6 +827,7 @@ export class StudyLinkService {
       ...cur,
       [blockId]: annotations,
     }));
+    this.broadcastIfLocal('block_annotations', { blockId, annotations });
   }
 
   setAnnotationsSnapshot(annotations: TextAnnotation[], blockId?: string): void {
@@ -626,11 +841,13 @@ export class StudyLinkService {
     const rounded = Math.max(0, Math.floor(seconds));
     if (this.activeVideoTimeByBlock()[blockId] === rounded) return;
     this.activeVideoTimeByBlock.update((cur) => ({ ...cur, [blockId]: rounded }));
+    this.broadcastIfLocal('video_time_changed', { blockId, seconds: rounded });
   }
 
   reportPdfPage(blockId: string, pageNumber: number): void {
     if (this.activePdfPageByBlock()[blockId] === pageNumber) return;
     this.activePdfPageByBlock.update((cur) => ({ ...cur, [blockId]: pageNumber }));
+    this.broadcastIfLocal('pdf_page_changed', { blockId, pageNumber });
   }
 
   findNodesForAnnotation(annotationId: string): ConceptNode[] {
@@ -790,20 +1007,24 @@ export class StudyLinkService {
     this.focusedAnnotationId.set(annotationId);
     if (!annotationId) {
       this.focusedNodeId.set(null);
+      this.broadcastIfLocal('focus_annotation', { annotationId: null });
       return;
     }
     const linked = this.findNodesForAnnotation(annotationId);
     this.focusedNodeId.set(linked.length > 0 ? linked[0].id : null);
+    this.broadcastIfLocal('focus_annotation', { annotationId });
   }
 
   focusNode(node: ConceptNode | null): void {
     this.focusedNodeId.set(node?.id ?? null);
     this.focusedAnnotationId.set(node?.sourceAnnotationId ?? null);
+    this.broadcastIfLocal('focus_node', { node });
   }
 
   clearFocus(): void {
     this.focusedAnnotationId.set(null);
     this.focusedNodeId.set(null);
+    this.broadcastIfLocal('clear_focus');
   }
 
   requestJumpToGraphNode(nodeId: string, annotationId: string | null): void {
@@ -816,6 +1037,11 @@ export class StudyLinkService {
       annotationId,
       token: ++this.seq,
     });
+    this.broadcastIfLocal('jump_graph', { nodeId, annotationId });
+    const lessonId = this.activeLessonId();
+    if (!this.applyingRemote && lessonId && this.windowSync.isSectionDetached(lessonId, 'section:graph')) {
+      this.windowSync.focusDetachedSection(lessonId, 'section:graph');
+    }
   }
 
   requestJumpToPdfAnnotation(
@@ -837,6 +1063,23 @@ export class StudyLinkService {
       sourceRectsJson: sourceRectsJson ?? null,
       token: ++this.seq,
     });
+    this.broadcastIfLocal('jump_pdf', {
+      blockId,
+      pageNumber,
+      annotationId,
+      nodeId,
+      nodeLabel: nodeLabel ?? null,
+      sourceRectsJson: sourceRectsJson ?? null,
+    });
+    const lessonId = this.activeLessonId();
+    if (
+      !this.applyingRemote &&
+      lessonId &&
+      blockId &&
+      this.windowSync.isSectionDetached(lessonId, `block:${blockId}`)
+    ) {
+      this.windowSync.focusDetachedSection(lessonId, `block:${blockId}`);
+    }
   }
 
   requestJumpToVideoMoment(
@@ -847,13 +1090,29 @@ export class StudyLinkService {
   ): void {
     this.focusedNodeId.set(nodeId);
     this.focusedAnnotationId.set(annotationId);
+    const safeSec = Math.max(0, Math.floor(timestampSec));
     this.videoFocusRequest.set({
       blockId,
-      timestampSec: Math.max(0, Math.floor(timestampSec)),
+      timestampSec: safeSec,
       annotationId,
       nodeId,
       token: ++this.seq,
     });
+    this.broadcastIfLocal('jump_video', {
+      blockId,
+      timestampSec: safeSec,
+      annotationId,
+      nodeId,
+    });
+    const lessonId = this.activeLessonId();
+    if (
+      !this.applyingRemote &&
+      lessonId &&
+      blockId &&
+      this.windowSync.isSectionDetached(lessonId, `block:${blockId}`)
+    ) {
+      this.windowSync.focusDetachedSection(lessonId, `block:${blockId}`);
+    }
   }
 
   openCrossLinkDialog(req: Omit<CrossLinkRequest, 'token'>): void {
@@ -869,6 +1128,7 @@ export class StudyLinkService {
 
   triggerGraphRefresh(): void {
     this.graphRefreshNeeded.set(++this.seq);
+    this.broadcastIfLocal('graph_refresh');
   }
 
   notifyAnnotationUpdated(annotation: TextAnnotation): void {
@@ -880,6 +1140,7 @@ export class StudyLinkService {
       };
     });
     this.annotationSynced.set({ annotation, token: ++this.seq });
+    this.broadcastIfLocal('annotation_updated', annotation);
   }
 
   notifyAnnotationDeleted(annotationId: string): void {
@@ -899,11 +1160,13 @@ export class StudyLinkService {
       this.persistAllRelations(nextRels);
     }
     this.annotationDeleted.set({ annotationId, token: ++this.seq });
+    this.broadcastIfLocal('annotation_deleted', { annotationId });
   }
 
   notifyNodeUpdated(node: ConceptNode): void {
     this.nodes.set(this.nodes().map((n) => (n.id === node.id ? node : n)));
     this.nodeSynced.set({ node, token: ++this.seq });
+    this.broadcastIfLocal('node_updated', node);
   }
 
   notifyNodeDeleted(nodeId: string): void {
@@ -919,6 +1182,7 @@ export class StudyLinkService {
       this.persistAllRelations(nextRels);
     }
     this.nodeDeleted.set({ nodeId, token: ++this.seq });
+    this.broadcastIfLocal('node_deleted', { nodeId });
   }
 
   private readAllRelations(): StudyRelation[] {

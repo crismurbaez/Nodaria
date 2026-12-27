@@ -1,4 +1,54 @@
-<div class="app-layout">
+<div class="app-layout" [class.is-popout-layout]="windowSync.isPopoutMode()">
+  @if (windowSync.isPopoutMode()) {
+    <header class="popout-topbar no-print">
+      <div class="popout-topbar-left">
+        <img
+          class="brand-logo popout-logo"
+          src="assets/nodaria-icon.png"
+          alt="Logo de Nodaria"
+          width="24"
+          height="24"
+        />
+        <span class="popout-section-title">
+          {{ windowSync.popoutSectionTitle() || 'Sección en ventana aparte' }}
+        </span>
+        @if (windowSync.popoutLessonTitle()) {
+          <span class="popout-lesson-sep">·</span>
+          <span class="popout-lesson-title">{{ windowSync.popoutLessonTitle() }}</span>
+        }
+        <span
+          class="popout-sync-badge"
+          title="Todos los cambios, saltos y relaciones se sincronizan en vivo con tus otras ventanas de Nodaria"
+        >
+          <span class="sync-dot" aria-hidden="true"></span>
+          Sincronizada en vivo
+        </span>
+      </div>
+
+      <div class="popout-topbar-right">
+        <button
+          type="button"
+          class="btn btn-sm"
+          (click)="themeService.toggleTheme()"
+          [attr.aria-label]="
+            themeService.theme() === 'light'
+              ? 'Cambiar a modo oscuro'
+              : 'Cambiar a modo claro'
+          "
+        >
+          {{ themeService.theme() === 'light' ? '☾' : '☀' }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm btn-primary"
+          (click)="windowSync.closeSelfPopout()"
+          title="Cerrar esta ventana y devolver la sección a la ventana principal"
+        >
+          ↙ Devolver a ventana principal
+        </button>
+      </div>
+    </header>
+  } @else {
   <header class="topbar no-print">
     <div class="topbar-main-row">
       <div class="topbar-brand">
@@ -170,12 +220,13 @@
       </div>
     </nav>
   </header>
+  }
 
-  <main class="app-content">
+  <main class="app-content" [class.is-popout-content]="windowSync.isPopoutMode()">
     <router-outlet />
   </main>
 
-  @if (showPdfSettings()) {
+  @if (!windowSync.isPopoutMode() && showPdfSettings()) {
     <app-pdf-settings-modal
       [initialTab]="settingsInitialTab()"
       (close)="showPdfSettings.set(false)"
@@ -183,5 +234,7 @@
   }
 
   <app-nodaria-dialog />
-  <app-mascot-widget />
+  @if (!windowSync.isPopoutMode()) {
+    <app-mascot-widget />
+  }
 </div>

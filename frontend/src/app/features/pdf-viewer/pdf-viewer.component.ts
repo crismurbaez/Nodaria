@@ -3492,9 +3492,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           return;
         }
         this.lastHandledSyncToken = synced.token;
-        const nextList = this.annotations().map((item) =>
-          item.id === synced.annotation.id ? synced.annotation : item,
-        );
+        const cur = this.annotations();
+        const exists = cur.some((item) => item.id === synced.annotation.id);
+        const nextList = exists
+          ? cur.map((item) => (item.id === synced.annotation.id ? synced.annotation : item))
+          : [...cur, synced.annotation];
         this.setAnnotationsAndBroadcast(nextList);
         this.unsavedPdfChanges.update((c) => c + 1);
       },
