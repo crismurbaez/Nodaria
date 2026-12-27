@@ -1,5 +1,15 @@
 import { CommonModule } from '@angular/common';
-import { Component, inject, OnInit, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  ElementRef,
+  HostListener,
+  inject,
+  OnInit,
+  signal,
+  ViewChild,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import * as pdfjsLib from 'pdfjs-dist';
 import { TextAnnotation } from '../../core/models/annotation.model';
@@ -136,7 +146,7 @@ import {
         } @else {
           @let lesson = workspace.activeLesson()!;
 
-          <!-- Compact Lesson Title Banner (all actions live in the topbar) -->
+          <!-- Compact Lesson Title Banner -->
           <header class="lesson-header card">
             <div class="lesson-header-info">
               @if (lesson.bookTitle) {
@@ -152,6 +162,16 @@ import {
                 <p class="lesson-desc">{{ lesson.description }}</p>
               }
             </div>
+            @if (hasCustomLayout()) {
+              <button
+                type="button"
+                class="btn btn-sm no-print"
+                (click)="resetLessonLayout()"
+                title="Volver todas las secciones al tamaño y orden por defecto"
+              >
+                Restablecer diseño
+              </button>
+            }
           </header>
 
           <!-- Add Block Inline Drawers (toggled from topbar "+ PDF local", "+ Video YouTube", "+ Texto") -->
@@ -299,71 +319,177 @@ import {
             </form>
           }
 
-          <!-- Full-width Blocks (PDF, Video, Rich Text) -->
-          <div class="blocks-column">
-            @if (lesson.blocks.length === 0) {
-              <div class="card empty-blocks">
-                <p>
-                  Esta lección todavía no tiene contenido. Usa los botones
-                  <strong>+ PDF local</strong>, <strong>+ Video YouTube</strong> o
-                  <strong>+ Texto</strong> en la barra superior para comenzar.
-                </p>
-              </div>
-            } @else {
-              @for (block of lesson.blocks; track block.id) {
-                <div class="block-wrapper" [attr.data-block-id]="block.id">
-                  <div class="block-bar no-print">
-                    <span class="block-order">#{{ $index + 1 }} · {{ formatBlockType(block.type) }}</span>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-danger"
-                      (click)="deleteBlock(block)"
-                    >
-                      Eliminar sección
-                    </button>
+          <!-- Movable, Side-by-Side & Resizable Workspace Sections (PDF, Video, Text, Concept Map) -->
+          @if (lesson.blocks.length === 0) {
+            <div class="card empty-blocks">
+              <p>
+                Esta lección todavía no tiene contenido. Usa los botones
+                <strong>+ PDF local</strong>, <strong>+ Video YouTube</strong> o
+                <strong>+ Texto</strong> en la barra superior para comenzar.
+              </p>
+            </div>
+          }
+
+          <div #sectionsBoard class="sections-board">
+            @for (section of orderedSections(); track section.key) {
+              @let widthPct = getSectionWidthPct(section.key);
+              @let heightPx = getSectionHeightPx(section.key);
+              <div
+                class="section-tile"
+                [attr.data-block-id]="section.block ? section.block.id : null"
+                [attr.id]="section.kind === 'graph' ? 'concept-graph-section' : null"
+                [class.is-drag-over]="dragOverSectionKey() === section.key"
+                [class.is-resizing]="resizingSectionKey() === section.key"
+                [style.flexBasis]="widthPct >= 99 ? '100%' : 'calc(' + widthPct + '% - 0.55rem)'"
+                [style.maxWidth]="widthPct >= 99 ? '100%' : 'calc(' + widthPct + '% - 0.55rem)'"
+                (dragover)="onSectionDragOver($event, section.key)"
+                (dragleave)="onSectionDragLeave(section.key)"
+                (drop)="onSectionDrop($event, section.key)"
+              >
+                <div
+                  class="block-bar no-print"
+                  draggable="true"
+                  (dragstart)="onSectionDragStart($event, section.key)"
+                  (dragend)="onSectionDragEnd()"
+                >
+                  <div class="block-bar-left">
+                    <span class="section-drag-grip" title="Arrastra esta barra para mover la sección donde quieras">
+                      ⋮⋮
+                    </span>
+                    <span class="block-order">
+                      #{{ $index + 1 }} · {{ section.title }}
+                    </span>
                   </div>
 
-                  @if (block.type === 'pdf_document') {
+                  <div class="block-bar-right">
+                    <div class="section-size-presets" role="group" aria-label="Ancho de la sección">
+                      <button
+                        type="button"
+                        class="mini-size-btn"
+                        [class.active]="widthPct >= 95"
+                        (click)="setSectionWidthPct(section.key, 100)"
+                        title="Ancho completo (100%)"
+                      >
+                        100%
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-size-btn"
+                        [class.active]="widthPct >= 62 && widthPct <= 70"
+                        (click)="setSectionWidthPct(section.key, 66)"
+                        title="Dos tercios (66%)"
+                      >
+                        66%
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-size-btn"
+                        [class.active]="widthPct >= 46 && widthPct <= 54"
+                        (click)="setSectionWidthPct(section.key, 50)"
+                        title="Mitad (50% — ideal para poner dos secciones lado a lado)"
+                      >
+                        50%
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-size-btn"
+                        [class.active]="widthPct >= 30 && widthPct <= 37"
+                        (click)="setSectionWidthPct(section.key, 33)"
+                        title="Un tercio (33%)"
+                      >
+                        33%
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      class="mini-size-btn"
+                      [disabled]="$index === 0"
+                      (click)="moveSectionStep(section.key, -1)"
+                      title="Mover sección antes"
+                    >
+                      ←
+                    </button>
+                    <button
+                      type="button"
+                      class="mini-size-btn"
+                      [disabled]="$index === orderedSections().length - 1"
+                      (click)="moveSectionStep(section.key, 1)"
+                      title="Mover sección después"
+                    >
+                      →
+                    </button>
+
+                    @if (section.block) {
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        (click)="deleteBlock(section.block)"
+                      >
+                        Eliminar sección
+                      </button>
+                    }
+                  </div>
+                </div>
+
+                <div
+                  class="section-body-frame"
+                  [class.is-graph-frame]="section.kind === 'graph'"
+                  [style.height.px]="section.kind === 'graph' && heightPx ? heightPx : null"
+                  [style.minHeight.px]="heightPx"
+                >
+                  @if (section.kind === 'graph') {
+                    <app-concept-graph
+                      [lessonId]="lesson.id"
+                      [pendingNodeDraft]="pendingNodeDraft()"
+                      [refreshToken]="graphRefreshToken()"
+                      (draftConsumed)="pendingNodeDraft.set(null)"
+                      (jumpToPdfPage)="onJumpToPdfPage($event)"
+                    />
+                  } @else if (section.block!.type === 'pdf_document') {
                     <app-pdf-viewer
-                      [block]="block"
+                      [block]="section.block!"
                       [lessonId]="lesson.id"
                       [targetPage]="
-                        jumpTargetBlockId() === null || jumpTargetBlockId() === block.id
+                        jumpTargetBlockId() === null || jumpTargetBlockId() === section.block!.id
                           ? jumpTargetPage()
                           : null
                       "
                       [jumpToken]="jumpToken()"
-                      (annotationsChanged)="onBlockAnnotationsChanged(block.id, $event)"
+                      (annotationsChanged)="onBlockAnnotationsChanged(section.block!.id, $event)"
                       (blockUpdated)="onBlockUpdated($event)"
                       (createNodeRequested)="onNodeRequestedFromPdf($event)"
                     />
-                  } @else if (block.type === 'video_interactive') {
+                  } @else if (section.block!.type === 'video_interactive') {
                     <app-youtube-player
-                      [block]="block"
-                      (checkpointsChanged)="onBlockCheckpointsChanged(block.id, $event)"
+                      [block]="section.block!"
+                      (checkpointsChanged)="onBlockCheckpointsChanged(section.block!.id, $event)"
                     />
                   } @else {
                     <article class="card rich-text-card">
-                      @if (asRichText(block).title) {
-                        <h3>{{ asRichText(block).title }}</h3>
+                      @if (asRichText(section.block!).title) {
+                        <h3>{{ asRichText(section.block!).title }}</h3>
                       }
-                      <p class="rich-text-body">{{ asRichText(block).plainText }}</p>
+                      <p class="rich-text-body">{{ asRichText(section.block!).plainText }}</p>
                     </article>
                   }
                 </div>
-              }
-            }
-          </div>
 
-          <!-- Concept Graph Always Positioned Below the PDF / Blocks -->
-          <div class="graph-section" id="concept-graph-section">
-            <app-concept-graph
-              [lessonId]="lesson.id"
-              [pendingNodeDraft]="pendingNodeDraft()"
-              [refreshToken]="graphRefreshToken()"
-              (draftConsumed)="pendingNodeDraft.set(null)"
-              (jumpToPdfPage)="onJumpToPdfPage($event)"
-            />
+                <!-- Right-edge width drag handle -->
+                <div
+                  class="section-resize-x no-print"
+                  title="Arrastra hacia los lados para cambiar el ancho de esta sección"
+                  (mousedown)="startSectionWidthResize($event, section.key)"
+                ></div>
+
+                <!-- Bottom-edge height drag handle -->
+                <div
+                  class="section-resize-y no-print"
+                  title="Arrastra arriba o abajo para ajustar la altura mínima"
+                  (mousedown)="startSectionHeightResize($event, section.key)"
+                ></div>
+              </div>
+            }
           </div>
         }
       </section>
@@ -381,7 +507,61 @@ export class LessonWorkspaceComponent implements OnInit {
   private readonly dialog = inject(NodariaDialogService);
   private readonly pdfViewPrefs = inject(PdfViewPrefsService);
 
+  @ViewChild('sectionsBoard') sectionsBoardRef?: ElementRef<HTMLDivElement>;
+
   readonly busy = signal(false);
+
+  // Per-lesson flexible layout (order, widths, optional min-heights)
+  readonly sectionOrder = signal<string[]>([]);
+  readonly sectionWidths = signal<Record<string, number>>({});
+  readonly sectionHeights = signal<Record<string, number>>({});
+  readonly draggingSectionKey = signal<string | null>(null);
+  readonly dragOverSectionKey = signal<string | null>(null);
+  readonly resizingSectionKey = signal<string | null>(null);
+
+  readonly orderedSections = computed<
+    Array<{ key: string; kind: 'block' | 'graph'; title: string; block?: LessonBlock }>
+  >(() => {
+    const lesson = this.workspace.activeLesson();
+    if (!lesson) return [];
+
+    const items: Array<{ key: string; kind: 'block' | 'graph'; title: string; block?: LessonBlock }> =
+      lesson.blocks.map((b) => ({
+        key: `block:${b.id}`,
+        kind: 'block',
+        title: this.formatBlockType(b.type),
+        block: b,
+      }));
+    items.push({
+      key: 'section:graph',
+      kind: 'graph',
+      title: 'Mapa de conceptos',
+    });
+
+    const savedOrder = this.sectionOrder();
+    if (savedOrder.length === 0) return items;
+
+    const rank = new Map<string, number>();
+    savedOrder.forEach((k, idx) => rank.set(k, idx));
+    return [...items].sort((a, b) => {
+      const ra = rank.get(a.key);
+      const rb = rank.get(b.key);
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return 0;
+    });
+  });
+
+  readonly hasCustomLayout = computed(() => {
+    const widths = Object.values(this.sectionWidths());
+    const heights = Object.values(this.sectionHeights());
+    return (
+      this.sectionOrder().length > 0 ||
+      widths.some((w) => w < 99) ||
+      heights.length > 0
+    );
+  });
 
   readonly newLessonTitle = signal('');
   readonly newBookTitle = signal('');
@@ -400,9 +580,222 @@ export class LessonWorkspaceComponent implements OnInit {
   readonly graphRefreshToken = signal(0);
 
   private selectedPdfHandle: NodariaFileSystemFileHandle | null = null;
+  private loadedLayoutLessonId: string | null = null;
+  private widthResizeState: { key: string; startX: number; origPct: number } | null = null;
+  private heightResizeState: { key: string; startY: number; origPx: number } | null = null;
+
+  constructor() {
+    effect(
+      () => {
+        const lesson = this.workspace.activeLesson();
+        if (lesson && lesson.id !== this.loadedLayoutLessonId) {
+          this.loadedLayoutLessonId = lesson.id;
+          this.loadLessonLayout(lesson.id);
+        }
+      },
+      { allowSignalWrites: true },
+    );
+  }
+
+  @HostListener('window:mousemove', ['$event'])
+  onWindowMouseMove(event: MouseEvent): void {
+    if (this.widthResizeState && this.sectionsBoardRef) {
+      const boardW = this.sectionsBoardRef.nativeElement.clientWidth || 1000;
+      const dx = event.clientX - this.widthResizeState.startX;
+      const deltaPct = (dx / boardW) * 100;
+      const nextPct = Math.round(Math.max(25, Math.min(100, this.widthResizeState.origPct + deltaPct)));
+      this.sectionWidths.set({
+        ...this.sectionWidths(),
+        [this.widthResizeState.key]: nextPct >= 97 ? 100 : nextPct,
+      });
+      return;
+    }
+
+    if (this.heightResizeState) {
+      const dy = event.clientY - this.heightResizeState.startY;
+      const nextPx = Math.round(Math.max(220, Math.min(1600, this.heightResizeState.origPx + dy)));
+      this.sectionHeights.set({
+        ...this.sectionHeights(),
+        [this.heightResizeState.key]: nextPx,
+      });
+    }
+  }
+
+  @HostListener('window:mouseup')
+  onWindowMouseUp(): void {
+    if (this.widthResizeState || this.heightResizeState) {
+      this.widthResizeState = null;
+      this.heightResizeState = null;
+      this.resizingSectionKey.set(null);
+      this.persistLessonLayout();
+    }
+  }
 
   ngOnInit(): void {
     this.workspace.loadLessons();
+  }
+
+  // --- Flexible Section Layout (Drag Reorder & Resize) ---
+  getSectionWidthPct(key: string): number {
+    return this.sectionWidths()[key] ?? 100;
+  }
+
+  getSectionHeightPx(key: string): number | null {
+    return this.sectionHeights()[key] ?? null;
+  }
+
+  setSectionWidthPct(key: string, pct: number): void {
+    this.sectionWidths.set({ ...this.sectionWidths(), [key]: pct });
+    this.persistLessonLayout();
+  }
+
+  startSectionWidthResize(event: MouseEvent, key: string): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.resizingSectionKey.set(key);
+    this.widthResizeState = {
+      key,
+      startX: event.clientX,
+      origPct: this.getSectionWidthPct(key),
+    };
+  }
+
+  startSectionHeightResize(event: MouseEvent, key: string): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const tile = (event.currentTarget as HTMLElement).closest('.section-tile');
+    const frame = tile?.querySelector<HTMLElement>('.section-body-frame');
+    const currentH = frame?.offsetHeight ?? 480;
+    this.resizingSectionKey.set(key);
+    this.heightResizeState = {
+      key,
+      startY: event.clientY,
+      origPx: currentH,
+    };
+  }
+
+  onSectionDragStart(event: DragEvent, key: string): void {
+    this.draggingSectionKey.set(key);
+    event.dataTransfer?.setData('text/plain', key);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+  }
+
+  onSectionDragOver(event: DragEvent, targetKey: string): void {
+    const src = this.draggingSectionKey();
+    if (!src || src === targetKey) return;
+    event.preventDefault();
+    this.dragOverSectionKey.set(targetKey);
+  }
+
+  onSectionDragLeave(targetKey: string): void {
+    if (this.dragOverSectionKey() === targetKey) {
+      this.dragOverSectionKey.set(null);
+    }
+  }
+
+  onSectionDrop(event: DragEvent, targetKey: string): void {
+    event.preventDefault();
+    const src = this.draggingSectionKey();
+    this.draggingSectionKey.set(null);
+    this.dragOverSectionKey.set(null);
+    if (!src || src === targetKey) return;
+
+    const keys = this.orderedSections().map((s) => s.key);
+    const fromIdx = keys.indexOf(src);
+    const toIdx = keys.indexOf(targetKey);
+    if (fromIdx < 0 || toIdx < 0) return;
+
+    keys.splice(fromIdx, 1);
+    keys.splice(toIdx, 0, src);
+    this.applyNewSectionOrder(keys);
+  }
+
+  onSectionDragEnd(): void {
+    this.draggingSectionKey.set(null);
+    this.dragOverSectionKey.set(null);
+  }
+
+  moveSectionStep(key: string, delta: -1 | 1): void {
+    const keys = this.orderedSections().map((s) => s.key);
+    const idx = keys.indexOf(key);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= keys.length) return;
+    [keys[idx], keys[target]] = [keys[target], keys[idx]];
+    this.applyNewSectionOrder(keys);
+  }
+
+  resetLessonLayout(): void {
+    this.sectionOrder.set([]);
+    this.sectionWidths.set({});
+    this.sectionHeights.set({});
+    this.persistLessonLayout();
+  }
+
+  private applyNewSectionOrder(keys: string[]): void {
+    this.sectionOrder.set(keys);
+    this.persistLessonLayout();
+
+    // Persist block ordering to backend as well when blocks were reordered
+    const lesson = this.workspace.activeLesson();
+    if (!lesson || lesson.blocks.length < 2) return;
+    const orderedBlockIds = keys
+      .filter((k) => k.startsWith('block:'))
+      .map((k) => k.slice('block:'.length));
+    if (orderedBlockIds.length === lesson.blocks.length) {
+      this.lessonApi.reorderBlocks(lesson.id, orderedBlockIds).subscribe({
+        next: (reorderedBlocks) => {
+          const cur = this.workspace.activeLesson();
+          if (cur && cur.id === lesson.id) {
+            this.workspace.setActiveLesson({ ...cur, blocks: reorderedBlocks });
+          }
+        },
+      });
+    }
+  }
+
+  private loadLessonLayout(lessonId: string): void {
+    try {
+      const raw = localStorage.getItem(`nodaria_lesson_layout_${lessonId}`);
+      if (!raw) {
+        this.sectionOrder.set([]);
+        this.sectionWidths.set({});
+        this.sectionHeights.set({});
+        return;
+      }
+      const parsed = JSON.parse(raw) as {
+        order?: string[];
+        widths?: Record<string, number>;
+        heights?: Record<string, number>;
+      };
+      this.sectionOrder.set(Array.isArray(parsed.order) ? parsed.order : []);
+      this.sectionWidths.set(parsed.widths && typeof parsed.widths === 'object' ? parsed.widths : {});
+      this.sectionHeights.set(parsed.heights && typeof parsed.heights === 'object' ? parsed.heights : {});
+    } catch {
+      this.sectionOrder.set([]);
+      this.sectionWidths.set({});
+      this.sectionHeights.set({});
+    }
+  }
+
+  private persistLessonLayout(): void {
+    const lesson = this.workspace.activeLesson();
+    if (!lesson) return;
+    try {
+      localStorage.setItem(
+        `nodaria_lesson_layout_${lesson.id}`,
+        JSON.stringify({
+          order: this.sectionOrder(),
+          widths: this.sectionWidths(),
+          heights: this.sectionHeights(),
+        }),
+      );
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   formatBlockType(type: BlockType): string {
@@ -684,11 +1077,23 @@ export class LessonWorkspaceComponent implements OnInit {
   onBlockUpdated(updatedBlock: LessonBlock): void {
     const current = this.workspace.activeLesson();
     if (!current) return;
+    const prevBlock = current.blocks.find((b) => b.id === updatedBlock.id);
+    const prevFp =
+      prevBlock?.type === 'pdf_document'
+        ? (prevBlock.contentJson as PdfDocumentContent).pdfFingerprint
+        : undefined;
+    const nextFp =
+      updatedBlock.type === 'pdf_document'
+        ? (updatedBlock.contentJson as PdfDocumentContent).pdfFingerprint
+        : undefined;
+
     this.workspace.setActiveLesson({
       ...current,
       blocks: current.blocks.map((b) => (b.id === updatedBlock.id ? updatedBlock : b)),
     });
-    if (updatedBlock.type === 'pdf_document') {
+
+    // Only refresh graph when a PDF fingerprint was newly linked/changed (avoid resetting graph on routine lastPage saves!)
+    if (updatedBlock.type === 'pdf_document' && nextFp && nextFp !== prevFp) {
       this.graphRefreshToken.update((t) => t + 1);
     }
   }
@@ -708,16 +1113,12 @@ export class LessonWorkspaceComponent implements OnInit {
     annotationId?: string | null;
     nodeId?: string;
   }): void {
-    this.jumpTargetBlockId.set(event.blockId);
-    this.jumpTargetPage.set(event.pageNumber);
-    this.jumpToken.update((t) => t + 1);
-
-    if (event.blockId) {
-      const el = document.querySelector(`[data-block-id="${event.blockId}"]`);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else {
-      const firstPdf = document.querySelector('app-pdf-viewer');
-      firstPdf?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // StudyLinkService.pdfFocusRequest already drives PdfViewerComponent cleanly preserving zoom & exact spread.
+    // Only use legacy jumpToken fallback when no nodeId/annotationId focus request was issued.
+    if (!event.nodeId && !event.annotationId) {
+      this.jumpTargetBlockId.set(event.blockId);
+      this.jumpTargetPage.set(event.pageNumber);
+      this.jumpToken.update((t) => t + 1);
     }
   }
 

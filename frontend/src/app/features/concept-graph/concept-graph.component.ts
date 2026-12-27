@@ -315,21 +315,22 @@ interface InlineEdgeLabelEditorState {
                   [attr.marker-end]="markerUrl(eStyle.endMarker)"
                 ></path>
 
-                <!-- Draggable & Formatted Edge Label ALWAYS glued onto the connection path -->
+                <!-- Draggable & Formatted Edge Label ALWAYS centered ON TOP of the connection path -->
                 @if (item.edge.relationLabel || eStyle.labelHtml) {
                   <g
                     class="edge-label-group"
                     [attr.transform]="'translate(' + item.labelX + ',' + item.labelY + ')'"
-                    (pointerdown)="onEdgeLabelPointerDown($event, item.edge)"
-                    (dblclick)="openInlineEdgeLabelEditor(item.edge, $event)"
                   >
-                    <foreignObject x="-78" y="-18" width="156" height="36" class="edge-label-fo">
-                      <div
-                        xmlns="http://www.w3.org/1999/xhtml"
-                        class="edge-label-pill"
-                        [class.is-selected]="selectedEdgeId() === item.edge.id"
-                        [innerHTML]="formatEdgeLabelHtml(item.edge)"
-                      ></div>
+                    <foreignObject x="-90" y="-20" width="180" height="40" class="edge-label-fo">
+                      <div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-center">
+                        <div
+                          class="edge-label-pill"
+                          [class.is-selected]="selectedEdgeId() === item.edge.id"
+                          [innerHTML]="formatEdgeLabelHtml(item.edge)"
+                          (pointerdown)="onEdgeLabelPointerDown($event, item.edge)"
+                          (dblclick)="openInlineEdgeLabelEditor(item.edge, $event)"
+                        ></div>
+                      </div>
                     </foreignObject>
                   </g>
                 }
@@ -356,9 +357,10 @@ interface InlineEdgeLabelEditorState {
               }
             }
 
-            <!-- Nodes (custom shapes, custom colors, rich formatted labels, 4 ports!) -->
+            <!-- Nodes (custom shapes, custom colors, custom sizes, rich formatted labels, 4 ports & resize handle!) -->
             @for (node of nodes(); track node.id) {
               @let nStyle = getNodeStyle(node);
+              @let dims = getNodeDims(node);
               <g
                 class="node-group"
                 [class.is-selected]="selectedNodeId() === node.id"
@@ -377,10 +379,10 @@ interface InlineEdgeLabelEditorState {
                 @switch (nStyle.shape) {
                   @case ('rect') {
                     <rect
-                      x="-86"
-                      y="-32"
-                      width="172"
-                      height="64"
+                      [attr.x]="-dims.rx"
+                      [attr.y]="-dims.ry"
+                      [attr.width]="dims.w"
+                      [attr.height]="dims.h"
                       rx="2"
                       class="node-shape"
                       [style.fill]="nStyle.colorHex || null"
@@ -388,11 +390,11 @@ interface InlineEdgeLabelEditorState {
                   }
                   @case ('pill') {
                     <rect
-                      x="-90"
-                      y="-32"
-                      width="180"
-                      height="64"
-                      rx="32"
+                      [attr.x]="-dims.rx"
+                      [attr.y]="-dims.ry"
+                      [attr.width]="dims.w"
+                      [attr.height]="dims.h"
+                      [attr.rx]="dims.ry"
                       class="node-shape"
                       [style.fill]="nStyle.colorHex || null"
                     ></rect>
@@ -401,32 +403,32 @@ interface InlineEdgeLabelEditorState {
                     <ellipse
                       cx="0"
                       cy="0"
-                      rx="92"
-                      ry="36"
+                      [attr.rx]="dims.rx"
+                      [attr.ry]="dims.ry"
                       class="node-shape"
                       [style.fill]="nStyle.colorHex || null"
                     ></ellipse>
                   }
                   @case ('diamond') {
                     <polygon
-                      points="0,-42 102,0 0,42 -102,0"
+                      [attr.points]="'0,' + (-dims.ry) + ' ' + dims.rx + ',0 0,' + dims.ry + ' ' + (-dims.rx) + ',0'"
                       class="node-shape"
                       [style.fill]="nStyle.colorHex || null"
                     ></polygon>
                   }
                   @case ('hexagon') {
                     <polygon
-                      points="-72,-34 72,-34 94,0 72,34 -72,34 -94,0"
+                      [attr.points]="getHexagonPoints(dims.rx, dims.ry)"
                       class="node-shape"
                       [style.fill]="nStyle.colorHex || null"
                     ></polygon>
                   }
                   @default {
                     <rect
-                      x="-86"
-                      y="-32"
-                      width="172"
-                      height="64"
+                      [attr.x]="-dims.rx"
+                      [attr.y]="-dims.ry"
+                      [attr.width]="dims.w"
+                      [attr.height]="dims.h"
                       rx="12"
                       class="node-shape"
                       [style.fill]="nStyle.colorHex || null"
@@ -435,7 +437,13 @@ interface InlineEdgeLabelEditorState {
                 }
 
                 <!-- Rich WYSIWYG label rendered directly inside the node -->
-                <foreignObject x="-74" y="-26" width="148" height="52" class="node-label-fo">
+                <foreignObject
+                  [attr.x]="-dims.rx + 12"
+                  [attr.y]="-dims.ry + 6"
+                  [attr.width]="Math.max(40, dims.w - 24)"
+                  [attr.height]="Math.max(28, dims.h - 12)"
+                  class="node-label-fo"
+                >
                   <div
                     xmlns="http://www.w3.org/1999/xhtml"
                     class="node-label-box"
@@ -456,7 +464,7 @@ interface InlineEdgeLabelEditorState {
                 <!-- 4 Connection Ports (drag from any port to connect) -->
                 <circle
                   cx="0"
-                  [attr.cy]="getPortOffset(nStyle.shape, 'top').y"
+                  [attr.cy]="getPortOffset(node, 'top').y"
                   r="6"
                   class="node-port"
                   (pointerdown)="onPortPointerDown($event, node, 'top')"
@@ -464,7 +472,7 @@ interface InlineEdgeLabelEditorState {
                   <title>Arrastra hacia otro concepto para conectar</title>
                 </circle>
                 <circle
-                  [attr.cx]="getPortOffset(nStyle.shape, 'right').x"
+                  [attr.cx]="getPortOffset(node, 'right').x"
                   cy="0"
                   r="6"
                   class="node-port"
@@ -474,7 +482,7 @@ interface InlineEdgeLabelEditorState {
                 </circle>
                 <circle
                   cx="0"
-                  [attr.cy]="getPortOffset(nStyle.shape, 'bottom').y"
+                  [attr.cy]="getPortOffset(node, 'bottom').y"
                   r="6"
                   class="node-port"
                   (pointerdown)="onPortPointerDown($event, node, 'bottom')"
@@ -482,7 +490,7 @@ interface InlineEdgeLabelEditorState {
                   <title>Arrastra hacia otro concepto para conectar</title>
                 </circle>
                 <circle
-                  [attr.cx]="getPortOffset(nStyle.shape, 'left').x"
+                  [attr.cx]="getPortOffset(node, 'left').x"
                   cy="0"
                   r="6"
                   class="node-port"
@@ -490,6 +498,19 @@ interface InlineEdgeLabelEditorState {
                 >
                   <title>Arrastra hacia otro concepto para conectar</title>
                 </circle>
+
+                <!-- Bottom-right Corner Resize Handle for any node! -->
+                <rect
+                  [attr.x]="dims.rx - 7"
+                  [attr.y]="dims.ry - 7"
+                  width="11"
+                  height="11"
+                  rx="2.5"
+                  class="node-resize-handle"
+                  (pointerdown)="onNodeResizePointerDown($event, node)"
+                >
+                  <title>Arrastra para cambiar el tamaño de este concepto</title>
+                </rect>
               </g>
             }
 
@@ -999,6 +1020,8 @@ export class ConceptGraphComponent implements OnChanges {
     { id: 'hexagon', label: 'Hexágono', icon: '⬡' },
   ];
 
+  readonly Math = Math;
+
   readonly nodes = signal<ConceptNode[]>([]);
   readonly edges = signal<ConceptEdge[]>([]);
   readonly loading = signal(false);
@@ -1136,6 +1159,17 @@ export class ConceptGraphComponent implements OnChanges {
     moved: boolean;
   } | null = null;
 
+  private nodeResizeState: {
+    nodeId: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+    moved: boolean;
+  } | null = null;
+
   private canvasPanState: {
     startClientX: number;
     startClientY: number;
@@ -1253,9 +1287,9 @@ export class ConceptGraphComponent implements OnChanges {
       this.selectedEdgeId.set(null);
       this.inlineNodeEditor.set(null);
       this.inlineEdgeEditor.set(null);
-      this.loadGraph();
+      this.loadGraph(false);
     } else if (changes['refreshToken'] && this.refreshToken > 0 && this.lessonId) {
-      this.loadGraph();
+      this.loadGraph(true);
     }
 
     if (changes['pendingNodeDraft'] && this.pendingNodeDraft) {
@@ -1263,7 +1297,7 @@ export class ConceptGraphComponent implements OnChanges {
     }
   }
 
-  loadGraph(): void {
+  loadGraph(isRefresh = false): void {
     if (!this.lessonId) return;
     this.loading.set(true);
     this.errorMessage.set(null);
@@ -1274,8 +1308,11 @@ export class ConceptGraphComponent implements OnChanges {
         this.edges.set(graph.edges);
         this.studyLink.setGraphSnapshot(graph.nodes, graph.edges);
         this.loading.set(false);
-        if (graph.nodes.length > 0) {
-          setTimeout(() => this.fitAllNodes(), 0);
+        if (!isRefresh) {
+          const restored = this.restoreGraphViewport(this.lessonId);
+          if (!restored && graph.nodes.length > 0) {
+            setTimeout(() => this.fitAllNodes(), 0);
+          }
         }
       },
       error: (err) => {
@@ -1294,7 +1331,45 @@ export class ConceptGraphComponent implements OnChanges {
       colorHex: s.colorHex ?? '',
       borderColorHex: s.borderColorHex,
       labelHtml: s.labelHtml,
+      width: s.width,
+      height: s.height,
     };
+  }
+
+  getNodeDims(node: ConceptNode): { w: number; h: number; rx: number; ry: number } {
+    const s = this.getNodeStyle(node);
+    const defaultW =
+      s.shape === 'diamond'
+        ? 204
+        : s.shape === 'hexagon'
+          ? 188
+          : s.shape === 'ellipse'
+            ? 184
+            : s.shape === 'pill'
+              ? 180
+              : 172;
+    const defaultH =
+      s.shape === 'diamond'
+        ? 84
+        : s.shape === 'ellipse'
+          ? 72
+          : s.shape === 'hexagon'
+            ? 68
+            : 64;
+    const w =
+      typeof s.width === 'number' && Number.isFinite(s.width)
+        ? Math.max(110, Math.min(560, Math.round(s.width)))
+        : defaultW;
+    const h =
+      typeof s.height === 'number' && Number.isFinite(s.height)
+        ? Math.max(48, Math.min(360, Math.round(s.height)))
+        : defaultH;
+    return { w, h, rx: w / 2, ry: h / 2 };
+  }
+
+  getHexagonPoints(rx: number, ry: number): string {
+    const innerX = Math.round(rx * 0.76);
+    return `${-innerX},${-ry} ${innerX},${-ry} ${rx},0 ${innerX},${ry} ${-innerX},${ry} ${-rx},0`;
   }
 
   getEdgeStyle(edge: ConceptEdge): ConceptEdgeStyle {
@@ -1385,6 +1460,7 @@ export class ConceptGraphComponent implements OnChanges {
   adjustZoom(delta: number): void {
     const next = Math.round(Math.max(0.3, Math.min(2.4, this.zoom() + delta)) * 100) / 100;
     this.zoom.set(next);
+    this.persistGraphViewport();
   }
 
   onSvgWheel(event: WheelEvent): void {
@@ -1405,6 +1481,7 @@ export class ConceptGraphComponent implements OnChanges {
     this.panX.set(mouseX - worldX * nextZoom);
     this.panY.set(mouseY - worldY * nextZoom);
     this.zoom.set(nextZoom);
+    this.persistGraphViewport();
   }
 
   fitAllNodes(): void {
@@ -1414,6 +1491,7 @@ export class ConceptGraphComponent implements OnChanges {
       this.panX.set(40);
       this.panY.set(30);
       this.zoom.set(1.0);
+      this.persistGraphViewport();
       return;
     }
 
@@ -1428,10 +1506,11 @@ export class ConceptGraphComponent implements OnChanges {
     for (const n of list) {
       const x = this.getNodeX(n);
       const y = this.getNodeY(n);
-      minX = Math.min(minX, x - 110);
-      maxX = Math.max(maxX, x + 110);
-      minY = Math.min(minY, y - 50);
-      maxY = Math.max(maxY, y + 50);
+      const d = this.getNodeDims(n);
+      minX = Math.min(minX, x - d.rx - 14);
+      maxX = Math.max(maxX, x + d.rx + 14);
+      minY = Math.min(minY, y - d.ry - 14);
+      maxY = Math.max(maxY, y + d.ry + 14);
     }
 
     const contentW = Math.max(220, maxX - minX);
@@ -1447,6 +1526,7 @@ export class ConceptGraphComponent implements OnChanges {
     this.zoom.set(Math.round(nextZoom * 100) / 100);
     this.panX.set(rect.width / 2 - centerX * this.zoom());
     this.panY.set(rect.height / 2 - centerY * this.zoom());
+    this.persistGraphViewport();
   }
 
   centerOnNode(node: ConceptNode): void {
@@ -1460,6 +1540,48 @@ export class ConceptGraphComponent implements OnChanges {
     this.zoom.set(z);
     this.panX.set(rect.width / 2 - nx * z);
     this.panY.set(rect.height / 2 - ny * z);
+    this.persistGraphViewport();
+  }
+
+  private persistGraphViewport(): void {
+    if (!this.lessonId) return;
+    try {
+      localStorage.setItem(
+        `nodaria_graph_viewport_${this.lessonId}`,
+        JSON.stringify({
+          panX: Math.round(this.panX()),
+          panY: Math.round(this.panY()),
+          zoom: this.zoom(),
+        }),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private restoreGraphViewport(lessonId: string): boolean {
+    try {
+      const raw = localStorage.getItem(`nodaria_graph_viewport_${lessonId}`);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw) as { panX?: number; panY?: number; zoom?: number };
+      if (
+        typeof parsed.panX === 'number' &&
+        typeof parsed.panY === 'number' &&
+        typeof parsed.zoom === 'number' &&
+        Number.isFinite(parsed.panX) &&
+        Number.isFinite(parsed.panY) &&
+        parsed.zoom >= 0.3 &&
+        parsed.zoom <= 2.4
+      ) {
+        this.panX.set(parsed.panX);
+        this.panY.set(parsed.panY);
+        this.zoom.set(parsed.zoom);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
   }
 
   // --- In-Place Node Creation & Editing on Canvas ---
@@ -1604,6 +1726,12 @@ export class ConceptGraphComponent implements OnChanges {
     const existingNode = this.nodes().find((n) => n.id === ed.editingNodeId);
     if (!existingNode) return;
 
+    const mergedEditStyle: ConceptNodeStyle = {
+      ...(existingNode.styleJson?.width ? { width: existingNode.styleJson.width } : {}),
+      ...(existingNode.styleJson?.height ? { height: existingNode.styleJson.height } : {}),
+      ...styleJson,
+    };
+
     const prevLabel = existingNode.label;
     const prevSummary = existingNode.summary;
     const nextSummary = ed.summary.trim() || null;
@@ -1613,7 +1741,7 @@ export class ConceptGraphComponent implements OnChanges {
       .updateNode(existingNode.id, {
         label: plainLabel.slice(0, 200),
         summary: nextSummary,
-        styleJson,
+        styleJson: mergedEditStyle,
       })
       .subscribe({
         next: (updated) => {
@@ -1848,6 +1976,26 @@ export class ConceptGraphComponent implements OnChanges {
     };
   }
 
+  onNodeResizePointerDown(event: PointerEvent, node: ConceptNode): void {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    this.closeContextMenu();
+    this.svgRef?.nativeElement.setPointerCapture?.(event.pointerId);
+    const dims = this.getNodeDims(node);
+    this.selectedNodeId.set(node.id);
+    this.nodeResizeState = {
+      nodeId: node.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origX: this.getNodeX(node),
+      origY: this.getNodeY(node),
+      origW: dims.w,
+      origH: dims.h,
+      moved: false,
+    };
+  }
+
   onPortPointerDown(event: PointerEvent, node: ConceptNode, port: EdgePortSide): void {
     if (event.button !== 0) return;
     event.stopPropagation();
@@ -1855,7 +2003,7 @@ export class ConceptGraphComponent implements OnChanges {
     this.closeContextMenu();
     this.connectFromNodeId.set(null);
 
-    const offset = this.getPortOffset(this.getNodeStyle(node).shape, port);
+    const offset = this.getPortOffset(node, port);
     const startX = this.getNodeX(node) + offset.x;
     const startY = this.getNodeY(node) + offset.y;
 
@@ -1922,6 +2070,37 @@ export class ConceptGraphComponent implements OnChanges {
   }
 
   onSvgPointerMove(event: PointerEvent): void {
+    // 0. Resizing a node via its bottom-right corner handle (keeps top-left anchored naturally!)
+    if (this.nodeResizeState) {
+      const z = this.zoom();
+      const dx = (event.clientX - this.nodeResizeState.startClientX) / z;
+      const dy = (event.clientY - this.nodeResizeState.startClientY) / z;
+      if (Math.hypot(dx, dy) > 2) this.nodeResizeState.moved = true;
+      if (!this.nodeResizeState.moved) return;
+
+      const nextW = Math.round(Math.max(110, Math.min(560, this.nodeResizeState.origW + dx)));
+      const nextH = Math.round(Math.max(48, Math.min(360, this.nodeResizeState.origH + dy)));
+      const actualDw = nextW - this.nodeResizeState.origW;
+      const actualDh = nextH - this.nodeResizeState.origH;
+      const nextX = Math.round(this.nodeResizeState.origX + actualDw / 2);
+      const nextY = Math.round(this.nodeResizeState.origY + actualDh / 2);
+
+      const id = this.nodeResizeState.nodeId;
+      this.nodes.set(
+        this.nodes().map((n) =>
+          n.id === id
+            ? {
+                ...n,
+                posX: nextX,
+                posY: nextY,
+                styleJson: { ...this.getNodeStyle(n), width: nextW, height: nextH },
+              }
+            : n,
+        ),
+      );
+      return;
+    }
+
     // 1. Re-attaching an existing edge tip
     const epDrag = this.endpointDrag();
     if (epDrag) {
@@ -2036,6 +2215,31 @@ export class ConceptGraphComponent implements OnChanges {
   }
 
   onSvgPointerUp(event?: PointerEvent): void {
+    // Finish resizing node
+    if (this.nodeResizeState) {
+      const rz = this.nodeResizeState;
+      this.nodeResizeState = null;
+      if (rz.moved) {
+        const resized = this.nodes().find((n) => n.id === rz.nodeId);
+        if (resized) {
+          this.graphApi
+            .updateNode(resized.id, {
+              posX: resized.posX,
+              posY: resized.posY,
+              styleJson: resized.styleJson ?? undefined,
+            })
+            .subscribe({
+              next: (saved) => {
+                const nextNodes = this.nodes().map((n) => (n.id === saved.id ? saved : n));
+                this.nodes.set(nextNodes);
+                this.studyLink.setGraphSnapshot(nextNodes, this.edges());
+              },
+            });
+        }
+      }
+      return;
+    }
+
     // Finish re-attaching edge endpoint
     const epDrag = this.endpointDrag();
     if (epDrag) {
@@ -2120,8 +2324,12 @@ export class ConceptGraphComponent implements OnChanges {
     }
 
     if (this.canvasPanState) {
+      const moved = this.canvasPanState.moved;
       this.canvasPanState = null;
       this.isPanningCanvas.set(false);
+      if (moved) {
+        this.persistGraphViewport();
+      }
     }
 
     if (this.nodeDragState) {
@@ -2368,9 +2576,8 @@ export class ConceptGraphComponent implements OnChanges {
   }
 
   // --- Geometry Helpers ---
-  getPortOffset(shape: ConceptNodeShape, port: EdgePortSide): { x: number; y: number } {
-    const rx = shape === 'diamond' ? 102 : shape === 'hexagon' ? 94 : shape === 'ellipse' ? 92 : shape === 'pill' ? 90 : 86;
-    const ry = shape === 'diamond' ? 42 : shape === 'ellipse' ? 36 : shape === 'hexagon' ? 34 : 32;
+  getPortOffset(node: ConceptNode, port: EdgePortSide): { x: number; y: number } {
+    const { rx, ry } = this.getNodeDims(node);
     if (port === 'top') return { x: 0, y: -ry };
     if (port === 'right') return { x: rx, y: 0 };
     if (port === 'bottom') return { x: 0, y: ry };
@@ -2533,9 +2740,6 @@ export class ConceptGraphComponent implements OnChanges {
     const dx = tx - fx;
     const dy = ty - fy;
 
-    const fromShape = this.getNodeStyle(from).shape;
-    const toShape = this.getNodeStyle(to).shape;
-
     const autoFromPort: EdgePortSide =
       Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : dy >= 0 ? 'bottom' : 'top';
     const autoToPort: EdgePortSide =
@@ -2544,8 +2748,8 @@ export class ConceptGraphComponent implements OnChanges {
     const fromPort = style.fromPort && style.fromPort !== 'auto' ? style.fromPort : autoFromPort;
     const toPort = style.toPort && style.toPort !== 'auto' ? style.toPort : autoToPort;
 
-    const p1 = this.getPortOffset(fromShape, fromPort);
-    const p2 = this.getPortOffset(toShape, toPort);
+    const p1 = this.getPortOffset(from, fromPort);
+    const p2 = this.getPortOffset(to, toPort);
 
     return {
       x1: fx + p1.x,
@@ -2591,16 +2795,16 @@ export class ConceptGraphComponent implements OnChanges {
       if (n.id === excludeId) continue;
       const nx = this.getNodeX(n);
       const ny = this.getNodeY(n);
-      if (wx >= nx - 108 && wx <= nx + 108 && wy >= ny - 48 && wy <= ny + 48) {
-        const shape = this.getNodeStyle(n).shape;
+      const d = this.getNodeDims(n);
+      if (wx >= nx - d.rx - 14 && wx <= nx + d.rx + 14 && wy >= ny - d.ry - 14 && wy <= ny + d.ry + 14) {
         const ports: EdgePortSide[] = ['top', 'right', 'bottom', 'left'];
         let bestPort: EdgePortSide = 'auto';
         let bestDist = Infinity;
         for (const p of ports) {
-          const off = this.getPortOffset(shape, p);
-          const d = Math.hypot(wx - (nx + off.x), wy - (ny + off.y));
-          if (d < bestDist) {
-            bestDist = d;
+          const off = this.getPortOffset(n, p);
+          const dist = Math.hypot(wx - (nx + off.x), wy - (ny + off.y));
+          if (dist < bestDist) {
+            bestDist = dist;
             bestPort = p;
           }
         }

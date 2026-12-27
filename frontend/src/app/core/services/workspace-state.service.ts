@@ -5,6 +5,8 @@ import { MascotService } from './mascot.service';
 
 export type AddBlockMode = 'pdf_document' | 'video_interactive' | 'rich_text' | null;
 
+const ACTIVE_LESSON_STORAGE_KEY = 'nodaria_active_lesson_id';
+
 @Injectable({ providedIn: 'root' })
 export class WorkspaceStateService {
   private readonly lessonApi = inject(LessonApiService);
@@ -28,7 +30,9 @@ export class WorkspaceStateService {
         this.lessons.set(list);
         this.loadingList.set(false);
         if (!this.activeLesson() && list.length > 0) {
-          this.openLesson(list[0].id);
+          const savedId = this.readSavedLessonId();
+          const target = savedId ? list.find((l) => l.id === savedId) : null;
+          this.openLesson(target ? target.id : list[0].id);
         }
       },
       error: () => {
@@ -49,6 +53,7 @@ export class WorkspaceStateService {
     this.lessonApi.getLesson(idOrSlug).subscribe({
       next: (lesson) => {
         this.activeLesson.set(lesson);
+        this.saveActiveLessonId(lesson.id);
         this.loadingLesson.set(false);
         this.mascot.onLessonLoaded(lesson.title);
       },
@@ -83,5 +88,26 @@ export class WorkspaceStateService {
 
   setActiveLesson(lesson: Lesson | null): void {
     this.activeLesson.set(lesson);
+    this.saveActiveLessonId(lesson?.id ?? null);
+  }
+
+  private readSavedLessonId(): string | null {
+    try {
+      return localStorage.getItem(ACTIVE_LESSON_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  private saveActiveLessonId(id: string | null): void {
+    try {
+      if (id) {
+        localStorage.setItem(ACTIVE_LESSON_STORAGE_KEY, id);
+      } else {
+        localStorage.removeItem(ACTIVE_LESSON_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
   }
 }

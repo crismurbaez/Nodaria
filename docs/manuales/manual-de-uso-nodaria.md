@@ -36,6 +36,13 @@ Una **lección** puede representar un capítulo de un libro, una clase o un tema
 2. Haz clic sobre cualquier lección para abrirla.
 3. Para borrar una lección completa y todo su contenido, pulsa la **`×`** a la derecha de su nombre y confirma la acción.
 
+### Mover, redimensionar y colocar secciones lado a lado
+Cada sección dentro de tu lección (documentos PDF, videos de YouTube, textos de estudio y el propio **Mapa de conceptos**) se puede acomodar libremente según cómo prefieras estudiar:
+- **Mover cualquier sección donde quieras:** arrastra desde el ícono **`⋮⋮`** en la barra superior de una sección y suéltala sobre otra para cambiar su ubicación (también puedes usar los botones **`←`** y **`→`**).
+- **Colocar secciones lado a lado:** usa los botones rápidos de ancho en la cabecera de cada sección (**`100%`**, **`66%`**, **`50%`** o **`33%`**) para poner, por ejemplo, tu documento PDF a un lado (`50%` o `66%`) y el mapa de conceptos o un video al costado (`50%` o `33%`).
+- **Cambiar el tamaño con total libertad:** arrastra el borde derecho de una sección para ajustar su ancho exacto, o arrastra la pequeña barra en su borde inferior para definir la altura que necesites.
+- **Guardar y restablecer:** tu distribución completa (ubicación, ancho y alto de cada sección, así como la última lección abierta, la visibilidad de la lista de anotaciones, mostrar u ocultar tipo/origen y orígenes en nodos) queda guardada automáticamente aunque recargues o cierres la página. Cuando quieras volver a la organización original a ancho completo, pulsa **`Restablecer diseño`** en el encabezado de la lección.
+
 ---
 
 ## 3. Estudiar con documentos PDF (`+ PDF local`)
@@ -76,19 +83,31 @@ Al seleccionar texto o dibujar una caja aparecerá una **barra flotante** con:
 
 ### Mover notas sin mover el resaltado, editar en el lugar y borrar elementos relacionados
 - **Notas desacopladas con línea punteada sutil:** cuando creas una nota sobre un texto seleccionado, la tarjeta de la nota se ubica a un costado y puedes arrastrarla a cualquier lugar de la página sin mover el resaltado del texto. Una **línea punteada muy sutil** conecta la nota con su texto únicamente cuando seleccionas la nota o su resaltado.
-- **Textos libres editables en el lugar:** haz doble clic sobre un texto libre (o clic derecho → **`Editar texto y formato`**) para editarlo directamente sobre el PDF viendo el formato final en vivo, o arrástralo hacia otra parte de la página.
+- **Textos libres editables y redimensionables en el lugar:** todos los textos libres que ya traía tu PDF se conservan con la etiqueta unificada **`Texto libre`** (no como tarjetas de nota). Haz doble clic sobre un texto libre (o clic derecho → **`Editar texto y formato`**) para editarlo directamente sobre el PDF viendo el formato final en vivo, arrástralo hacia otra parte de la página, **cambia el tamaño del recuadro arrastrando su esquina inferior derecha**, o usa los botones **`A−` / `A+`** (al pasar el mouse o desde clic derecho) para achicar o agrandar el tamaño de la letra. Si en algún caso deseas cambiar entre nota y texto libre, haz clic derecho y elige **`Convertir en texto libre`** o **`Convertir en tarjeta de nota`**.
 - **Menú con clic derecho y borrado con `Supr`:** haz **clic derecho** sobre cualquier resaltado, subrayado, nota o texto libre (incluidos los traídos de otros lectores de PDF) para cambiar su color, editarlo, ir/crear concepto, asignarlo a un subgrupo o eliminarlo. También puedes seleccionarlo con un clic y pulsar **`Delete` / `Supr`**.
 - **Eliminación inteligente de elementos relacionados:** si borras un resaltado o anotación que tiene conceptos vinculados en el mapa, aparecerá una ventana emergente con el estilo de Nodaria para que elijas si deseas borrar solo esa anotación, todos los elementos asociados o solo algunos. Y si borras una anotación que venía de otro lector, desaparece de inmediato y se elimina del archivo al guardar en PDF.
 - **Anotaciones superpuestas:** si combinaste varias marcas en un mismo texto, al hacer clic derecho podrás elegir cuál modificar o eliminar individualmente, o pulsar **`Eliminar todas en esta zona`**.
 - **Deseleccionar para leer limpio:** haz clic en cualquier zona libre del PDF para quitar selecciones o resaltados de relación.
 - **Doble clic hacia el mapa:** haz **doble clic** sobre una anotación vinculada para ir a su concepto en el mapa resaltando todos los objetos relacionados.
 
-### Organizar y revisar tus anotaciones y resaltados (con alcance, agrupación rápida y subgrupos)
-Debajo del documento verás la sección **`Anotaciones y resaltados`** (puedes plegarla o desplegarla con **`Ocultar lista` / `Mostrar lista`**). Incluso los resaltados que ya traía el archivo muestran automáticamente el texto exacto que resaltaste:
+### Organizar y leer tus anotaciones y resaltados como resumen (en el orden del PDF)
+Debajo del documento verás la sección **`Anotaciones y resaltados`** (puedes plegarla o desplegarla con **`Ocultar lista` / `Mostrar lista`**, y tu elección queda guardada al recargar). Todas tus anotaciones se ordenan automáticamente **en el mismo orden en el que aparecen en el PDF** (página por página, de arriba hacia abajo y de izquierda a derecha), mostrando únicamente el texto exacto resaltado incluso cuando proviene de otros lectores:
+- **Carga progresiva de todo el PDF con barra de progreso:** al pulsar **`Todo el PDF`** o elegir un **`Sector`** de páginas, Nodaria analiza automáticamente las páginas pendientes del documento mostrando una **barra de progreso** (con opción de **`Detener`** en cualquier momento) para que aparezcan todos tus resaltados, subrayados, notas y textos libres del libro completo. Cuando hay muchas anotaciones, se cargan por bloques con el botón **`Cargar más anotaciones`** para mantener la lectura fluida.
+- **Vista `Tarjetas` o vista `Resumen` continua:**
+  - En **`Tarjetas`** ves cada resaltado, subrayado, nota o texto libre en su propia ficha. Puedes **arrastrar cualquier tarjeta** para reordenarla y **estirar su esquina inferior derecha** para cambiarle el tamaño como prefieras (los tamaños se guardan automáticamente).
+  - En **`Resumen`** tus resaltados y subrayados se leen de corrido en toda su extensión, siguiendo la distribución del documento original: cuando dos resaltados pertenecen al mismo párrafo continúan uno detrás del otro, y cuando hay un punto y aparte, un cambio de bloque o una nueva página continúan abajo como un resumen limpio listo para estudiar. Incluye botones **`A-` / `A` / `A+`** para ajustar el tamaño de lectura.
+- **Ocultar o mostrar el tipo y el origen:** pulsa **`Ocultar tipo y origen`** (o **`Mostrar tipo y origen`**) cuando quieras ocultar las etiquetas de tipo (`Resaltado`, `Subrayado`, `Nota`, `Texto libre`) y el número de página para concentrarte solo en el texto completo. Tu preferencia se recuerda al volver a abrir Nodaria.
+- **Mover y restablecer el orden:** puedes arrastrar tarjetas o bloques para acomodarlos en el orden que necesites; si deseas volver al orden natural del documento, pulsa **`Orden del PDF`**.
 - **Elegir qué páginas ver:** usa los botones de alcance para ver solo las **páginas visibles**, **`Todo el PDF`** completo, o un **`Sector`** indicando desde qué página hasta qué página quieres consultar.
-- **Agrupación rápida por Color, Tipo o Página:** usa los botones **`Agrupar por: Subgrupos | Color | Tipo | Página`** para clasificar en un clic tus anotaciones por color, tipo (resaltados, subrayados, notas o textos libres) o número de página. Si quieres conservar una de esas vistas como subgrupo propio, pulsa **`+ Guardar vista como subgrupo`**.
-- **Subgrupos personalizados e índice:** en la vista **`Subgrupos`**, pulsa **`+ Nuevo subgrupo`** para crear categorías con el título que quieras (por ejemplo *Fórmulas*, *Definiciones* o *Repasar*). El índice te muestra cuántas anotaciones hay en cada uno y te permite filtrar, renombrar (`✎`) o quitar un subgrupo sin perder sus anotaciones.
-- **Acciones limpias:** haz **clic derecho** sobre cualquier tarjeta de la lista (o pulsa **`⋮`** en la esquina superior derecha) para editarla, cambiar de subgrupo, ir a su página en el PDF, ir/crear concepto o eliminarla.
+- **Agrupación rápida por Color, Tipo o Página:** usa los botones **`Agrupar por: Subgrupos | Color | Tipo | Página`** para clasificar en un clic tus anotaciones por color, tipo (`Resaltado`, `Subrayado`, `Nota` o `Texto libre`, siempre con la misma etiqueta) o número de página. Si quieres conservar una de esas vistas como subgrupo propio, pulsa **`+ Guardar vista como subgrupo`**.
+- **Subgrupos personalizados e índice:** en la vista **`Subgrupos`**, pulsa **`+ Nuevo subgrupo`** para crear categorías con el título que quieras (por ejemplo *Fórmulas*, *Definiciones* o *Repasar*); en las tarjetas se distinguen con el ícono **`📁`** para no confundirlos con el tipo de anotación. El índice te muestra cuántas anotaciones hay en cada uno y te permite filtrar, renombrar (`✎`) o quitar un subgrupo sin perder sus anotaciones.
+- **Seleccionar, hacer selección múltiple (`Shift` / `Ctrl`) e ir al PDF:**
+  - **Un clic:** selecciona únicamente esa anotación sin mover el documento.
+  - **`Shift + clic`:** selecciona todas las anotaciones seguidas desde la primera seleccionada hasta la última.
+  - **`Ctrl + clic`:** agrega o quita anotaciones salteadas una por una.
+  - **Acciones masivas y subgrupos propios:** al seleccionar una o varias anotaciones aparece una barra superior (y también con **clic derecho**) para **agregarlas a un subgrupo existente**, pulsar **`+ Crear subgrupo con seleccionadas`** o eliminarlas juntas.
+  - **Doble clic:** salta directamente al origen de esa anotación en el PDF manteniendo tu zoom y ubicación.
+  - **Clic derecho** *(o `⋮` en tarjetas)*: abre el menú para editar, cambiar color, asignar subgrupo, crear/ir a concepto o eliminar.
 - **Sincronización automática:** si modificas el texto de una nota (ya sea sobre el PDF o desde esta lista) y está vinculada a un concepto del mapa, el texto se actualiza automáticamente en todos los objetos relacionados, y lo mismo ocurre al revés.
 
 ### Revincular archivo vs. Eliminar sección
@@ -135,14 +154,16 @@ Pulsa **`⚙ Ajustes PDF`** en la barra superior para personalizar tres opciones
 
 Debajo de tus documentos se encuentra el panel **`Mapa de conceptos`**, un **lienzo infinito** pensado para sintetizar y relacionar las ideas de la lección sin límites de espacio.
 
-### Moverte por el lienzo infinito
+### Moverte por el lienzo infinito (adaptable al tamaño de la sección)
+- **El lienzo llena toda la sección:** si cambias el ancho o el alto de la sección **`Mapa de conceptos`**, el lienzo se adapta automáticamente para ocupar todo el espacio disponible.
 - **Desplazarte con la mano:** arrastra cualquier zona libre del fondo del mapa (o activa el botón **`✋ Mover`**) para moverte libremente en cualquier dirección sin topes.
-- **Acercar, alejar y centrar:** usa los botones **`−` / `+`** (o mantén **`Ctrl` + rueda del mouse**) para cambiar el zoom, y pulsa **`Centrar`** cuando quieras volver a ver todos tus conceptos encuadrados en pantalla.
+- **Acercar, alejar y centrar:** usa los botones **`−` / `+`** (o mantén **`Ctrl` + rueda del mouse**) para cambiar el zoom, y pulsa **`Centrar`** cuando quieras volver a ver todos tus conceptos encuadrados en pantalla. Tu posición y zoom se recuerdan automáticamente al recargar.
 
-### Crear y editar conceptos en el lugar (con vista previa, colores y formas)
+### Crear, editar y cambiar el tamaño de los conceptos en el lugar
 Al pulsar **`+ Nuevo concepto`**, hacer clic derecho sobre el lienzo (**`+ Crear concepto aquí`**), crear un concepto desde el PDF o elegir **`Editar concepto, color y forma`**:
 - Aparece una pequeña ventana editora **directamente sobre el lienzo en la posición del concepto**, con una **vista previa real** de cómo se verá.
 - Puedes elegir el **color de fondo**, elegir entre **6 formas** (*redondeado, rectángulo, cápsula, óvalo, rombo y hexágono*) y dar **formato visual al texto** (negrita, cursiva, subrayado, color y tamaño) sin ver códigos.
+- **Cambiar el tamaño de cualquier concepto:** pasa el mouse sobre un concepto (o selecciónalo) y arrastra el pequeño cuadrado azul en su **esquina inferior derecha** para agrandarlo o achicarlo libremente; sus conexiones se ajustan automáticamente y el tamaño queda guardado.
 - Si escribes un título que ya existe en tu mapa, Nodaria te avisa para que elijas entre **`Ir al existente`** o **`Crear duplicado`**.
 
 ### Conectar, personalizar y reacomodar conexiones y etiquetas
@@ -152,12 +173,12 @@ Al pulsar **`+ Nuevo concepto`**, hacer clic derecho sobre el lienzo (**`+ Crear
   - Estilo de línea: **`Llena`**, **`Guiones`** o **`Punteada`**.
   - Puntas en **Inicio** y **Fin**: *Ninguna*, *Flecha*, *Flecha abierta*, *Círculo* o *Rombo*, más el botón **`⇄ Invertir`** y paleta de colores.
 - **Reacomodar trayectorias y mover puntas:** con una conexión seleccionada, sus dos puntas (círculo azul de inicio y círculo verde de fin) quedan accesibles encima de los conceptos para que puedas arrastrar cualquiera de ellas a otro lado del mismo concepto o a un concepto distinto; arrastra el **rombo central** para doblar o reacomodar la trayectoria donde prefieras.
-- **Etiquetas siempre sobre la conexión:** al crear una conexión (o al hacer doble clic / clic derecho → **`Editar etiqueta de relación`**) aparece el editor visual **justo sobre la conexión**, con negrita, cursiva, subrayado y color de texto. Luego puedes **deslizar la etiqueta a lo largo de la conexión** y siempre permanecerá pegada a ella aunque muevas los conceptos o cambies su curvatura.
+- **Etiquetas centradas siempre sobre la conexión:** al crear una conexión (o al hacer doble clic / clic derecho → **`Editar etiqueta de relación`**) aparece el editor visual **justo encima de la conexión**, con negrita, cursiva, subrayado y color de texto. La etiqueta queda centrada directamente sobre la línea y puedes **deslizarla a lo largo de la conexión** acompañándola siempre aunque muevas los conceptos o cambies su curvatura.
 - **Mostrar u ocultar orígenes:** usa el botón **`Ocultar orígenes` / `Mostrar orígenes`** en la barra superior del mapa para mostrar u ocultar las etiquetas `PDF · pág. X` en los conceptos.
 - **Borrar rápido con teclado y confirmación inteligente:** selecciona un concepto o conexión y pulsa **`Delete` / `Supr`**. Si el concepto está vinculado a una marca en el PDF, una ventana emergente estilo Nodaria te preguntará si deseas eliminar solo el concepto o también su anotación en el PDF.
 
 ### Navegación por doble clic, origen de conceptos sin resaltado y objetos relacionados
-- Haz **doble clic** sobre un concepto vinculado para saltar a su página y posición en el PDF, resaltando simultáneamente todos los objetos relacionados (incluso si el resaltado ya venía en el archivo original).
+- Haz **doble clic** sobre un concepto vinculado para saltar a su página y posición en el PDF **manteniendo el zoom, la vista de páginas y la ubicación que tenías elegidos**, resaltando simultáneamente todos los objetos relacionados (incluso si el resaltado ya venía en el archivo original).
 - **Si borraste el resaltado pero conservaste el concepto:** al ir al PDF desde ese concepto, Nodaria destaca suavemente la **zona de origen** sobre la página; haz **clic derecho justo sobre esa zona** para abrir las opciones de **`Volver a resaltar y vincular`** o **`Volver a subrayar y vincular`** sin alejarte de tu lectura.
 
 ---
@@ -211,7 +232,8 @@ La mascota búho en la esquina inferior derecha celebra tus avances con mensajes
 - **`Delete` / `Supr`:** elimina el resaltado, subrayado, nota, concepto o conexión que tengas seleccionado.
 - **`Espacio` + arrastrar** en el visor PDF: mueve la página temporalmente con la mano sin cambiar de herramienta.
 - **`Ctrl` + rueda del mouse** en el mapa de conceptos: acerca o aleja el lienzo infinito hacia el cursor.
-- **`Doble clic`:** en una anotación del PDF lleva a su concepto en el mapa; en un concepto del mapa lleva a su resaltado o nota en el PDF resaltando todos los objetos relacionados.
+- **`Doble clic`:** en una tarjeta o fragmento de *Anotaciones y resaltados* lleva a su origen en el PDF; sobre una anotación en el PDF lleva a su concepto en el mapa; en un concepto del mapa lleva a su resaltado o nota en el PDF manteniendo tu zoom y ubicación.
+- **`Shift + clic` / `Ctrl + clic`** en *Anotaciones y resaltados*: selecciona un rango seguido (`Shift`) o elementos salteados (`Ctrl`) para agruparlos rápidamente en un subgrupo propio.
 - **`Clic derecho`:** abre el menú de acciones rápidas sobre anotaciones del PDF, tarjetas de la lista, conceptos, conexiones o zonas vacías.
 - **`Enter`** en el cuadro de página o de porcentaje de zoom del visor PDF: aplica el valor ingresado al instante.
 - **¿Por qué al reabrir el navegador me pide confirmar el acceso al PDF?**  
@@ -224,6 +246,5 @@ La mascota búho en la esquina inferior derecha celebra tus avances con mensajes
 ## 10. Próximas funciones que se sumarán a este manual
 
 A medida que avancemos en la construcción de Nodaria, este manual incorporará las guías de:
-- Reordenamiento y edición avanzada de secciones dentro de una lección.
 - Resaltado, subrayado y anotaciones interactivas directamente sobre bloques de texto (`+ Texto`).
 - Ventana de opciones de impresión y exportación a PDF de una lección completa (eligiendo incluir o excluir resaltados y anotaciones).

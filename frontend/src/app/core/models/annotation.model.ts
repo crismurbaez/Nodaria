@@ -9,6 +9,9 @@ export interface PdfAnnotationRect {
 
 export interface NoteFormatConfig {
   fontSize?: 'sm' | 'md' | 'lg';
+  fontSizePx?: number;
+  boxWidth?: number;
+  boxHeight?: number;
   isFreeNote?: boolean;
   kind?: 'note' | 'free_text';
   notePos?: { x: number; y: number };

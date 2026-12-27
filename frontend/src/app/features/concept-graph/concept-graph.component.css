@@ -1,6 +1,18 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
 .graph-panel {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -130,11 +142,13 @@
   transform: scale(1.14);
 }
 
-/* Infinite Canvas Wrapper */
+/* Infinite Canvas Wrapper — always fills 100% of its section height & width */
 .svg-wrapper {
   position: relative;
   width: 100%;
-  height: 540px;
+  flex: 1 1 auto;
+  min-height: 440px;
+  height: 100%;
   background-color: var(--bg-page);
   overflow: hidden;
   cursor: grab;
@@ -221,20 +235,31 @@
 }
 
 .edge-label-group {
-  cursor: move;
+  pointer-events: none;
 }
 
 .edge-label-fo {
   overflow: visible;
+  pointer-events: none;
+}
+
+.edge-label-center {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
 }
 
 .edge-label-pill {
+  pointer-events: auto;
+  cursor: move;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  max-width: 152px;
-  margin: 0 auto;
-  padding: 0.14rem 0.55rem;
+  max-width: 170px;
+  padding: 0.16rem 0.58rem;
   border-radius: 999px;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-strong);
@@ -410,6 +435,20 @@
 
 .node-group:hover .node-port,
 .node-group.is-selected .node-port {
+  opacity: 1;
+}
+
+.node-resize-handle {
+  fill: var(--accent-primary);
+  stroke: #ffffff;
+  stroke-width: 1.8;
+  opacity: 0;
+  cursor: nwse-resize;
+  transition: opacity 0.12s ease;
+}
+
+.node-group:hover .node-resize-handle,
+.node-group.is-selected .node-resize-handle {
   opacity: 1;
 }
 

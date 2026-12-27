@@ -66,6 +66,13 @@ export interface NodeFromPdfRequest {
 type ViewerToolMode = 'text' | 'box' | 'free_note' | 'free_text' | 'pan';
 type TrayScopeMode = 'visible' | 'all' | 'range';
 type TrayGroupByMode = 'custom' | 'color' | 'type' | 'page';
+type TrayViewMode = 'summary' | 'cards';
+
+interface SummaryParagraph {
+  id: string;
+  pageNumber: number | null;
+  items: TextAnnotation[];
+}
 
 interface PendingSelection {
   pageNumber: number;
@@ -91,6 +98,7 @@ interface PdfContextMenuState {
   externalTargets: ExternalPdfAnnotation[];
   ghostTarget: GhostOriginHighlight | null;
   fromTray: boolean;
+  bulkTraySelection?: boolean;
 }
 
 interface OverlapPickerState {
@@ -653,7 +661,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   }
                 }
 
-                <!-- Free Text Items on PDF (transparent, clean, WYSIWYG editable in-place, draggable!) -->
+                <!-- Free Text Items on PDF (transparent, clean, WYSIWYG editable in-place, draggable & resizable!) -->
                 @for (ft of freeTextAnnotationsForPage(slot.pageNumber); track ft.id) {
                   @if (getNoteCardPosition(ft); as ftPos) {
                     <div
@@ -663,10 +671,13 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       [class.is-related]="isAnnotationRelated(ft.id)"
                       [class.is-editing]="editingAnnotationId() === ft.id"
                       [class.is-dragging]="draggingNoteId() === ft.id"
-                      [class.font-sm]="ft.noteFormatJson?.fontSize === 'sm'"
-                      [class.font-lg]="ft.noteFormatJson?.fontSize === 'lg'"
+                      [class.font-sm]="!ft.noteFormatJson?.fontSizePx && ft.noteFormatJson?.fontSize === 'sm'"
+                      [class.font-lg]="!ft.noteFormatJson?.fontSizePx && ft.noteFormatJson?.fontSize === 'lg'"
                       [style.left.%]="ftPos.x * 100"
                       [style.top.%]="ftPos.y * 100"
+                      [style.width.%]="ft.noteFormatJson?.boxWidth ? ft.noteFormatJson!.boxWidth! * 100 : null"
+                      [style.minHeight.%]="ft.noteFormatJson?.boxHeight ? ft.noteFormatJson!.boxHeight! * 100 : null"
+                      [style.fontSize.px]="ft.noteFormatJson?.fontSizePx || null"
                       (mousedown)="editingAnnotationId() !== ft.id ? startDraggingNoteCard($event, ft, slot.pageNumber) : $event.stopPropagation()"
                       (click)="onFloatingNoteClick($event, ft)"
                       (dblclick)="onFreeTextDblClick($event, ft)"
@@ -693,10 +704,40 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                           </div>
                         </div>
                       } @else {
-                        <span class="free-text-drag-pill no-print" title="Arrastra para mover este texto libre">⋮⋮</span>
+                        <div class="free-text-controls no-print" (mousedown)="$event.stopPropagation()" (click)="$event.stopPropagation()">
+                          <span
+                            class="free-text-drag-pill"
+                            title="Arrastra para mover este texto libre"
+                            (mousedown)="startDraggingNoteCard($event, ft, slot.pageNumber)"
+                          >
+                            ⋮⋮
+                          </span>
+                          <button
+                            type="button"
+                            class="ft-size-btn"
+                            title="Achicar letra"
+                            (click)="adjustFreeTextFontSize(ft, -2)"
+                          >
+                            A−
+                          </button>
+                          <button
+                            type="button"
+                            class="ft-size-btn"
+                            title="Agrandar letra"
+                            (click)="adjustFreeTextFontSize(ft, 2)"
+                          >
+                            A+
+                          </button>
+                        </div>
                         <div
                           class="pdf-free-text-content"
                           [innerHTML]="formatNoteHtml(ft.noteText)"
+                        ></div>
+                        <div
+                          class="free-text-resize-handle no-print"
+                          title="Arrastra para cambiar el tamaño de este texto libre"
+                          (mousedown)="startResizingFreeText($event, ft, slot.pageNumber)"
+                          (click)="$event.stopPropagation()"
                         ></div>
                       }
                     </div>
@@ -1101,6 +1142,31 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               {{ target.noteText ? 'Editar texto y formato' : 'Agregar nota' }}
             </button>
 
+            @if (target.annotationType === 'note') {
+              @if (target.noteFormatJson?.kind === 'free_text') {
+                <div class="ctx-submenu-group">
+                  <span class="ctx-sub-label">Tamaño:</span>
+                  <button type="button" class="btn btn-sm" (click)="adjustFreeTextFontSize(target, -2)">
+                    A−
+                  </button>
+                  <button type="button" class="btn btn-sm" (click)="adjustFreeTextFontSize(target, 2)">
+                    A+
+                  </button>
+                </div>
+              }
+              <button
+                type="button"
+                class="ctx-item"
+                (click)="toggleNoteVsFreeText(target); closeContextMenu()"
+              >
+                {{
+                  target.noteFormatJson?.kind === 'free_text'
+                    ? 'Convertir en tarjeta de nota'
+                    : 'Convertir en texto libre'
+                }}
+              </button>
+            }
+
             @if (hasLinkedNode(target.id)) {
               <button type="button" class="ctx-item" (click)="jumpToLinkedNode(target); closeContextMenu()">
                 Ir al concepto en el mapa
@@ -1138,6 +1204,46 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               (click)="requestDeleteAnnotation(target); closeContextMenu()"
             >
               Eliminar {{ formatAnnotationKind(target).toLowerCase() }}
+            </button>
+          } @else if (menu.bulkTraySelection && menu.annotations.length > 1) {
+            <div class="ctx-header">
+              <strong>{{ menu.annotations.length }} anotaciones seleccionadas</strong>
+            </div>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="createSubgroupFromSelection(); closeContextMenu()"
+            >
+              + Nuevo subgrupo con seleccionadas ({{ menu.annotations.length }})
+            </button>
+            <div class="ctx-submenu-group">
+              <span class="ctx-sub-label">Subgrupo:</span>
+              <select
+                class="select ctx-group-select"
+                [ngModel]="''"
+                (ngModelChange)="assignSelectionToGroup($event); closeContextMenu()"
+              >
+                <option value="" disabled>Elegir subgrupo…</option>
+                <option value="__none__">Sin subgrupo</option>
+                @for (g of customGroups(); track g) {
+                  <option [value]="g">{{ g }}</option>
+                }
+              </select>
+            </div>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="clearTraySelection(); closeContextMenu()"
+            >
+              Limpiar selección
+            </button>
+            <div class="ctx-divider"></div>
+            <button
+              type="button"
+              class="ctx-item ctx-danger"
+              (click)="deleteSelectedTrayItems(); closeContextMenu()"
+            >
+              Eliminar seleccionadas ({{ menu.annotations.length }})
             </button>
           } @else {
             <div class="ctx-header">
@@ -1221,12 +1327,86 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             </div>
 
             <div class="tray-header-controls">
+              <div class="control-group" role="group" aria-label="Formato de vista de anotaciones">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="trayViewMode() === 'summary'"
+                  (click)="setTrayViewMode('summary')"
+                  title="Ver como resumen continuo siguiendo el orden y párrafos del PDF"
+                >
+                  Resumen
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="trayViewMode() === 'cards'"
+                  (click)="setTrayViewMode('cards')"
+                  title="Ver como tarjetas movibles y redimensionables"
+                >
+                  Tarjetas
+                </button>
+              </div>
+
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="!showTrayMetadata()"
+                (click)="toggleTrayMetadata()"
+                title="Mostrar u ocultar el tipo de marca y la página de origen para leer solo el texto"
+              >
+                {{ showTrayMetadata() ? 'Ocultar tipo y origen' : 'Mostrar tipo y origen' }}
+              </button>
+
+              @if (trayViewMode() === 'summary') {
+                <div class="control-group" role="group" aria-label="Tamaño de texto del resumen">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="summaryFontSize() === 'sm'"
+                    (click)="setSummaryFontSize('sm')"
+                    title="Texto pequeño"
+                  >
+                    A-
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="summaryFontSize() === 'md'"
+                    (click)="setSummaryFontSize('md')"
+                    title="Texto normal"
+                  >
+                    A
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="summaryFontSize() === 'lg'"
+                    (click)="setSummaryFontSize('lg')"
+                    title="Texto grande"
+                  >
+                    A+
+                  </button>
+                </div>
+              }
+
+              @if (customTrayOrder().length > 0) {
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  (click)="resetTrayOrder()"
+                  title="Volver al orden exacto en el que aparecen en el PDF"
+                >
+                  Orden del PDF
+                </button>
+              }
+
               <div class="control-group" role="group" aria-label="Alcance de anotaciones">
                 <button
                   type="button"
                   class="btn btn-sm"
                   [class.btn-primary]="trayScope() === 'visible'"
-                  (click)="trayScope.set('visible')"
+                  (click)="setTrayScope('visible')"
                 >
                   {{ visiblePageRangeLabel() }}
                 </button>
@@ -1234,7 +1414,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   type="button"
                   class="btn btn-sm"
                   [class.btn-primary]="trayScope() === 'all'"
-                  (click)="trayScope.set('all')"
+                  (click)="setTrayScope('all')"
                 >
                   Todo el PDF ({{ annotations().length }})
                 </button>
@@ -1242,7 +1422,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   type="button"
                   class="btn btn-sm"
                   [class.btn-primary]="trayScope() === 'range'"
-                  (click)="trayScope.set('range')"
+                  (click)="setTrayScope('range')"
                 >
                   Sector
                 </button>
@@ -1257,7 +1437,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                     min="1"
                     [max]="totalPages()"
                     [ngModel]="rangeStartPage()"
-                    (ngModelChange)="rangeStartPage.set(+$event || 1)"
+                    (ngModelChange)="setRangeStartPage(+$event || 1)"
                   />
                   <span>a</span>
                   <input
@@ -1266,7 +1446,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                     min="1"
                     [max]="totalPages()"
                     [ngModel]="rangeEndPage()"
-                    (ngModelChange)="rangeEndPage.set(+$event || totalPages())"
+                    (ngModelChange)="setRangeEndPage(+$event || totalPages())"
                   />
                 </div>
               }
@@ -1274,12 +1454,36 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               <button
                 type="button"
                 class="btn btn-sm"
-                (click)="showAnnotationsTray.set(!showAnnotationsTray())"
+                (click)="toggleAnnotationsTray()"
               >
                 {{ showAnnotationsTray() ? 'Ocultar lista' : 'Mostrar lista' }}
               </button>
             </div>
           </div>
+
+          @if (scanProgress(); as prog) {
+            <div class="tray-scan-bar no-print">
+              <div class="tray-scan-top">
+                <span>
+                  {{ prog.label }}
+                  <strong>{{ prog.current }} / {{ prog.total }}</strong>
+                  ({{ Math.round((prog.current / Math.max(1, prog.total)) * 100) }}%)
+                  @if (prog.found > 0) {
+                    · {{ prog.found }} nueva(s) encontrada(s)
+                  }
+                </span>
+                <button type="button" class="btn btn-sm" (click)="cancelDocumentScan()">
+                  Detener
+                </button>
+              </div>
+              <div class="tray-scan-track">
+                <div
+                  class="tray-scan-fill"
+                  [style.width.%]="Math.min(100, (prog.current / Math.max(1, prog.total)) * 100)"
+                ></div>
+              </div>
+            </div>
+          }
 
           @if (showAnnotationsTray()) {
             <div class="subgroups-index-bar">
@@ -1339,7 +1543,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       type="button"
                       class="subgroup-chip"
                       [class.is-active]="activeGroupFilter() === entry.key"
-                      (click)="activeGroupFilter.set(entry.key)"
+                      (click)="setActiveGroupFilter(entry.key)"
                     >
                       @if (entry.dotColor) {
                         <span class="ann-dot" [style.backgroundColor]="entry.dotColor"></span>
@@ -1403,9 +1607,80 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             </div>
 
             <p class="tray-gesture-tip">
-              Haz clic derecho sobre cualquier anotación (o pulsa ⋮) para editarla, asignarla a un
-              subgrupo, crear un concepto o eliminarla. Doble clic te lleva al concepto vinculado.
+              @if (trayViewMode() === 'summary') {
+                Un clic selecciona · <strong>Shift + clic</strong> selecciona un rango ·
+                <strong>Ctrl + clic</strong> selecciona salteado · <strong>Doble clic</strong> va
+                al origen en el PDF · <strong>Clic derecho</strong> abre opciones.
+              } @else {
+                Un clic selecciona · <strong>Shift + clic</strong> selecciona un rango ·
+                <strong>Ctrl + clic</strong> selecciona salteado · <strong>Doble clic</strong> va
+                al origen en el PDF · <strong>Clic derecho</strong> (o ⋮) abre opciones.
+              }
             </p>
+
+            @if (selectedTrayAnnotations().length > 0) {
+              <div class="tray-selection-bar no-print">
+                <span class="tray-sel-count">
+                  <strong>{{ selectedTrayAnnotations().length }}</strong>
+                  {{
+                    selectedTrayAnnotations().length === 1
+                      ? 'anotación seleccionada'
+                      : 'anotaciones seleccionadas'
+                  }}
+                </span>
+
+                <div class="tray-sel-actions">
+                  <select
+                    class="select tray-sel-group-select"
+                    [ngModel]="''"
+                    (ngModelChange)="assignSelectionToGroup($event)"
+                    title="Agregar las anotaciones seleccionadas a un subgrupo existente"
+                  >
+                    <option value="" disabled>Agregar a subgrupo…</option>
+                    <option value="__none__">Quitar de subgrupo</option>
+                    @for (g of customGroups(); track g) {
+                      <option [value]="g">{{ g }}</option>
+                    }
+                  </select>
+
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-emerald"
+                    (click)="createSubgroupFromSelection()"
+                  >
+                    + Crear subgrupo con seleccionadas
+                  </button>
+
+                  @if (selectedTrayAnnotations().length < filteredTrayAnnotations().length) {
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      (click)="selectAllTrayItems()"
+                    >
+                      Seleccionar todas ({{ filteredTrayAnnotations().length }})
+                    </button>
+                  }
+
+                  @if (selectedTrayAnnotations().length > 1) {
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      (click)="deleteSelectedTrayItems()"
+                    >
+                      Eliminar ({{ selectedTrayAnnotations().length }})
+                    </button>
+                  }
+
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    (click)="clearTraySelection()"
+                  >
+                    Limpiar
+                  </button>
+                </div>
+              </div>
+            }
 
             @if (
               filteredTrayAnnotations().length === 0 &&
@@ -1416,8 +1691,90 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 <strong>Caja / Diagrama</strong>, <strong>+ Nota</strong> o
                 <strong>+ Texto libre</strong>.
               </p>
+            } @else if (trayViewMode() === 'summary') {
+              <!-- Continuous Summary Reading View mirroring PDF reading order & paragraph breaks -->
+              <div
+                class="summary-flow-sheet"
+                [class.font-sm]="summaryFontSize() === 'sm'"
+                [class.font-lg]="summaryFontSize() === 'lg'"
+                (click)="clearTraySelection()"
+              >
+                @for (para of summaryParagraphs(); track para.id) {
+                  <div class="summary-paragraph">
+                    @for (ann of para.items; track ann.id) {
+                      @if (editingAnnotationId() === ann.id) {
+                        <div class="summary-inline-edit" (click)="$event.stopPropagation()">
+                          <app-rich-note-editor
+                            [value]="editingNoteText()"
+                            [fontSize]="editingNoteFormat().fontSize || 'md'"
+                            placeholder="Editar texto…"
+                            (valueChange)="editingNoteText.set($event)"
+                            (fontSizeChange)="setEditingFontSize($event)"
+                            (commit)="saveEditedAnnotation(ann)"
+                            (cancel)="cancelEditAnnotation()"
+                          />
+                          <div class="ann-item-actions">
+                            <button
+                              type="button"
+                              class="btn btn-sm btn-primary"
+                              (click)="saveEditedAnnotation(ann)"
+                            >
+                              Guardar
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              (click)="cancelEditAnnotation()"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </div>
+                      } @else {
+                        <span
+                          class="summary-span"
+                          [class.is-highlight]="ann.annotationType === 'highlight'"
+                          [class.is-underline]="ann.annotationType === 'underline'"
+                          [class.is-note-span]="ann.annotationType === 'note'"
+                          [class.is-selected]="selectedTrayIds().has(ann.id) || selectedAnnotationId() === ann.id"
+                          [class.is-related]="isAnnotationRelated(ann.id)"
+                          [class.is-drag-over]="dragOverAnnId() === ann.id"
+                          [style.--ann-color]="ann.colorHex"
+                          [style.--underline-color]="resolveUnderlineColor(ann.colorHex)"
+                          draggable="true"
+                          (dragstart)="onTrayDragStart($event, ann.id)"
+                          (dragover)="onTrayDragOver($event, ann.id)"
+                          (dragleave)="onTrayDragLeave(ann.id)"
+                          (drop)="onTrayDrop($event, ann.id)"
+                          (dragend)="onTrayDragEnd()"
+                          (click)="onTrayItemClick($event, ann)"
+                          (dblclick)="onTrayItemDblClick($event, ann)"
+                          (contextmenu)="onTrayItemContextMenu($event, ann)"
+                        >
+                          @if (showTrayMetadata()) {
+                            <span class="summary-inline-meta">
+                              <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
+                              <span>{{ formatAnnotationKind(ann) }}</span>
+                              @if (ann.pageNumber) {
+                                <span>· p. {{ ann.pageNumber }}</span>
+                              }
+                            </span>
+                          }
+                          @if (ann.noteText) {
+                            <span class="summary-text-body" [innerHTML]="formatNoteHtml(ann.noteText)"></span>
+                          } @else if (ann.selectedText) {
+                            <span class="summary-text-body">{{ ann.selectedText }}</span>
+                          } @else {
+                            <span class="summary-text-body is-muted">(Selección visual en pág. {{ ann.pageNumber }})</span>
+                          }
+                        </span>
+                      }
+                    }
+                  </div>
+                }
+              </div>
             } @else {
-              <div class="annotation-grid">
+              <div class="annotation-grid" (click)="clearTraySelection()">
                 @if (trayScope() === 'visible' && activeGroupFilter() === '__all__') {
                   @for (ext of unimportedExternalOnVisiblePages(); track ext.externalId) {
                     <article class="annotation-item is-external-card">
@@ -1427,8 +1784,8 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                         <span class="ann-page">p. {{ ext.pageNumber }}</span>
                       </div>
 
-                      @if (ext.noteText) {
-                        <p class="ann-note-text">{{ ext.noteText }}</p>
+                      @if (ext.noteText || ext.selectedText) {
+                        <p class="ann-note-text">{{ ext.noteText || ext.selectedText }}</p>
                       } @else {
                         <p class="ann-external-hint">
                           Resaltado o anotación detectada en el archivo PDF original.
@@ -1465,39 +1822,57 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   }
                 }
 
-                @for (ann of filteredTrayAnnotations(); track ann.id) {
+                @for (ann of visibleTrayAnnotations(); track ann.id) {
+                  @let cSize = getCardSize(ann.id);
                   <article
-                    class="annotation-item"
-                    [class.is-selected]="selectedAnnotationId() === ann.id"
+                    class="annotation-item is-resizable-card"
+                    [class.is-selected]="selectedTrayIds().has(ann.id) || selectedAnnotationId() === ann.id"
                     [class.is-related]="isAnnotationRelated(ann.id)"
-                    (click)="onTrayItemClick(ann)"
-                    (dblclick)="onTrayItemDblClick(ann)"
+                    [class.is-drag-over]="dragOverAnnId() === ann.id"
+                    [style.width.px]="cSize?.w ?? null"
+                    [style.height.px]="cSize?.h ?? null"
+                    draggable="true"
+                    (dragstart)="onTrayDragStart($event, ann.id)"
+                    (dragover)="onTrayDragOver($event, ann.id)"
+                    (dragleave)="onTrayDragLeave(ann.id)"
+                    (drop)="onTrayDrop($event, ann.id)"
+                    (dragend)="onTrayDragEnd()"
+                    (mouseup)="captureCardResize($event, ann.id)"
+                    (click)="onTrayItemClick($event, ann)"
+                    (dblclick)="onTrayItemDblClick($event, ann)"
                     (contextmenu)="onTrayItemContextMenu($event, ann)"
                   >
-                    <div class="annotation-meta">
-                      <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
-                      <span class="ann-type">{{ formatAnnotationKind(ann) }}</span>
-                      @if (ann.groupTitle) {
-                        <span class="badge">{{ ann.groupTitle }}</span>
-                      }
-                      @if (hasLinkedNode(ann.id)) {
-                        <span class="badge badge-emerald" title="Vinculada al mapa de conceptos">
-                          Concepto
-                        </span>
-                      }
-                      <span class="ann-page">p. {{ ann.pageNumber }}</span>
-                      <button
-                        type="button"
-                        class="ann-more-btn"
-                        title="Opciones (o clic derecho)"
-                        (click)="onTrayItemContextMenu($event, ann)"
-                      >
-                        ⋮
-                      </button>
-                    </div>
+                    @if (showTrayMetadata()) {
+                      <div class="annotation-meta">
+                        <span class="card-drag-grip" title="Arrastra para mover esta tarjeta">⋮⋮</span>
+                        <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
+                        <span class="ann-type">{{ formatAnnotationKind(ann) }}</span>
+                        @if (ann.groupTitle) {
+                          <span class="badge badge-subgroup" [title]="'Subgrupo: ' + ann.groupTitle">
+                            📁 {{ ann.groupTitle }}
+                          </span>
+                        }
+                        @if (hasLinkedNode(ann.id)) {
+                          <span class="badge badge-emerald" title="Vinculada al mapa de conceptos">
+                            Concepto
+                          </span>
+                        }
+                        <span class="ann-page">p. {{ ann.pageNumber }}</span>
+                        <button
+                          type="button"
+                          class="ann-more-btn"
+                          title="Opciones (o clic derecho)"
+                          (click)="onTrayItemContextMenu($event, ann)"
+                        >
+                          ⋮
+                        </button>
+                      </div>
+                    }
 
                     @if (ann.selectedText) {
-                      <blockquote class="ann-quote">“{{ ann.selectedText }}”</blockquote>
+                      <blockquote class="ann-quote" [class.clean-quote]="!showTrayMetadata()">
+                        {{ ann.selectedText }}
+                      </blockquote>
                     }
 
                     @if (editingAnnotationId() === ann.id) {
@@ -1549,6 +1924,17 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   </article>
                 }
               </div>
+
+              @if (remainingTrayCount() > 0) {
+                <div class="tray-load-more no-print">
+                  <button type="button" class="btn btn-sm btn-primary" (click)="loadMoreTrayItems()">
+                    Cargar más anotaciones (quedan {{ remainingTrayCount() }})
+                  </button>
+                  <button type="button" class="btn btn-sm" (click)="showAllTrayItems()">
+                    Mostrar todas ({{ filteredTrayAnnotations().length }})
+                  </button>
+                </div>
+              }
             }
           }
         </section>
@@ -1626,9 +2012,27 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly deletedExternalUids = signal<string[]>([]);
   readonly ghostOrigin = signal<GhostOriginHighlight | null>(null);
 
-  // Tray scope & quick/custom grouping
+  // Expose Math to template for progress percentage
+  readonly Math = Math;
+
+  // Tray scope, quick/custom grouping, progressive scan & summary view
   readonly trayScope = signal<TrayScopeMode>('visible');
   readonly trayGroupBy = signal<TrayGroupByMode>('custom');
+  readonly trayViewMode = signal<TrayViewMode>(this.readTrayViewModePref());
+  readonly showTrayMetadata = signal<boolean>(this.readShowTrayMetadataPref());
+  readonly summaryFontSize = signal<'sm' | 'md' | 'lg'>('md');
+  readonly customTrayOrder = signal<string[]>([]);
+  readonly cardSizes = signal<Record<string, { w: number; h: number }>>({});
+  readonly trayRenderLimit = signal(60);
+  readonly scanProgress = signal<{
+    active: boolean;
+    current: number;
+    total: number;
+    found: number;
+    label: string;
+  } | null>(null);
+  readonly draggingTrayAnnId = signal<string | null>(null);
+  readonly dragOverAnnId = signal<string | null>(null);
   readonly rangeStartPage = signal(1);
   readonly rangeEndPage = signal(10);
   readonly activeGroupFilter = signal<string>('__all__');
@@ -1652,6 +2056,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly savingAnnotation = signal(false);
 
   readonly selectedAnnotationId = signal<string | null>(null);
+  readonly selectedTrayIds = signal<Set<string>>(new Set());
+  readonly lastTrayAnchorId = signal<string | null>(null);
   readonly editingAnnotationId = signal<string | null>(null);
   readonly editingNoteText = signal('');
   readonly editingGroupTitle = signal('');
@@ -1683,18 +2089,53 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly scopedTrayAnnotations = computed<TextAnnotation[]>(() => {
     const scope = this.trayScope();
     const all = this.annotations();
+    let list: TextAnnotation[];
+
     if (scope === 'all') {
-      return [...all].sort((a, b) => (a.pageNumber ?? 0) - (b.pageNumber ?? 0));
-    }
-    if (scope === 'range') {
+      list = [...all];
+    } else if (scope === 'range') {
       const lo = Math.min(this.rangeStartPage(), this.rangeEndPage());
       const hi = Math.max(this.rangeStartPage(), this.rangeEndPage());
-      return all
-        .filter((ann) => ann.pageNumber !== null && ann.pageNumber >= lo && ann.pageNumber <= hi)
-        .sort((a, b) => (a.pageNumber ?? 0) - (b.pageNumber ?? 0));
+      list = all.filter(
+        (ann) => ann.pageNumber !== null && ann.pageNumber >= lo && ann.pageNumber <= hi,
+      );
+    } else {
+      const visibleNums = new Set(this.visiblePageSlots().map((s) => s.pageNumber));
+      list = all.filter((ann) => ann.pageNumber !== null && visibleNums.has(ann.pageNumber));
     }
-    const visibleNums = new Set(this.visiblePageSlots().map((s) => s.pageNumber));
-    return all.filter((ann) => ann.pageNumber !== null && visibleNums.has(ann.pageNumber));
+
+    return this.sortAnnotationsForTray(list);
+  });
+
+  /**
+   * Groups sorted annotations into flowing paragraphs mirroring the PDF's own layout
+   * (same paragraph flows inline; page breaks, vertical gaps, or paragraph-ending periods start a new paragraph).
+   */
+  readonly summaryParagraphs = computed<SummaryParagraph[]>(() => {
+    const items = this.filteredTrayAnnotations();
+    if (items.length === 0) return [];
+
+    const paragraphs: SummaryParagraph[] = [];
+    let current: SummaryParagraph | null = null;
+
+    for (let i = 0; i < items.length; i += 1) {
+      const ann = items[i];
+      const prev = i > 0 ? items[i - 1] : null;
+      const shouldBreak = !current || !prev || this.shouldBreakSummaryParagraph(prev, ann);
+
+      if (shouldBreak) {
+        current = {
+          id: `para-${ann.id}`,
+          pageNumber: ann.pageNumber,
+          items: [ann],
+        };
+        paragraphs.push(current);
+      } else {
+        current!.items.push(ann);
+      }
+    }
+
+    return paragraphs;
   });
 
   readonly groupIndexEntries = computed<GroupIndexEntry[]>(() => {
@@ -1738,10 +2179,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       ).length;
       return [
         { key: '__all__', label: 'Todos los tipos', count: scoped.length, isCustom: false },
-        { key: 'type:highlight', label: 'Resaltados', count: highlightCount, isCustom: false },
-        { key: 'type:underline', label: 'Subrayados', count: underlineCount, isCustom: false },
-        { key: 'type:note', label: 'Notas', count: noteCount, isCustom: false },
-        { key: 'type:free_text', label: 'Textos libres', count: freeTextCount, isCustom: false },
+        { key: 'type:highlight', label: 'Resaltado', count: highlightCount, isCustom: false },
+        { key: 'type:underline', label: 'Subrayado', count: underlineCount, isCustom: false },
+        { key: 'type:note', label: 'Nota', count: noteCount, isCustom: false },
+        { key: 'type:free_text', label: 'Texto libre', count: freeTextCount, isCustom: false },
       ];
     }
 
@@ -1814,6 +2255,20 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     return scoped.filter((a) => (a.groupTitle ?? '').trim() === filter);
   });
 
+  readonly visibleTrayAnnotations = computed<TextAnnotation[]>(() =>
+    this.filteredTrayAnnotations().slice(0, this.trayRenderLimit()),
+  );
+
+  readonly selectedTrayAnnotations = computed<TextAnnotation[]>(() => {
+    const ids = this.selectedTrayIds();
+    if (ids.size === 0) return [];
+    return this.filteredTrayAnnotations().filter((a) => ids.has(a.id));
+  });
+
+  readonly remainingTrayCount = computed<number>(() =>
+    Math.max(0, this.filteredTrayAnnotations().length - this.trayRenderLimit()),
+  );
+
   readonly unimportedExternalOnVisiblePages = computed(() =>
     this.interop.filterUnimportedExternal(
       this.rawExternalVisibleAnnotations(),
@@ -1861,7 +2316,18 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     origRects: PdfAnnotationRect[];
     moved: boolean;
   } | null = null;
+  private freeTextResizeState: {
+    ann: TextAnnotation;
+    pageNumber: number;
+    startClientX: number;
+    startClientY: number;
+    origWidthNorm: number;
+    origHeightNorm: number;
+    moved: boolean;
+  } | null = null;
   private autoImportedPages = new Set<number>();
+  private scannedDocumentPages = new Set<number>();
+  private scanRunId = 0;
   private touchedPages = new Set<number>();
   private pendingScrollToAnnId: string | null = null;
   private pendingScrollToGhostNodeId: string | null = null;
@@ -1975,6 +2441,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.closeContextMenu();
       this.overlapPicker.set(null);
       this.clearPendingSelection();
+      this.clearTraySelection();
       return;
     }
 
@@ -2016,7 +2483,47 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   @HostListener('window:mousemove', ['$event'])
   onWindowMouseMove(event: MouseEvent): void {
-    // 1. Dragging decoupled Note Card or Free Text (NEVER moves the text highlight!)
+    // 1. Resizing a Free Text box on the PDF
+    if (this.freeTextResizeState) {
+      const rz = this.freeTextResizeState;
+      const stageEl = this.findStageElement(rz.pageNumber);
+      if (!stageEl) return;
+      const stageRect = stageEl.getBoundingClientRect();
+      if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+      const dxPx = event.clientX - rz.startClientX;
+      const dyPx = event.clientY - rz.startClientY;
+      if (Math.hypot(dxPx, dyPx) > 2) {
+        rz.moved = true;
+      }
+      if (!rz.moved) return;
+
+      const nextW = Number(
+        Math.max(0.08, Math.min(0.85, rz.origWidthNorm + dxPx / stageRect.width)).toFixed(4),
+      );
+      const nextH = Number(
+        Math.max(0.025, Math.min(0.65, rz.origHeightNorm + dyPx / stageRect.height)).toFixed(4),
+      );
+
+      this.annotations.set(
+        this.annotations().map((item) => {
+          if (item.id !== rz.ann.id) return item;
+          const nextFormat: NoteFormatConfig = {
+            ...(item.noteFormatJson ?? {}),
+            kind: 'free_text',
+            boxWidth: nextW,
+            boxHeight: nextH,
+          };
+          const nextRects = (item.rectsJson ?? []).map((r, idx) =>
+            idx === 0 ? { ...r, width: nextW, height: nextH } : r,
+          );
+          return { ...item, noteFormatJson: nextFormat, rectsJson: nextRects };
+        }),
+      );
+      return;
+    }
+
+    // 2. Dragging decoupled Note Card or Free Text (NEVER moves the text highlight!)
     if (this.noteCardDragState) {
       const drag = this.noteCardDragState;
       const stageEl = this.findStageElement(drag.pageNumber);
@@ -2094,6 +2601,45 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   @HostListener('window:mouseup')
   onWindowMouseUp(): void {
+    if (this.freeTextResizeState) {
+      const rz = this.freeTextResizeState;
+      this.freeTextResizeState = null;
+      this.draggingNoteId.set(null);
+      if (!rz.moved) return;
+
+      const updatedLocal = this.annotations().find((a) => a.id === rz.ann.id);
+      if (!updatedLocal) return;
+
+      if (updatedLocal.externalUid?.startsWith('pdfext:')) {
+        this.registerExternalDeletionIfNeeded(rz.ann);
+      }
+      const nextExternalUid = updatedLocal.externalUid?.startsWith('pdfext:')
+        ? null
+        : updatedLocal.externalUid;
+
+      if (updatedLocal.id.startsWith('local-')) {
+        this.setAnnotationsAndBroadcast(this.annotations());
+        this.unsavedPdfChanges.update((c) => c + 1);
+        return;
+      }
+
+      this.annotationApi
+        .updateAnnotation(updatedLocal.id, {
+          rectsJson: updatedLocal.rectsJson ?? undefined,
+          noteFormatJson: updatedLocal.noteFormatJson ?? null,
+          externalUid: nextExternalUid ?? null,
+        })
+        .subscribe({
+          next: (saved) => {
+            this.setAnnotationsAndBroadcast(
+              this.annotations().map((item) => (item.id === saved.id ? saved : item)),
+            );
+            this.unsavedPdfChanges.update((c) => c + 1);
+          },
+        });
+      return;
+    }
+
     if (this.noteCardDragState) {
       const drag = this.noteCardDragState;
       this.noteCardDragState = null;
@@ -2215,13 +2761,18 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       if (this.loadedBlockId !== this.block.id) {
         this.loadedBlockId = this.block.id;
         this.autoImportedPages.clear();
+        this.scannedDocumentPages.clear();
+        this.scanRunId += 1;
+        this.scanProgress.set(null);
         this.touchedPages.clear();
         this.needsRepairNotice.set(false);
         this.unsavedPdfChanges.set(0);
         this.ghostOrigin.set(null);
+        this.trayRenderLimit.set(60);
         this.loadSavedGroupsForBlock(this.block.id);
+        this.loadCustomTrayOrderForBlock(this.block.id);
 
-        // Restore saved per-PDF preferences (zoom, 1/2 pages, lastPage, deleted external UIDs)
+        // Restore ALL saved per-PDF preferences (zoom, 1/2 pages, lastPage, tray visibility, scope, grouping, view mode, card sizes, deleted external UIDs)
         const savedPrefs = this.pdfViewPrefs.getPrefs(this.getPdfPrefKeys());
         const mergedDeleted = Array.from(
           new Set([
@@ -2238,10 +2789,36 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
             this.scale.set(savedPrefs.scale);
             this.zoomInput.set(Math.round(savedPrefs.scale * 100));
           }
+          if (typeof savedPrefs.showAnnotationsTray === 'boolean') {
+            this.showAnnotationsTray.set(savedPrefs.showAnnotationsTray);
+          }
+          if (savedPrefs.trayScope) {
+            this.trayScope.set(savedPrefs.trayScope);
+          }
+          if (savedPrefs.trayGroupBy) {
+            this.trayGroupBy.set(savedPrefs.trayGroupBy);
+          }
+          if (savedPrefs.activeGroupFilter) {
+            this.activeGroupFilter.set(savedPrefs.activeGroupFilter);
+          }
+          if (savedPrefs.trayViewMode) {
+            this.trayViewMode.set(savedPrefs.trayViewMode);
+          }
+          if (typeof savedPrefs.showTrayMetadata === 'boolean') {
+            this.showTrayMetadata.set(savedPrefs.showTrayMetadata);
+          }
+          if (savedPrefs.summaryFontSize) {
+            this.summaryFontSize.set(savedPrefs.summaryFontSize);
+          }
+          if (savedPrefs.cardSizes && typeof savedPrefs.cardSizes === 'object') {
+            this.cardSizes.set(savedPrefs.cardSizes);
+          }
         }
 
-        this.rangeStartPage.set(1);
-        this.rangeEndPage.set(Math.min(content.totalPages || 1, 20));
+        this.rangeStartPage.set(savedPrefs?.rangeStartPage ?? 1);
+        this.rangeEndPage.set(
+          Math.min(content.totalPages || 1, savedPrefs?.rangeEndPage ?? Math.min(content.totalPages || 1, 20)),
+        );
         const preferredPage =
           content.lastPage && content.lastPage > 1
             ? content.lastPage
@@ -3024,30 +3601,496 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
   }
 
-  // --- Tray Interactions & Custom Subgroups (using Nodaria dialogs!) ---
-  onTrayItemClick(ann: TextAnnotation): void {
-    this.jumpToAnnotationInPdf(ann);
+  // --- Tray Interactions: Single-Click Select, Shift/Ctrl Multi-Select, Double-Click to PDF, Right-Click to Modify ---
+  onTrayItemClick(event: MouseEvent, ann: TextAnnotation): void {
+    event.stopPropagation();
+
+    const ordered = this.filteredTrayAnnotations();
+
+    // Shift + Click: contiguous range from anchor to clicked item
+    if (event.shiftKey && this.lastTrayAnchorId()) {
+      window.getSelection()?.removeAllRanges();
+      const anchorIdx = ordered.findIndex((a) => a.id === this.lastTrayAnchorId());
+      const targetIdx = ordered.findIndex((a) => a.id === ann.id);
+      if (anchorIdx >= 0 && targetIdx >= 0) {
+        const lo = Math.min(anchorIdx, targetIdx);
+        const hi = Math.max(anchorIdx, targetIdx);
+        const next = event.ctrlKey || event.metaKey
+          ? new Set(this.selectedTrayIds())
+          : new Set<string>();
+        for (let i = lo; i <= hi; i += 1) {
+          next.add(ordered[i].id);
+        }
+        this.selectedTrayIds.set(next);
+        this.selectedAnnotationId.set(ann.id);
+        return;
+      }
+    }
+
+    // Ctrl / Cmd + Click: toggle individual item in non-contiguous multi-selection
+    if (event.ctrlKey || event.metaKey) {
+      window.getSelection()?.removeAllRanges();
+      const next = new Set(this.selectedTrayIds());
+      if (next.has(ann.id)) {
+        next.delete(ann.id);
+      } else {
+        next.add(ann.id);
+      }
+      this.selectedTrayIds.set(next);
+      this.lastTrayAnchorId.set(ann.id);
+      this.selectedAnnotationId.set(next.has(ann.id) ? ann.id : null);
+      return;
+    }
+
+    // Plain single click: select ONLY this annotation (never jumps to PDF!)
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.lastTrayAnchorId.set(ann.id);
+    this.selectedAnnotationId.set(ann.id);
+    this.studyLink.focusAnnotation(ann.id);
   }
 
-  onTrayItemDblClick(ann: TextAnnotation): void {
-    if (this.hasLinkedNode(ann.id)) {
-      this.jumpToLinkedNode(ann);
-    } else {
-      this.startEditAnnotation(ann);
-    }
+  onTrayItemDblClick(event: MouseEvent, ann: TextAnnotation): void {
+    event.stopPropagation();
+    window.getSelection()?.removeAllRanges();
+    this.jumpToAnnotationInPdf(ann);
   }
 
   onTrayItemContextMenu(event: MouseEvent, ann: TextAnnotation): void {
     event.preventDefault();
     event.stopPropagation();
+
+    const currentSel = this.selectedTrayIds();
+    if (currentSel.size > 1 && currentSel.has(ann.id)) {
+      const selectedList = this.selectedTrayAnnotations();
+      const pos = this.clampMenuPosition(event.clientX, event.clientY, 270, 260);
+      this.contextMenu.set({
+        x: pos.x,
+        y: pos.y,
+        pageNumber: ann.pageNumber,
+        normX: 0.5,
+        normY: 0.5,
+        annotations: selectedList,
+        externalTargets: [],
+        ghostTarget: null,
+        fromTray: true,
+        bulkTraySelection: true,
+      });
+      return;
+    }
+
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.lastTrayAnchorId.set(ann.id);
     this.selectedAnnotationId.set(ann.id);
     this.studyLink.focusAnnotation(ann.id);
     this.openContextMenuAt(event.clientX, event.clientY, ann.pageNumber, 0.5, 0.5, [ann], [], null, true);
   }
 
+  selectAllTrayItems(): void {
+    const all = this.filteredTrayAnnotations();
+    this.selectedTrayIds.set(new Set(all.map((a) => a.id)));
+    if (all.length > 0) {
+      this.lastTrayAnchorId.set(all[0].id);
+    }
+  }
+
+  clearTraySelection(): void {
+    if (this.selectedTrayIds().size > 0) {
+      this.selectedTrayIds.set(new Set());
+    }
+    this.lastTrayAnchorId.set(null);
+  }
+
+  assignSelectionToGroup(groupValue: string): void {
+    if (!groupValue) return;
+    const selected = this.selectedTrayAnnotations();
+    if (selected.length === 0) return;
+    const targetGroup = groupValue === '__none__' ? '' : groupValue;
+    for (const ann of selected) {
+      this.assignAnnotationToGroup(ann, targetGroup);
+    }
+    this.infoMessage.set(
+      targetGroup
+        ? `Se agregaron ${selected.length} anotación(es) al subgrupo “${targetGroup}”.`
+        : `Se quitaron ${selected.length} anotación(es) de su subgrupo.`,
+    );
+  }
+
+  async createSubgroupFromSelection(): Promise<void> {
+    const selected = this.selectedTrayAnnotations();
+    if (selected.length === 0) return;
+
+    const name = await this.dialog.prompt({
+      title: 'Crear subgrupo con seleccionadas',
+      message: `Escribe un nombre para el nuevo subgrupo con las ${selected.length} anotación(es) seleccionada(s):`,
+      placeholder: 'Ej. Definiciones clave, Vocabulario, Repaso…',
+      confirmLabel: 'Crear y agregar',
+    });
+    if (!name) return;
+
+    if (!this.customGroups().includes(name)) {
+      const next = [...this.savedEmptyGroups(), name];
+      this.savedEmptyGroups.set(next);
+      this.persistSavedGroupsForBlock(this.block.id, next);
+    }
+    for (const ann of selected) {
+      this.assignAnnotationToGroup(ann, name);
+    }
+    this.trayGroupBy.set('custom');
+    this.activeGroupFilter.set(name);
+    this.clearTraySelection();
+    this.saveCurrentViewPrefs();
+    this.infoMessage.set(`Subgrupo “${name}” creado con ${selected.length} anotación(es).`);
+  }
+
+  async deleteSelectedTrayItems(): Promise<void> {
+    const selected = this.selectedTrayAnnotations();
+    if (selected.length === 0) return;
+    if (selected.length === 1) {
+      await this.requestDeleteAnnotation(selected[0]);
+    } else {
+      await this.requestDeleteMultipleAnnotations(selected);
+    }
+    this.clearTraySelection();
+  }
+
   setTrayGroupBy(mode: TrayGroupByMode): void {
     this.trayGroupBy.set(mode);
     this.activeGroupFilter.set('__all__');
+    this.trayRenderLimit.set(60);
+    this.saveCurrentViewPrefs();
+  }
+
+  setActiveGroupFilter(filterKey: string): void {
+    this.activeGroupFilter.set(filterKey);
+    this.trayRenderLimit.set(60);
+    this.saveCurrentViewPrefs();
+  }
+
+  setTrayScope(scope: TrayScopeMode): void {
+    this.trayScope.set(scope);
+    this.trayRenderLimit.set(60);
+    this.saveCurrentViewPrefs();
+
+    if (scope === 'all' && this.pdfDoc) {
+      void this.scanDocumentPagesProgressively(1, this.totalPages(), 'Cargando anotaciones de todo el PDF…');
+    } else if (scope === 'range' && this.pdfDoc) {
+      const lo = Math.min(this.rangeStartPage(), this.rangeEndPage());
+      const hi = Math.max(this.rangeStartPage(), this.rangeEndPage());
+      void this.scanDocumentPagesProgressively(lo, hi, `Cargando anotaciones de págs. ${lo}–${hi}…`);
+    }
+  }
+
+  setRangeStartPage(page: number): void {
+    const clamped = Math.max(1, Math.min(this.totalPages(), Math.floor(page)));
+    this.rangeStartPage.set(clamped);
+    this.saveCurrentViewPrefs();
+    if (this.trayScope() === 'range' && this.pdfDoc) {
+      const lo = Math.min(clamped, this.rangeEndPage());
+      const hi = Math.max(clamped, this.rangeEndPage());
+      void this.scanDocumentPagesProgressively(lo, hi, `Cargando anotaciones de págs. ${lo}–${hi}…`);
+    }
+  }
+
+  setRangeEndPage(page: number): void {
+    const clamped = Math.max(1, Math.min(this.totalPages(), Math.floor(page)));
+    this.rangeEndPage.set(clamped);
+    this.saveCurrentViewPrefs();
+    if (this.trayScope() === 'range' && this.pdfDoc) {
+      const lo = Math.min(this.rangeStartPage(), clamped);
+      const hi = Math.max(this.rangeStartPage(), clamped);
+      void this.scanDocumentPagesProgressively(lo, hi, `Cargando anotaciones de págs. ${lo}–${hi}…`);
+    }
+  }
+
+  toggleAnnotationsTray(): void {
+    this.showAnnotationsTray.set(!this.showAnnotationsTray());
+    this.saveCurrentViewPrefs();
+  }
+
+  setSummaryFontSize(size: 'sm' | 'md' | 'lg'): void {
+    this.summaryFontSize.set(size);
+    this.saveCurrentViewPrefs();
+  }
+
+  loadMoreTrayItems(): void {
+    this.trayRenderLimit.update((n) => n + 60);
+  }
+
+  showAllTrayItems(): void {
+    this.trayRenderLimit.set(Math.max(60, this.filteredTrayAnnotations().length));
+  }
+
+  getCardSize(annId: string): { w: number; h: number } | null {
+    return this.cardSizes()[annId] ?? null;
+  }
+
+  captureCardResize(event: MouseEvent, annId: string): void {
+    const el = event.currentTarget as HTMLElement | null;
+    if (!el) return;
+    const w = Math.round(el.offsetWidth);
+    const h = Math.round(el.offsetHeight);
+    if (!el.style.width && !el.style.height) return;
+    const prev = this.cardSizes()[annId];
+    if (prev && Math.abs(prev.w - w) < 3 && Math.abs(prev.h - h) < 3) return;
+    this.cardSizes.set({ ...this.cardSizes(), [annId]: { w, h } });
+    this.saveCurrentViewPrefs();
+  }
+
+  startResizingFreeText(event: MouseEvent, ann: TextAnnotation, pageNumber: number): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const boxEl = (event.currentTarget as HTMLElement).closest('.pdf-free-text-box') as HTMLElement | null;
+    const stageEl = this.findStageElement(pageNumber);
+    if (!boxEl || !stageEl) return;
+
+    const stageRect = stageEl.getBoundingClientRect();
+    const boxRect = boxEl.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+    this.draggingNoteId.set(ann.id);
+    this.freeTextResizeState = {
+      ann,
+      pageNumber,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origWidthNorm: ann.noteFormatJson?.boxWidth ?? boxRect.width / stageRect.width,
+      origHeightNorm: ann.noteFormatJson?.boxHeight ?? boxRect.height / stageRect.height,
+      moved: false,
+    };
+  }
+
+  adjustFreeTextFontSize(ann: TextAnnotation, deltaPx: number): void {
+    const currentPx =
+      ann.noteFormatJson?.fontSizePx ??
+      (ann.noteFormatJson?.fontSize === 'sm'
+        ? 12
+        : ann.noteFormatJson?.fontSize === 'lg'
+          ? 17
+          : 14);
+    const nextPx = Math.max(9, Math.min(36, currentPx + deltaPx));
+    const nextFormat: NoteFormatConfig = {
+      ...(ann.noteFormatJson ?? {}),
+      kind: 'free_text',
+      fontSizePx: nextPx,
+    };
+
+    if (ann.id.startsWith('local-')) {
+      this.setAnnotationsAndBroadcast(
+        this.annotations().map((a) => (a.id === ann.id ? { ...a, noteFormatJson: nextFormat } : a)),
+      );
+      this.unsavedPdfChanges.update((c) => c + 1);
+      return;
+    }
+
+    this.annotationApi.updateAnnotation(ann.id, { noteFormatJson: nextFormat }).subscribe({
+      next: (saved) => {
+        this.setAnnotationsAndBroadcast(
+          this.annotations().map((a) => (a.id === saved.id ? saved : a)),
+        );
+        this.unsavedPdfChanges.update((c) => c + 1);
+      },
+    });
+  }
+
+  cancelDocumentScan(): void {
+    this.scanRunId += 1;
+    this.scanProgress.set(null);
+  }
+
+  private async scanDocumentPagesProgressively(
+    fromPage: number,
+    toPage: number,
+    label: string,
+    forceAll = false,
+  ): Promise<number> {
+    if (!this.pdfDoc) return 0;
+    const lo = Math.max(1, Math.min(fromPage, this.totalPages()));
+    const hi = Math.max(lo, Math.min(toPage, this.totalPages()));
+
+    const pagesToScan: number[] = [];
+    for (let p = lo; p <= hi; p += 1) {
+      if (forceAll || !this.scannedDocumentPages.has(p)) {
+        pagesToScan.push(p);
+      }
+    }
+    if (pagesToScan.length === 0) {
+      return 0;
+    }
+
+    const runId = ++this.scanRunId;
+    let foundTotal = 0;
+
+    this.scanProgress.set({
+      active: true,
+      current: 0,
+      total: pagesToScan.length,
+      found: 0,
+      label,
+    });
+
+    try {
+      for (let i = 0; i < pagesToScan.length; i += 1) {
+        if (runId !== this.scanRunId || !this.pdfDoc) {
+          return foundTotal;
+        }
+        const pageNum = pagesToScan[i];
+        try {
+          const page = await this.pdfDoc.getPage(pageNum);
+          if (runId !== this.scanRunId) return foundTotal;
+
+          const extList = await this.interop.extractPageExternalAnnotations(page, pageNum);
+          if (runId !== this.scanRunId) return foundTotal;
+
+          // Reconcile any existing DB annotations on this page (fixes over-captured text & FreeText kind)
+          await this.reconcileExistingExternalAnnotations(extList, [page], [pageNum]);
+
+          if (this.pdfSettings.settings().autoImportExternal || forceAll) {
+            this.autoImportedPages.add(pageNum);
+            const candidates = this.interop.filterUnimportedExternal(
+              extList,
+              this.annotations(),
+              this.deletedExternalUids(),
+            );
+            if (candidates.length > 0) {
+              let nextList = [...this.annotations()];
+              for (const ext of candidates) {
+                if (runId !== this.scanRunId) return foundTotal;
+                try {
+                  const created = await this.persistExternalAnnotation(ext);
+                  nextList = this.mergeAnnotationIntoList(nextList, created);
+                  foundTotal += 1;
+                } catch {
+                  // Non-blocking
+                }
+              }
+              this.setAnnotationsAndBroadcast(nextList);
+            }
+          }
+
+          this.scannedDocumentPages.add(pageNum);
+        } catch {
+          // Continue scanning remaining pages if one page fails
+        }
+
+        if ((i + 1) % 2 === 0 || i === pagesToScan.length - 1) {
+          this.scanProgress.set({
+            active: true,
+            current: i + 1,
+            total: pagesToScan.length,
+            found: foundTotal,
+            label,
+          });
+          // Yield to browser paint so progress bar animates smoothly & UI stays interactive
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+    } finally {
+      if (runId === this.scanRunId) {
+        this.scanProgress.set(null);
+      }
+    }
+
+    return foundTotal;
+  }
+
+  setTrayViewMode(mode: TrayViewMode): void {
+    this.trayViewMode.set(mode);
+    try {
+      localStorage.setItem('nodaria_tray_view_mode', mode);
+    } catch {
+      // Ignore
+    }
+    this.saveCurrentViewPrefs();
+  }
+
+  toggleTrayMetadata(): void {
+    const next = !this.showTrayMetadata();
+    this.showTrayMetadata.set(next);
+    try {
+      localStorage.setItem('nodaria_tray_show_meta', next ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+    this.saveCurrentViewPrefs();
+  }
+
+  resetTrayOrder(): void {
+    this.customTrayOrder.set([]);
+    this.persistCustomTrayOrderForBlock(this.block.id, []);
+  }
+
+  onTrayDragStart(event: DragEvent, annId: string): void {
+    this.draggingTrayAnnId.set(annId);
+    event.dataTransfer?.setData('text/plain', annId);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+  }
+
+  onTrayDragOver(event: DragEvent, targetId: string): void {
+    const sourceId = this.draggingTrayAnnId();
+    if (!sourceId || sourceId === targetId) return;
+    event.preventDefault();
+    this.dragOverAnnId.set(targetId);
+  }
+
+  onTrayDragLeave(targetId: string): void {
+    if (this.dragOverAnnId() === targetId) {
+      this.dragOverAnnId.set(null);
+    }
+  }
+
+  onTrayDrop(event: DragEvent, targetId: string): void {
+    event.preventDefault();
+    const sourceId = this.draggingTrayAnnId();
+    this.draggingTrayAnnId.set(null);
+    this.dragOverAnnId.set(null);
+    if (!sourceId || sourceId === targetId) return;
+
+    const currentOrderedIds = this.sortAnnotationsForTray([...this.annotations()]).map((a) => a.id);
+    const fromIdx = currentOrderedIds.indexOf(sourceId);
+    const toIdx = currentOrderedIds.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+
+    currentOrderedIds.splice(fromIdx, 1);
+    currentOrderedIds.splice(toIdx, 0, sourceId);
+    this.customTrayOrder.set(currentOrderedIds);
+    this.persistCustomTrayOrderForBlock(this.block.id, currentOrderedIds);
+  }
+
+  onTrayDragEnd(): void {
+    this.draggingTrayAnnId.set(null);
+    this.dragOverAnnId.set(null);
+  }
+
+  toggleNoteVsFreeText(ann: TextAnnotation): void {
+    if (ann.annotationType !== 'note') return;
+    const isCurrentlyFree = ann.noteFormatJson?.kind === 'free_text';
+    const nextFormat: NoteFormatConfig = {
+      ...(ann.noteFormatJson ?? {}),
+      kind: isCurrentlyFree ? 'note' : 'free_text',
+      isFreeNote: true,
+    };
+
+    if (ann.id.startsWith('local-')) {
+      const updated: TextAnnotation = { ...ann, noteFormatJson: nextFormat };
+      this.setAnnotationsAndBroadcast(
+        this.annotations().map((a) => (a.id === updated.id ? updated : a)),
+      );
+      this.unsavedPdfChanges.update((c) => c + 1);
+      return;
+    }
+
+    this.annotationApi.updateAnnotation(ann.id, { noteFormatJson: nextFormat }).subscribe({
+      next: (saved) => {
+        this.setAnnotationsAndBroadcast(
+          this.annotations().map((a) => (a.id === saved.id ? saved : a)),
+        );
+        this.unsavedPdfChanges.update((c) => c + 1);
+      },
+    });
   }
 
   async saveFilteredAsCustomSubgroup(): Promise<void> {
@@ -3295,29 +4338,18 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.infoMessage.set(null);
 
     try {
-      const allExternal = await this.interop.extractAllDocumentExternalAnnotations(
-        this.pdfDoc,
-      );
-      const pending = this.interop.filterUnimportedExternal(
-        allExternal,
-        this.annotations(),
-        this.deletedExternalUids(),
+      const importedCount = await this.scanDocumentPagesProgressively(
+        1,
+        this.totalPages(),
+        'Escaneando anotaciones de todo el PDF…',
+        true,
       );
 
-      if (pending.length === 0) {
+      if (importedCount === 0) {
         this.infoMessage.set('No se encontraron anotaciones ni resaltados nuevos en este PDF.');
         return;
       }
 
-      let currentList = [...this.annotations()];
-      let importedCount = 0;
-      for (const ext of pending) {
-        const created = await this.persistExternalAnnotation(ext);
-        currentList = this.mergeAnnotationIntoList(currentList, created);
-        importedCount += 1;
-      }
-
-      this.setAnnotationsAndBroadcast(currentList);
       this.infoMessage.set(
         `Se integraron ${importedCount} anotación(es) y resaltado(s) desde el PDF.`,
       );
@@ -3556,27 +4588,31 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const clamped = Math.max(1, Math.min(Math.floor(page), this.totalPages()));
     const alreadyVisible = this.visiblePageSlots().some((s) => s.pageNumber === clamped);
 
-    this.currentPage.set(clamped);
-    this.pageInput.set(clamped);
-    this.saveCurrentViewPrefs();
     this.clearPendingSelection();
     if (!preserveSelection) {
       this.selectedAnnotationId.set(null);
       this.ghostOrigin.set(null);
     }
 
-    if (this.pdfDoc) {
-      if (alreadyVisible && preserveSelection && (this.pendingScrollToAnnId || this.pendingScrollToGhostNodeId)) {
-        if (this.pendingScrollToAnnId) {
-          this.scrollAnnotationIntoView(this.pendingScrollToAnnId);
-          this.pendingScrollToAnnId = null;
-        } else if (this.pendingScrollToGhostNodeId) {
-          this.scrollGhostIntoView(this.pendingScrollToGhostNodeId);
-          this.pendingScrollToGhostNodeId = null;
-        }
-      } else {
-        void this.renderVisiblePages();
+    // When jumping to a page that is ALREADY visible (e.g. double-clicking a node on p.51 while viewing 50-51),
+    // preserve the exact current spread, zoom, and horizontal scroll!
+    if (this.pdfDoc && alreadyVisible && preserveSelection) {
+      if (this.pendingScrollToAnnId) {
+        this.scrollAnnotationIntoView(this.pendingScrollToAnnId);
+        this.pendingScrollToAnnId = null;
+      } else if (this.pendingScrollToGhostNodeId) {
+        this.scrollGhostIntoView(this.pendingScrollToGhostNodeId);
+        this.pendingScrollToGhostNodeId = null;
       }
+      return;
+    }
+
+    this.currentPage.set(clamped);
+    this.pageInput.set(clamped);
+    this.saveCurrentViewPrefs();
+
+    if (this.pdfDoc) {
+      void this.renderVisiblePages();
       this.schedulePersistLastPage(clamped);
     }
   }
@@ -4158,7 +5194,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const el = this.pagesHostRef?.nativeElement.querySelector<HTMLElement>(
         `[data-ann-id="${annotationId}"]`,
       );
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      // Use inline: 'nearest' so horizontal scroll & zoom stay untouched unless the target is off-screen
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
     }, 80);
   }
 
@@ -4168,9 +5205,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         `[data-ghost-node="${nodeId}"]`,
       );
       if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-      } else {
-        this.canvasScrollRef?.nativeElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
       }
     }, 80);
   }
@@ -4187,6 +5222,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       fitWidth: this.fitWidth(),
       pageLayout: this.pageLayout(),
       deletedExternalUids: this.deletedExternalUids(),
+      showAnnotationsTray: this.showAnnotationsTray(),
+      trayScope: this.trayScope(),
+      rangeStartPage: this.rangeStartPage(),
+      rangeEndPage: this.rangeEndPage(),
+      trayGroupBy: this.trayGroupBy(),
+      activeGroupFilter: this.activeGroupFilter(),
+      trayViewMode: this.trayViewMode(),
+      showTrayMetadata: this.showTrayMetadata(),
+      summaryFontSize: this.summaryFontSize(),
+      cardSizes: this.cardSizes(),
     });
   }
 
@@ -4393,6 +5438,21 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     setTimeout(() => {
       void this.renderVisiblePages();
+      if (this.trayScope() === 'all') {
+        void this.scanDocumentPagesProgressively(
+          1,
+          doc.numPages,
+          'Cargando anotaciones de todo el PDF…',
+        );
+      } else if (this.trayScope() === 'range') {
+        const lo = Math.min(this.rangeStartPage(), this.rangeEndPage());
+        const hi = Math.max(this.rangeStartPage(), this.rangeEndPage());
+        void this.scanDocumentPagesProgressively(
+          lo,
+          hi,
+          `Cargando anotaciones de págs. ${lo}–${hi}…`,
+        );
+      }
     }, 0);
 
     return detectedFingerprint;
@@ -4412,6 +5472,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const token = ++this.renderVersion;
     this.cancelActiveRenders();
 
+    const preservedScrollLeft = this.canvasScrollRef.nativeElement.scrollLeft;
     const pageNumbers = this.getTargetPageNumbers();
 
     try {
@@ -4531,6 +5592,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         await textLayer.render();
       }
 
+      if (preservedScrollLeft > 0 && this.canvasScrollRef) {
+        this.canvasScrollRef.nativeElement.scrollLeft = preservedScrollLeft;
+      }
+
       if (this.pendingScrollToAnnId) {
         const annId = this.pendingScrollToAnnId;
         this.pendingScrollToAnnId = null;
@@ -4589,12 +5654,18 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         continue;
       }
 
-      const matchingExt = externalOnPages.find(
-        (ext) =>
-          ext.pageNumber === ann.pageNumber &&
-          ((ann.externalUid && ann.externalUid === ext.externalUid) ||
-            this.rectsApproxMatch(ext.rectsJson[0], ann.rectsJson?.[0])),
-      );
+      const matchingExt = externalOnPages.find((ext) => {
+        if (ext.pageNumber !== ann.pageNumber) return false;
+        if (ann.externalUid && ann.externalUid === ext.externalUid) return true;
+        if (this.rectsApproxMatch(ext.rectsJson[0], ann.rectsJson?.[0])) return true;
+        // Also match FreeText / external text items by same text on same page (even if slightly moved/resized)
+        if (ext.isFreeText && ann.annotationType === 'note' && ext.noteText && ann.noteText) {
+          const aText = stripNoteFormatting(ann.noteText).toLowerCase().replace(/\s+/g, ' ').trim();
+          const eText = stripNoteFormatting(ext.noteText).toLowerCase().replace(/\s+/g, ' ').trim();
+          if (aText.length > 0 && aText === eText) return true;
+        }
+        return false;
+      });
 
       let nextType = ann.annotationType;
       let nextSelectedText = ann.selectedText;
@@ -4635,11 +5706,22 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
         if (
           (nextType === 'highlight' || nextType === 'underline') &&
-          !nextSelectedText &&
           matchingExt.selectedText
         ) {
-          nextSelectedText = matchingExt.selectedText;
-          changed = true;
+          const curClean = (nextSelectedText ?? '').replace(/\s+/g, ' ').trim();
+          const extClean = matchingExt.selectedText.replace(/\s+/g, ' ').trim();
+          const wasOverCaptured =
+            curClean.length > extClean.length + 3 &&
+            curClean.toLowerCase().includes(extClean.toLowerCase());
+          const hasStrayPrefix =
+            curClean.length > extClean.length &&
+            /^[a-z]{1,2}\.\s+/i.test(curClean) &&
+            !curClean.toLowerCase().startsWith(extClean.toLowerCase());
+
+          if (!curClean || wasOverCaptured || hasStrayPrefix) {
+            nextSelectedText = extClean;
+            changed = true;
+          }
         }
       }
 
@@ -4729,6 +5811,124 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       Math.abs(a.width - b.width) <= 0.05 &&
       Math.abs(a.height - b.height) <= 0.05
     );
+  }
+
+  private sortAnnotationsForTray(list: TextAnnotation[]): TextAnnotation[] {
+    const order = this.customTrayOrder();
+    if (order.length > 0) {
+      const rank = new Map<string, number>();
+      order.forEach((id, idx) => rank.set(id, idx));
+      return [...list].sort((a, b) => {
+        const ra = rank.get(a.id);
+        const rb = rank.get(b.id);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+        return this.compareAnnotationsReadingOrder(a, b);
+      });
+    }
+    return [...list].sort((a, b) => this.compareAnnotationsReadingOrder(a, b));
+  }
+
+  private compareAnnotationsReadingOrder(a: TextAnnotation, b: TextAnnotation): number {
+    const pa = a.pageNumber ?? 0;
+    const pb = b.pageNumber ?? 0;
+    if (pa !== pb) return pa - pb;
+
+    const ra = a.rectsJson?.[0];
+    const rb = b.rectsJson?.[0];
+    const ya = ra?.y ?? 0;
+    const yb = rb?.y ?? 0;
+    // Same visual line if within ~1.4% of page height: sort left-to-right by x
+    if (Math.abs(ya - yb) > 0.014) {
+      return ya - yb;
+    }
+
+    const xa = ra?.x ?? 0;
+    const xb = rb?.x ?? 0;
+    if (Math.abs(xa - xb) > 0.004) {
+      return xa - xb;
+    }
+
+    return a.id.localeCompare(b.id, undefined, { numeric: true });
+  }
+
+  private shouldBreakSummaryParagraph(prev: TextAnnotation, next: TextAnnotation): boolean {
+    if (prev.pageNumber !== next.pageNumber) {
+      return true;
+    }
+    if (prev.annotationType === 'note' || next.annotationType === 'note') {
+      return true;
+    }
+
+    const prevRects = prev.rectsJson ?? [];
+    const nextRects = next.rectsJson ?? [];
+    if (prevRects.length === 0 || nextRects.length === 0) {
+      return true;
+    }
+
+    const prevLast = prevRects[prevRects.length - 1];
+    const nextFirst = nextRects[0];
+    const prevBottom = prevLast.y + prevLast.height;
+    const verticalGap = nextFirst.y - prevBottom;
+
+    // Distinct vertical paragraph spacing in PDF -> paragraph break
+    if (verticalGap > 0.022) {
+      return true;
+    }
+
+    // If previous text ended a sentence with a period/colon/etc. AND next starts on a new line below
+    const prevText = (prev.selectedText ?? stripNoteFormatting(prev.noteText)).trim();
+    const nextStartsNewLine = nextFirst.y > prevLast.y + prevLast.height * 0.65;
+    if (nextStartsNewLine && /[.!?:]$/.test(prevText) && nextFirst.x <= prevLast.x + 0.08) {
+      return true;
+    }
+
+    return false;
+  }
+
+  private readTrayViewModePref(): TrayViewMode {
+    try {
+      return localStorage.getItem('nodaria_tray_view_mode') === 'summary' ? 'summary' : 'cards';
+    } catch {
+      return 'cards';
+    }
+  }
+
+  private readShowTrayMetadataPref(): boolean {
+    try {
+      return localStorage.getItem('nodaria_tray_show_meta') !== '0';
+    } catch {
+      return true;
+    }
+  }
+
+  private loadCustomTrayOrderForBlock(blockId: string): void {
+    try {
+      const raw = localStorage.getItem(`nodaria_ann_order_${blockId}`);
+      if (!raw) {
+        this.customTrayOrder.set([]);
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        this.customTrayOrder.set(parsed.filter((s): s is string => typeof s === 'string'));
+      }
+    } catch {
+      this.customTrayOrder.set([]);
+    }
+  }
+
+  private persistCustomTrayOrderForBlock(blockId: string, order: string[]): void {
+    try {
+      if (order.length === 0) {
+        localStorage.removeItem(`nodaria_ann_order_${blockId}`);
+      } else {
+        localStorage.setItem(`nodaria_ann_order_${blockId}`, JSON.stringify(order));
+      }
+    } catch {
+      // Ignore
+    }
   }
 
   private normalizeColorGroupKey(hex: string): { key: string; label: string; dotColor: string } {

@@ -389,7 +389,7 @@
   z-index: 8;
   pointer-events: auto;
   min-width: 64px;
-  max-width: 340px;
+  max-width: 92%;
   padding: 0.15rem 0.32rem;
   border-radius: 5px;
   background-color: transparent;
@@ -427,27 +427,72 @@
   font-size: 1.04rem;
 }
 
-.free-text-drag-pill {
+.free-text-controls {
   position: absolute;
-  top: -14px;
+  top: -22px;
   left: 0;
-  font-size: 0.68rem;
-  padding: 0 0.28rem;
-  border-radius: 4px;
-  background-color: rgba(15, 23, 42, 0.75);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.1rem 0.22rem;
+  border-radius: 5px;
+  background-color: rgba(15, 23, 42, 0.85);
   color: #ffffff;
   opacity: 0;
   transition: opacity 0.12s ease;
-  pointer-events: none;
+  z-index: 4;
 }
 
-.pdf-free-text-box:hover .free-text-drag-pill,
-.pdf-free-text-box.is-selected .free-text-drag-pill {
+.pdf-free-text-box:hover .free-text-controls,
+.pdf-free-text-box.is-selected .free-text-controls {
+  opacity: 1;
+}
+
+.free-text-drag-pill {
+  font-size: 0.68rem;
+  padding: 0 0.22rem;
+  cursor: grab;
+  user-select: none;
+}
+
+.ft-size-btn {
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.05rem 0.3rem;
+  border-radius: 3px;
+  line-height: 1.25;
+}
+
+.ft-size-btn:hover {
+  background: var(--accent-primary);
+}
+
+.free-text-resize-handle {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background-color: var(--accent-primary);
+  border: 2px solid #ffffff;
+  cursor: nwse-resize;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 5;
+}
+
+.pdf-free-text-box:hover .free-text-resize-handle,
+.pdf-free-text-box.is-selected .free-text-resize-handle {
   opacity: 1;
 }
 
 .pdf-free-text-content {
   word-break: break-word;
+  width: 100%;
 }
 
 .inline-wysiwyg-card {
@@ -981,13 +1026,201 @@
   color: var(--text-muted);
 }
 
+/* Continuous Summary Flow View (looks like a clean study summary following PDF paragraphs!) */
+.tray-selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+  padding: 0.48rem 0.72rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--accent-primary-soft);
+  border: 1px solid var(--accent-primary);
+  font-size: 0.82rem;
+}
+
+.tray-sel-count {
+  color: var(--text-primary);
+}
+
+.tray-sel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.tray-sel-group-select {
+  width: auto;
+  max-width: 195px;
+  padding: 0.22rem 0.45rem;
+  font-size: 0.8rem;
+}
+
+.tray-scan-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.tray-scan-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.tray-scan-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background-color: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.tray-scan-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-primary), var(--accent-emerald));
+  border-radius: 999px;
+  transition: width 0.16s ease;
+}
+
+.tray-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-top: 0.4rem;
+}
+
+.badge-subgroup {
+  background-color: var(--bg-subtle);
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.summary-flow-sheet {
+  padding: 1rem 1.15rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  line-height: 1.7;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.summary-flow-sheet.font-sm {
+  font-size: 0.84rem;
+  line-height: 1.58;
+}
+
+.summary-flow-sheet.font-lg {
+  font-size: 1.08rem;
+  line-height: 1.8;
+}
+
+.summary-paragraph {
+  margin: 0;
+  word-break: break-word;
+}
+
+.summary-span {
+  display: inline;
+  cursor: pointer;
+  padding: 0.08rem 0.22rem;
+  border-radius: 4px;
+  margin-right: 0.28rem;
+  transition: outline 0.12s ease, background-color 0.12s ease;
+}
+
+.summary-span.is-highlight {
+  background-color: color-mix(in srgb, var(--ann-color, #fef08a) 32%, transparent);
+}
+
+.summary-span.is-underline {
+  border-bottom: 2.5px solid var(--underline-color, #2563eb);
+}
+
+.summary-span.is-note-span {
+  display: inline-block;
+  padding: 0.28rem 0.55rem;
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--accent-emerald);
+  background-color: var(--bg-surface);
+  resize: both;
+  overflow: auto;
+  max-width: 100%;
+}
+
+.summary-span.is-selected {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.summary-span.is-related {
+  outline: 2px solid var(--accent-emerald);
+  outline-offset: 1px;
+}
+
+.summary-span.is-drag-over {
+  outline: 2px dashed var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.summary-inline-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-right: 0.35rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  vertical-align: middle;
+}
+
+.summary-text-body.is-muted {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.summary-inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0.35rem 0;
+  padding: 0.55rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--accent-primary);
+}
+
 .annotation-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 0.65rem;
 }
 
 .annotation-item {
+  width: 280px;
+  min-width: 200px;
+  max-width: 100%;
   padding: 0.65rem;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-color);
@@ -997,6 +1230,33 @@
   gap: 0.4rem;
   cursor: pointer;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.annotation-item.is-resizable-card {
+  resize: both;
+  overflow: auto;
+}
+
+.annotation-item.is-drag-over {
+  border-style: dashed;
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.28);
+}
+
+.card-drag-grip {
+  cursor: grab;
+  color: var(--text-muted);
+  font-weight: 700;
+  user-select: none;
+}
+
+.ann-quote.clean-quote {
+  border-left: none;
+  padding-left: 0;
+  font-style: normal;
+  color: var(--text-primary);
+  font-size: 0.88rem;
+  line-height: 1.5;
 }
 
 .annotation-item:hover {

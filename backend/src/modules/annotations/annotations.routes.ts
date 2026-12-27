@@ -50,6 +50,24 @@ function parseOptionalNoteFormat(value: unknown): Prisma.InputJsonValue | typeof
     }
     clean.fontSize = value.fontSize;
   }
+  if (value.fontSizePx !== undefined && value.fontSizePx !== null) {
+    if (typeof value.fontSizePx !== 'number' || !Number.isFinite(value.fontSizePx)) {
+      throw new HttpError(400, 'noteFormatJson.fontSizePx debe ser un número válido.');
+    }
+    clean.fontSizePx = Math.max(8, Math.min(48, Math.round(value.fontSizePx)));
+  }
+  if (value.boxWidth !== undefined && value.boxWidth !== null) {
+    if (typeof value.boxWidth !== 'number' || !Number.isFinite(value.boxWidth)) {
+      throw new HttpError(400, 'noteFormatJson.boxWidth debe ser un número válido.');
+    }
+    clean.boxWidth = Math.max(0.05, Math.min(0.95, Number(value.boxWidth.toFixed(4))));
+  }
+  if (value.boxHeight !== undefined && value.boxHeight !== null) {
+    if (typeof value.boxHeight !== 'number' || !Number.isFinite(value.boxHeight)) {
+      throw new HttpError(400, 'noteFormatJson.boxHeight debe ser un número válido.');
+    }
+    clean.boxHeight = Math.max(0.015, Math.min(0.9, Number(value.boxHeight.toFixed(4))));
+  }
   if (value.isFreeNote !== undefined) {
     if (typeof value.isFreeNote !== 'boolean') {
       throw new HttpError(400, 'noteFormatJson.isFreeNote debe ser booleano.');

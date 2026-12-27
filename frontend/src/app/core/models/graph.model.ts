@@ -12,6 +12,8 @@ export interface ConceptNodeStyle {
   shape?: ConceptNodeShape;
   fontSize?: 'sm' | 'md' | 'lg';
   labelHtml?: string;
+  width?: number;
+  height?: number;
 }
 
 export interface ConceptEdgeStyle {

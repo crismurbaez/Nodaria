@@ -6,6 +6,16 @@ export interface SavedPdfViewPrefs {
   fitWidth: boolean;
   pageLayout: 'single' | 'double';
   deletedExternalUids?: string[];
+  showAnnotationsTray?: boolean;
+  trayScope?: 'visible' | 'all' | 'range';
+  rangeStartPage?: number;
+  rangeEndPage?: number;
+  trayGroupBy?: 'custom' | 'color' | 'type' | 'page';
+  activeGroupFilter?: string;
+  trayViewMode?: 'cards' | 'summary';
+  showTrayMetadata?: boolean;
+  summaryFontSize?: 'sm' | 'md' | 'lg';
+  cardSizes?: Record<string, { w: number; h: number }>;
   updatedAt: number;
 }
 
@@ -34,6 +44,8 @@ export class PdfViewPrefsService {
     const map = this.readAll();
     const existing = this.getPrefs(validKeys);
     const merged: SavedPdfViewPrefs = {
+      ...(existing ?? {}),
+      ...patch,
       lastPage: patch.lastPage ?? existing?.lastPage ?? 1,
       scale: patch.scale ?? existing?.scale ?? 1,
       fitWidth: patch.fitWidth ?? existing?.fitWidth ?? true,

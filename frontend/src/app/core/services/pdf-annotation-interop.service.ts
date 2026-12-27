@@ -160,7 +160,8 @@ export class PdfAnnotationInteropService {
         author,
         subtype,
         isFromNodaria,
-        isFreeText: subtype === 'FreeText',
+        // Treat FreeText and any standalone external text callout as free text when imported from external readers
+        isFreeText: subtype === 'FreeText' || (subtype === 'Text' && !isFromNodaria),
       });
     }
 
@@ -943,6 +944,42 @@ export class PdfAnnotationInteropService {
     }
   }
 
+  private measureCtx: CanvasRenderingContext2D | null = null;
+
+  private getMeasureContext(): CanvasRenderingContext2D | null {
+    if (this.measureCtx) return this.measureCtx;
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.font = '14px Georgia, "Times New Roman", serif';
+      this.measureCtx = ctx;
+    }
+    return this.measureCtx;
+  }
+
+  /**
+   * Computes cumulative normalized x-positions (0..1) for every character in `str`
+   * using real proportional font metrics scaled to the PDF TextItem width.
+   */
+  private computeCharOffsetsNormalized(str: string): number[] {
+    const offsets: number[] = new Array(str.length + 1);
+    offsets[0] = 0;
+    const ctx = this.getMeasureContext();
+    let total = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      const ch = str[i];
+      const w = ctx ? Math.max(0.5, ctx.measureText(ch).width) : ch === ' ' ? 4 : 8;
+      total += w;
+      offsets[i + 1] = total;
+    }
+    const denom = total > 0 ? total : 1;
+    for (let i = 0; i <= str.length; i += 1) {
+      offsets[i] /= denom;
+    }
+    return offsets;
+  }
+
   private extractTextInsideRects(
     rects: PdfAnnotationRect[],
     items: Array<{ str: string; x: number; y: number; width: number; height: number }>,
@@ -952,24 +989,101 @@ export class PdfAnnotationInteropService {
     }
     const matched: Array<{ str: string; x: number; y: number }> = [];
     for (const item of items) {
-      const cx = item.x + item.width / 2;
-      const cy = item.y + item.height / 2;
-      const hits = rects.some((r) => {
-        const xOverlap = Math.min(r.x + r.width, item.x + item.width) - Math.max(r.x, item.x);
+      const pieces: Array<{ str: string; x: number }> = [];
+
+      for (const r of rects) {
         const yOverlap = Math.min(r.y + r.height, item.y + item.height) - Math.max(r.y, item.y);
-        if (xOverlap > 0 && yOverlap > 0) {
-          const itemArea = Math.max(1e-6, item.width * item.height);
-          return (xOverlap * yOverlap) / itemArea >= 0.35;
+        const minH = Math.max(1e-6, Math.min(r.height, item.height));
+        if (yOverlap / minH < 0.42) {
+          continue;
         }
-        return (
-          cx >= r.x - 0.005 &&
-          cx <= r.x + r.width + 0.005 &&
-          cy >= r.y - 0.006 &&
-          cy <= r.y + r.height + 0.006
-        );
-      });
-      if (hits) {
-        matched.push({ str: item.str, x: item.x, y: item.y });
+
+        const xStart = Math.max(r.x, item.x);
+        const xEnd = Math.min(r.x + r.width, item.x + item.width);
+        const xOverlap = xEnd - xStart;
+        if (xOverlap <= 0) {
+          continue;
+        }
+
+        const itemW = Math.max(1e-6, item.width);
+        const coverage = xOverlap / itemW;
+
+        // Fully covered TextItem -> take whole string cleanly
+        if (coverage >= 0.92 && xStart <= item.x + 0.003 && xEnd >= item.x + item.width - 0.003) {
+          pieces.push({ str: item.str, x: item.x });
+          continue;
+        }
+
+        // Partially covered TextItem -> pick ONLY characters whose center lies inside the highlight rect
+        const offsets = this.computeCharOffsetsNormalized(item.str);
+        // Tiny inward epsilon so adjacent non-highlighted letters (like trailing "s.") don't bleed in
+        const inset = Math.min(0.0025, r.width * 0.04);
+        const leftBound = r.x + inset;
+        const rightBound = r.x + r.width - inset;
+
+        let firstChar = -1;
+        let lastChar = -1;
+        for (let ci = 0; ci < item.str.length; ci += 1) {
+          const cLeft = item.x + offsets[ci] * itemW;
+          const cRight = item.x + offsets[ci + 1] * itemW;
+          const cMid = (cLeft + cRight) / 2;
+          if (cMid >= leftBound && cMid <= rightBound) {
+            if (firstChar === -1) firstChar = ci;
+            lastChar = ci;
+          }
+        }
+
+        if (firstChar === -1 || lastChar === -1) {
+          continue;
+        }
+
+        // Complete a word ONLY when most of that edge word (>=55%) is already inside the highlight
+        let cStart = firstChar;
+        let cEnd = lastChar + 1;
+
+        if (cStart > 0 && /\w/.test(item.str[cStart]) && /\w/.test(item.str[cStart - 1])) {
+          let wordStart = cStart;
+          while (wordStart > 0 && /\w/.test(item.str[wordStart - 1])) wordStart -= 1;
+          let wordEnd = cStart;
+          while (wordEnd < item.str.length && /\w/.test(item.str[wordEnd])) wordEnd += 1;
+          const insideLen = Math.min(cEnd, wordEnd) - cStart;
+          const wordLen = Math.max(1, wordEnd - wordStart);
+          if (insideLen / wordLen >= 0.55) {
+            cStart = wordStart;
+          } else {
+            // Skip stray 1-2 trailing chars from previous word (e.g. "s.")
+            cStart = wordEnd;
+            while (cStart < cEnd && /[\s.,;:!?)]/.test(item.str[cStart])) cStart += 1;
+          }
+        }
+
+        if (cEnd < item.str.length && /\w/.test(item.str[cEnd - 1]) && /\w/.test(item.str[cEnd])) {
+          let wordStart = cEnd - 1;
+          while (wordStart > 0 && /\w/.test(item.str[wordStart - 1])) wordStart -= 1;
+          let wordEnd = cEnd;
+          while (wordEnd < item.str.length && /\w/.test(item.str[wordEnd])) wordEnd += 1;
+          const insideLen = cEnd - Math.max(cStart, wordStart);
+          const wordLen = Math.max(1, wordEnd - wordStart);
+          if (insideLen / wordLen >= 0.55) {
+            cEnd = wordEnd;
+          } else {
+            cEnd = wordStart;
+            while (cEnd > cStart && /[\s(]/.test(item.str[cEnd - 1])) cEnd -= 1;
+          }
+        }
+
+        const sliced = item.str.slice(cStart, cEnd).trim();
+        if (sliced.length > 0) {
+          pieces.push({ str: sliced, x: xStart });
+        }
+      }
+
+      if (pieces.length > 0) {
+        pieces.sort((a, b) => a.x - b.x);
+        const deduped = pieces.map((p) => p.str).join(' ').replace(/\s+/g, ' ').trim();
+        if (deduped) {
+          matched.push({ str: deduped, x: pieces[0].x, y: item.y });
+        }
       }
     }
 
