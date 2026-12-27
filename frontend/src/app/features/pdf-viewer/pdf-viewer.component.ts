@@ -38,6 +38,8 @@ import {
   ExternalPdfAnnotation,
   PdfAnnotationInteropService,
   PdfBookmarkItem,
+  PdfSearchMatch,
+  PdfSearchTextItem,
 } from '../../core/services/pdf-annotation-interop.service';
 import { PdfRepairService } from '../../core/services/pdf-repair.service';
 import { PdfSettingsService } from '../../core/services/pdf-settings.service';
@@ -349,6 +351,16 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             <button
               type="button"
               class="btn btn-sm"
+              [class.btn-primary]="showSearchBar()"
+              (click)="toggleSearchBar()"
+              [disabled]="!pdfLoaded()"
+              title="Buscar texto dentro del documento PDF (Ctrl+F)"
+            >
+              🔍 Buscar
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
               [class.btn-primary]="showBookmarksPanel()"
               (click)="toggleBookmarksPanel()"
               [disabled]="!pdfLoaded()"
@@ -426,6 +438,76 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
         (change)="onFallbackRelinkSelected($event)"
         hidden
       />
+
+      @if (showSearchBar() && pdfLoaded()) {
+        <div class="pdf-search-bar no-print" (click)="$event.stopPropagation()">
+          <input
+            #pdfSearchInput
+            type="text"
+            class="input pdf-search-input"
+            placeholder="Buscar texto en el documento PDF…"
+            [ngModel]="searchQuery()"
+            (ngModelChange)="onSearchQueryChanged($event)"
+            (keydown.enter)="onSearchEnter($event)"
+            (keydown.escape)="closeSearchBar()"
+          />
+
+          <button
+            type="button"
+            class="btn btn-sm"
+            [class.btn-primary]="searchCaseSensitive()"
+            (click)="toggleSearchCaseSensitive()"
+            title="Distinguir mayúsculas y minúsculas"
+          >
+            Aa
+          </button>
+
+          <span class="pdf-search-status">
+            @if (searchScanning()) {
+              Buscando… pág. {{ searchScanPage() }}/{{ totalPages() }}
+              @if (searchMatches().length > 0) {
+                ({{ searchMatches().length }})
+              }
+            } @else if (!searchQuery().trim()) {
+              Escribe para buscar
+            } @else if (searchMatches().length === 0) {
+              Sin resultados
+            } @else {
+              {{ activeSearchMatchIndex() + 1 }} / {{ searchMatches().length }}
+            }
+          </span>
+
+          <div class="control-group" role="group" aria-label="Navegar resultados de búsqueda">
+            <button
+              type="button"
+              class="btn btn-sm"
+              [disabled]="searchMatches().length === 0"
+              (click)="stepSearchMatch(-1)"
+              title="Resultado anterior (Shift+Enter)"
+            >
+              ▲
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              [disabled]="searchMatches().length === 0"
+              (click)="stepSearchMatch(1)"
+              title="Siguiente resultado (Enter)"
+            >
+              ▼
+            </button>
+          </div>
+
+          <button
+            type="button"
+            class="btn btn-sm"
+            (click)="closeSearchBar()"
+            title="Cerrar buscador (Esc)"
+          >
+            ✕
+          </button>
+        </div>
+      }
 
       @if ((toolMode() === 'free_note' || toolMode() === 'free_text') && pdfLoaded()) {
         <div class="pdf-mode-hint no-print">
@@ -822,6 +904,21 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
 
               <!-- Passive Visual Layer for Highlights, Underlines, Ghost Origins & Subtle Connector Lines -->
               <div class="pdf-annotation-layer">
+                <!-- PDF Text Search Match Highlights -->
+                @for (sm of searchMatchesForPage(slot.pageNumber); track sm.id) {
+                  @for (rect of sm.rects; track $index) {
+                    <div
+                      class="pdf-search-match"
+                      [attr.data-search-match]="sm.id"
+                      [class.is-active-match]="activeSearchMatch()?.id === sm.id"
+                      [style.left.%]="rect.x * 100"
+                      [style.top.%]="rect.y * 100"
+                      [style.width.%]="rect.width * 100"
+                      [style.height.%]="rect.height * 100"
+                    ></div>
+                  }
+                }
+
                 <!-- Subtle dashed connector line between a selected note and its highlighted text anchor -->
                 <svg class="pdf-connector-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
                   @for (note of noteAnnotationsForPage(slot.pageNumber); track note.id) {
@@ -2489,6 +2586,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   @ViewChild('summaryFlowSheet') summaryFlowSheetRef?: ElementRef<HTMLDivElement>;
   @ViewChild('summaryFreeBoard') summaryFreeBoardRef?: ElementRef<HTMLDivElement>;
   @ViewChild('bookmarksList') bookmarksListRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('pdfSearchInput') pdfSearchInputRef?: ElementRef<HTMLInputElement>;
 
   readonly palette = [
     '#FEF08A',
@@ -2526,6 +2624,25 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly spacePanning = signal(false);
   readonly isPanDragging = signal(false);
   readonly showAnnotationsTray = signal(true);
+
+  // Full-Document PDF Text Search (Ctrl+F)
+  readonly showSearchBar = signal(false);
+  readonly searchQuery = signal('');
+  readonly searchCaseSensitive = signal(false);
+  readonly searchMatches = signal<PdfSearchMatch[]>([]);
+  readonly activeSearchMatchIndex = signal(0);
+  readonly searchScanning = signal(false);
+  readonly searchScanPage = signal(0);
+  readonly activeSearchMatch = computed<PdfSearchMatch | null>(() => {
+    const list = this.searchMatches();
+    const idx = this.activeSearchMatchIndex();
+    return list.length > 0 && idx >= 0 && idx < list.length ? list[idx] : null;
+  });
+  private pageSearchTextCache = new Map<number, PdfSearchTextItem[]>();
+  private searchRunId = 0;
+  private searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingScrollToSearchMatchId: string | null = null;
+  private safeHtmlCache = new Map<string, SafeHtml>();
 
   // Interactive Dockable Bookmarks (ISO 32000 /Outlines)
   readonly bookmarks = signal<PdfBookmarkItem[]>([]);
@@ -3104,6 +3221,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     if (
       (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === 'f' &&
+      this.pdfLoaded()
+    ) {
+      event.preventDefault();
+      this.openSearchBar();
+      return;
+    }
+
+    if (
+      (event.ctrlKey || event.metaKey) &&
       event.key.toLowerCase() === 's' &&
       this.pdfLoaded() &&
       !this.interopBusy()
@@ -3130,6 +3257,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
 
     if (event.key === 'Escape') {
+      if (this.showSearchBar()) {
+        this.closeSearchBar();
+        return;
+      }
       this.closeContextMenu();
       this.overlapPicker.set(null);
       this.clearPendingSelection();
@@ -3565,6 +3696,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.loadedBlockId = this.block.id;
         this.autoImportedPages.clear();
         this.scannedDocumentPages.clear();
+        this.pageSearchTextCache.clear();
+        this.searchRunId += 1;
+        this.searchMatches.set([]);
+        this.searchScanning.set(false);
         this.scanRunId += 1;
         this.scanProgress.set(null);
         this.touchedPages.clear();
@@ -3694,11 +3829,177 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     if (this.newlyCreatedBookmarkTimer) {
       clearTimeout(this.newlyCreatedBookmarkTimer);
     }
+    if (this.searchDebounceTimer) {
+      clearTimeout(this.searchDebounceTimer);
+    }
     this.resizeObserver?.disconnect();
     this.cleanupPdfInstance();
   }
 
   // --- Filtered Page Layers ---
+  searchMatchesForPage(pageNumber: number): PdfSearchMatch[] {
+    return this.searchMatches().filter((m) => m.pageNumber === pageNumber);
+  }
+
+  toggleSearchBar(): void {
+    if (this.showSearchBar()) {
+      this.closeSearchBar();
+    } else {
+      this.openSearchBar();
+    }
+  }
+
+  openSearchBar(): void {
+    this.showSearchBar.set(true);
+    setTimeout(() => {
+      const input = this.pdfSearchInputRef?.nativeElement;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }, 30);
+  }
+
+  closeSearchBar(): void {
+    this.showSearchBar.set(false);
+    this.searchRunId += 1;
+    this.searchScanning.set(false);
+    this.searchMatches.set([]);
+    this.activeSearchMatchIndex.set(0);
+    this.pendingScrollToSearchMatchId = null;
+  }
+
+  toggleSearchCaseSensitive(): void {
+    this.searchCaseSensitive.set(!this.searchCaseSensitive());
+    void this.runDocumentSearch(this.searchQuery(), true);
+  }
+
+  onSearchQueryChanged(value: string): void {
+    this.searchQuery.set(value);
+    if (this.searchDebounceTimer) {
+      clearTimeout(this.searchDebounceTimer);
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+      this.searchRunId += 1;
+      this.searchScanning.set(false);
+      this.searchMatches.set([]);
+      this.activeSearchMatchIndex.set(0);
+      return;
+    }
+    this.searchDebounceTimer = setTimeout(() => {
+      void this.runDocumentSearch(trimmed, true);
+    }, 220);
+  }
+
+  onSearchEnter(event: Event): void {
+    const keyEv = event as KeyboardEvent;
+    keyEv.preventDefault();
+    if (this.searchMatches().length === 0 && this.searchQuery().trim()) {
+      void this.runDocumentSearch(this.searchQuery().trim(), true);
+      return;
+    }
+    this.stepSearchMatch(keyEv.shiftKey ? -1 : 1);
+  }
+
+  stepSearchMatch(delta: -1 | 1): void {
+    const list = this.searchMatches();
+    if (list.length === 0) return;
+    const nextIdx = (this.activeSearchMatchIndex() + delta + list.length) % list.length;
+    this.activeSearchMatchIndex.set(nextIdx);
+    this.focusSearchMatch(list[nextIdx]);
+  }
+
+  private focusSearchMatch(match: PdfSearchMatch): void {
+    const alreadyVisible = this.visiblePageSlots().some((s) => s.pageNumber === match.pageNumber);
+    if (alreadyVisible) {
+      this.scrollSearchMatchIntoView(match.id);
+    } else {
+      this.pendingScrollToSearchMatchId = match.id;
+      this.goToPage(match.pageNumber, true);
+    }
+  }
+
+  private scrollSearchMatchIntoView(matchId: string): void {
+    setTimeout(() => {
+      const el = this.pagesHostRef?.nativeElement.querySelector<HTMLElement>(
+        `[data-search-match="${matchId}"]`,
+      );
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    }, 70);
+  }
+
+  private async runDocumentSearch(rawQuery: string, autoJumpToFirst: boolean): Promise<void> {
+    if (!this.pdfDoc) return;
+    const query = rawQuery.replace(/\s+/g, ' ').trim();
+    if (!query) return;
+
+    const runId = ++this.searchRunId;
+    const caseSensitive = this.searchCaseSensitive();
+    const total = this.pdfDoc.numPages;
+
+    this.searchMatches.set([]);
+    this.activeSearchMatchIndex.set(0);
+    this.searchScanning.set(true);
+    this.searchScanPage.set(0);
+
+    const allMatches: PdfSearchMatch[] = [];
+    let jumpedToFirst = false;
+
+    const startPage = Math.max(1, Math.min(this.currentPage(), total));
+    const pageOrder: number[] = [];
+    for (let p = startPage; p <= total; p += 1) pageOrder.push(p);
+    for (let p = 1; p < startPage; p += 1) pageOrder.push(p);
+
+    try {
+      for (let i = 0; i < pageOrder.length; i += 1) {
+        if (runId !== this.searchRunId || !this.pdfDoc) return;
+        const pageNum = pageOrder[i];
+
+        let items = this.pageSearchTextCache.get(pageNum);
+        if (!items) {
+          try {
+            const page = await this.pdfDoc.getPage(pageNum);
+            if (runId !== this.searchRunId) return;
+            items = await this.interop.extractPageTextItemsForSearch(page);
+            this.pageSearchTextCache.set(pageNum, items);
+          } catch {
+            items = [];
+          }
+        }
+
+        const pageHits = this.interop.findMatchesInPageTextItems(
+          items,
+          pageNum,
+          query,
+          caseSensitive,
+        );
+        if (pageHits.length > 0) {
+          allMatches.push(...pageHits);
+          const sorted = [...allMatches].sort((a, b) => a.pageNumber - b.pageNumber);
+          this.searchMatches.set(sorted);
+
+          if (autoJumpToFirst && !jumpedToFirst) {
+            jumpedToFirst = true;
+            const firstHit = pageHits[0];
+            const firstIdx = sorted.findIndex((m) => m.id === firstHit.id);
+            this.activeSearchMatchIndex.set(Math.max(0, firstIdx));
+            this.focusSearchMatch(firstHit);
+          }
+        }
+
+        if ((i + 1) % 6 === 0 || i === pageOrder.length - 1) {
+          this.searchScanPage.set(i + 1);
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+    } finally {
+      if (runId === this.searchRunId) {
+        this.searchScanning.set(false);
+      }
+    }
+  }
+
   textMarkupAnnotationsForPage(pageNumber: number): TextAnnotation[] {
     return this.annotations().filter(
       (ann) => ann.pageNumber === pageNumber && ann.annotationType !== 'note',
@@ -3926,14 +4227,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
     event.stopPropagation();
-    event.preventDefault();
     this.closeContextMenu();
     this.overlapPicker.set(null);
 
     const origPos = this.getNoteCardPosition(ann);
     if (!origPos) return;
 
-    this.draggingNoteId.set(ann.id);
     this.noteCardDragState = {
       ann,
       pageNumber,
@@ -5741,9 +6040,17 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }, 80);
   }
 
-  // --- Formatting Helpers ---
+  // --- Formatting Helpers (cached SafeHtml so DOM inside free texts/notes is NEVER destroyed between double-click clicks!) ---
   formatNoteHtml(raw: string | null | undefined): SafeHtml {
-    return this.sanitizer.bypassSecurityTrustHtml(renderFormattedNoteHtml(raw));
+    const key = raw ?? '';
+    const cached = this.safeHtmlCache.get(key);
+    if (cached) return cached;
+    const safe = this.sanitizer.bypassSecurityTrustHtml(renderFormattedNoteHtml(raw));
+    if (this.safeHtmlCache.size > 600) {
+      this.safeHtmlCache.clear();
+    }
+    this.safeHtmlCache.set(key, safe);
+    return safe;
   }
 
   plainPreview(raw: string | null | undefined, maxLen: number): string {
@@ -6164,7 +6471,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     // When jumping to a page that is ALREADY visible (e.g. double-clicking a node on p.51 while viewing 50-51),
     // preserve the exact current spread, zoom, and horizontal scroll!
     if (this.pdfDoc && alreadyVisible && preserveSelection) {
-      if (this.pendingScrollToBookmark && this.bookmarkHighlight()) {
+      if (this.pendingScrollToSearchMatchId) {
+        const smId = this.pendingScrollToSearchMatchId;
+        this.pendingScrollToSearchMatchId = null;
+        this.scrollSearchMatchIntoView(smId);
+      } else if (this.pendingScrollToBookmark && this.bookmarkHighlight()) {
         const bmPage = this.bookmarkHighlight()!.pageNumber;
         this.pendingScrollToBookmark = false;
         this.scrollBookmarkHighlightIntoView(bmPage);
@@ -7314,7 +7625,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.canvasScrollRef.nativeElement.scrollLeft = preservedScrollLeft;
       }
 
-      if (this.pendingScrollToBookmark && this.bookmarkHighlight()) {
+      if (this.pendingScrollToSearchMatchId) {
+        const smId = this.pendingScrollToSearchMatchId;
+        this.pendingScrollToSearchMatchId = null;
+        this.scrollSearchMatchIntoView(smId);
+      } else if (this.pendingScrollToBookmark && this.bookmarkHighlight()) {
         const bmPage = this.bookmarkHighlight()!.pageNumber;
         this.pendingScrollToBookmark = false;
         this.scrollBookmarkHighlightIntoView(bmPage);

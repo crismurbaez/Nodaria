@@ -66,6 +66,20 @@ export interface PdfBookmarkItem {
   isCustom?: boolean;
 }
 
+export interface PdfSearchTextItem {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PdfSearchMatch {
+  id: string;
+  pageNumber: number;
+  rects: PdfAnnotationRect[];
+}
+
 export interface ExportPdfResult {
   blob: Blob;
   usedFallback: boolean;
@@ -1137,6 +1151,110 @@ export class PdfAnnotationInteropService {
       points.push(x1, y2, x2, y2, x1, y1, x2, y1);
     }
     return points;
+  }
+
+  async extractPageTextItemsForSearch(page: PDFPageProxy): Promise<PdfSearchTextItem[]> {
+    const viewport = page.getViewport({ scale: 1 });
+    if (viewport.width <= 0 || viewport.height <= 0) {
+      return [];
+    }
+    const items = await this.extractPageNormalizedTextItems(page, viewport);
+    items.sort((a, b) => (Math.abs(a.y - b.y) > 0.012 ? a.y - b.y : a.x - b.x));
+    return items;
+  }
+
+  /**
+   * Finds all occurrences of `query` across a page's normalized text items (including multi-word
+   * phrases spanning multiple PDF TextItems) and returns exact 0..1 highlight rectangles for each match.
+   */
+  findMatchesInPageTextItems(
+    items: PdfSearchTextItem[],
+    pageNumber: number,
+    rawQuery: string,
+    caseSensitive: boolean,
+  ): PdfSearchMatch[] {
+    const query = rawQuery.replace(/\s+/g, ' ').trim();
+    if (!query || items.length === 0) {
+      return [];
+    }
+
+    const parts: string[] = [];
+    const charMap: Array<{ itemIdx: number; charIdx: number } | null> = [];
+
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const str = items[idx].str;
+      if (parts.length > 0) {
+        parts.push(' ');
+        charMap.push(null);
+      }
+      parts.push(str);
+      for (let c = 0; c < str.length; c += 1) {
+        charMap.push({ itemIdx: idx, charIdx: c });
+      }
+    }
+
+    const fullText = parts.join('');
+    const haystack = caseSensitive ? fullText : fullText.toLowerCase();
+    const needle = caseSensitive ? query : query.toLowerCase();
+
+    const matches: PdfSearchMatch[] = [];
+    const offsetCache = new Map<number, number[]>();
+    const getOffsets = (itemIdx: number): number[] => {
+      let cached = offsetCache.get(itemIdx);
+      if (!cached) {
+        cached = this.computeCharOffsetsNormalized(items[itemIdx].str);
+        offsetCache.set(itemIdx, cached);
+      }
+      return cached;
+    };
+
+    let fromIndex = 0;
+    let matchCounter = 0;
+    while (fromIndex <= haystack.length - needle.length) {
+      const hitIdx = haystack.indexOf(needle, fromIndex);
+      if (hitIdx === -1) break;
+      const hitEnd = hitIdx + needle.length;
+      fromIndex = hitIdx + Math.max(1, needle.length);
+
+      // Group covered character ranges per TextItem
+      const rangesByItem = new Map<number, { start: number; end: number }>();
+      for (let pos = hitIdx; pos < hitEnd; pos += 1) {
+        const mapped = charMap[pos];
+        if (!mapped) continue;
+        const cur = rangesByItem.get(mapped.itemIdx);
+        if (!cur) {
+          rangesByItem.set(mapped.itemIdx, { start: mapped.charIdx, end: mapped.charIdx + 1 });
+        } else {
+          cur.start = Math.min(cur.start, mapped.charIdx);
+          cur.end = Math.max(cur.end, mapped.charIdx + 1);
+        }
+      }
+
+      const rects: PdfAnnotationRect[] = [];
+      for (const [itemIdx, range] of rangesByItem.entries()) {
+        const item = items[itemIdx];
+        const offsets = getOffsets(itemIdx);
+        const rx = item.x + offsets[range.start] * item.width;
+        const rxEnd = item.x + offsets[Math.min(item.str.length, range.end)] * item.width;
+        const rw = Math.max(0.004, rxEnd - rx);
+        rects.push({
+          x: Number(this.clamp01(rx).toFixed(4)),
+          y: Number(this.clamp01(item.y).toFixed(4)),
+          width: Number(this.clamp01(rw).toFixed(4)),
+          height: Number(this.clamp01(Math.max(0.01, item.height)).toFixed(4)),
+        });
+      }
+
+      if (rects.length > 0) {
+        matches.push({
+          id: `sm-${pageNumber}-${matchCounter++}`,
+          pageNumber,
+          rects,
+        });
+      }
+    }
+
+    return matches;
   }
 
   async extractTextForRectsOnPage(

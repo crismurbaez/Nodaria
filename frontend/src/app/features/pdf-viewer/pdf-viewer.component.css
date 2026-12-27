@@ -114,6 +114,45 @@
   border-bottom: 1px solid var(--border-color);
 }
 
+.pdf-search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0.9rem;
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.pdf-search-input {
+  flex: 1 1 220px;
+  max-width: 420px;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.85rem;
+}
+
+.pdf-search-status {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  min-width: 88px;
+}
+
+.pdf-search-match {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  border-radius: 2px;
+  background-color: rgba(251, 191, 36, 0.48);
+  outline: 1px solid rgba(217, 119, 6, 0.6);
+}
+
+.pdf-search-match.is-active-match {
+  z-index: 7;
+  background-color: rgba(249, 115, 22, 0.56);
+  outline: 2.5px solid #ea580c;
+  box-shadow: 0 0 0 4px rgba(249, 115, 22, 0.3);
+}
+
 .pdf-mode-hint {
   background-color: var(--accent-primary-soft);
   color: var(--text-primary);
@@ -782,7 +821,12 @@
   font-size: 0.88rem;
   line-height: 1.35;
   cursor: grab;
+  user-select: none;
   transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.pdf-free-text-box.is-editing {
+  user-select: text;
 }
 
 .pdf-free-text-box.has-bg {
