@@ -65,7 +65,7 @@ export interface NodeFromPdfRequest {
 
 type ViewerToolMode = 'text' | 'box' | 'free_note' | 'free_text' | 'pan';
 type TrayScopeMode = 'visible' | 'all' | 'range';
-type TrayGroupByMode = 'custom' | 'color' | 'type' | 'page';
+type TrayGroupByMode = 'custom' | 'type_color' | 'color' | 'type' | 'page';
 type TrayViewMode = 'summary' | 'cards';
 
 interface SummaryParagraph {
@@ -1501,6 +1501,15 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   <button
                     type="button"
                     class="btn btn-sm"
+                    [class.btn-primary]="trayGroupBy() === 'type_color'"
+                    (click)="setTrayGroupBy('type_color')"
+                    title="Agrupa automáticamente según los tipos y colores que existen en este momento"
+                  >
+                    Tipo y color
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
                     [class.btn-primary]="trayGroupBy() === 'color'"
                     (click)="setTrayGroupBy('color')"
                   >
@@ -1523,6 +1532,17 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                     Página
                   </button>
                 </div>
+
+                @if ((trayGroupBy() === 'custom' || trayGroupBy() === 'type_color') && dynamicTypeColorGroups().length > 0) {
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    (click)="createAutoSubgroupsByTypeAndColor()"
+                    title="Crear automáticamente subgrupos según los tipos y colores que existen en este momento (resaltado amarillo, resaltado verde, subrayado azul, etc.)"
+                  >
+                    ⚡ Crear subgrupos por tipo y color
+                  </button>
+                }
 
                 @if (trayGroupBy() !== 'custom' && activeGroupFilter() !== '__all__' && filteredTrayAnnotations().length > 0) {
                   <button
@@ -2138,9 +2158,59 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     return paragraphs;
   });
 
+  /**
+   * Dynamically computes ONLY the (Type + Color) combinations that actually exist right now
+   * (e.g. "Resaltado amarillo", "Resaltado verde", "Subrayado azul", "Nota amarilla", "Texto libre").
+   */
+  readonly dynamicTypeColorGroups = computed<
+    Array<{ key: string; label: string; dotColor?: string; sortRank: number; items: TextAnnotation[] }>
+  >(() => {
+    const scoped = this.scopedTrayAnnotations();
+    const map = new Map<
+      string,
+      { key: string; label: string; dotColor?: string; sortRank: number; items: TextAnnotation[] }
+    >();
+
+    for (const ann of scoped) {
+      const info = this.getTypeColorInfo(ann);
+      const existing = map.get(info.key);
+      if (existing) {
+        existing.items.push(ann);
+      } else {
+        map.set(info.key, {
+          key: info.key,
+          label: info.label,
+          dotColor: info.dotColor,
+          sortRank: info.sortRank,
+          items: [ann],
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.sortRank !== b.sortRank ? a.sortRank - b.sortRank : a.label.localeCompare(b.label, 'es'),
+    );
+  });
+
   readonly groupIndexEntries = computed<GroupIndexEntry[]>(() => {
     const scoped = this.scopedTrayAnnotations();
     const mode = this.trayGroupBy();
+
+    if (mode === 'type_color') {
+      const entries: GroupIndexEntry[] = [
+        { key: '__all__', label: 'Todas', count: scoped.length, isCustom: false },
+      ];
+      for (const grp of this.dynamicTypeColorGroups()) {
+        entries.push({
+          key: grp.key,
+          label: grp.label,
+          count: grp.items.length,
+          isCustom: false,
+          dotColor: grp.dotColor,
+        });
+      }
+      return entries;
+    }
 
     if (mode === 'color') {
       const counts = new Map<string, { label: string; color: string; count: number }>();
@@ -2177,13 +2247,22 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const freeTextCount = scoped.filter(
         (a) => a.annotationType === 'note' && a.noteFormatJson?.kind === 'free_text',
       ).length;
-      return [
+      const entries: GroupIndexEntry[] = [
         { key: '__all__', label: 'Todos los tipos', count: scoped.length, isCustom: false },
-        { key: 'type:highlight', label: 'Resaltado', count: highlightCount, isCustom: false },
-        { key: 'type:underline', label: 'Subrayado', count: underlineCount, isCustom: false },
-        { key: 'type:note', label: 'Nota', count: noteCount, isCustom: false },
-        { key: 'type:free_text', label: 'Texto libre', count: freeTextCount, isCustom: false },
       ];
+      if (highlightCount > 0) {
+        entries.push({ key: 'type:highlight', label: 'Resaltado', count: highlightCount, isCustom: false });
+      }
+      if (underlineCount > 0) {
+        entries.push({ key: 'type:underline', label: 'Subrayado', count: underlineCount, isCustom: false });
+      }
+      if (noteCount > 0) {
+        entries.push({ key: 'type:note', label: 'Nota', count: noteCount, isCustom: false });
+      }
+      if (freeTextCount > 0) {
+        entries.push({ key: 'type:free_text', label: 'Texto libre', count: freeTextCount, isCustom: false });
+      }
+      return entries;
     }
 
     if (mode === 'page') {
@@ -2226,6 +2305,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     if (filter === '__all__') {
       return scoped;
+    }
+    if (mode === 'type_color') {
+      const match = this.dynamicTypeColorGroups().find((g) => g.key === filter);
+      return match ? match.items : scoped;
     }
     if (mode === 'color') {
       return scoped.filter((a) => this.normalizeColorGroupKey(a.colorHex).key === filter);
@@ -4093,6 +4176,53 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     });
   }
 
+  async createAutoSubgroupsByTypeAndColor(): Promise<void> {
+    const groups = this.dynamicTypeColorGroups();
+    if (groups.length === 0) return;
+
+    const result = await this.dialog.checklist({
+      title: 'Crear subgrupos según lo que existe ahora',
+      message:
+        'Elige qué subgrupos automáticos quieres crear y completar con las anotaciones actuales de esta vista:',
+      items: groups.map((g) => ({
+        id: g.key,
+        label: g.label,
+        subtitle: `${g.items.length} anotación(es)`,
+        checked: true,
+      })),
+      confirmLabel: 'Crear subgrupos elegidos',
+      cancelLabel: 'Cancelar',
+    });
+
+    if (!result.confirmed || result.selectedIds.length === 0) return;
+
+    const chosenKeys = new Set(result.selectedIds);
+    const chosenGroups = groups.filter((g) => chosenKeys.has(g.key));
+    const nextEmpty = [...this.savedEmptyGroups()];
+    let assignedCount = 0;
+
+    for (const grp of chosenGroups) {
+      if (!this.customGroups().includes(grp.label) && !nextEmpty.includes(grp.label)) {
+        nextEmpty.push(grp.label);
+      }
+      for (const ann of grp.items) {
+        if ((ann.groupTitle ?? '').trim() !== grp.label) {
+          this.assignAnnotationToGroup(ann, grp.label);
+          assignedCount += 1;
+        }
+      }
+    }
+
+    this.savedEmptyGroups.set(nextEmpty);
+    this.persistSavedGroupsForBlock(this.block.id, nextEmpty);
+    this.trayGroupBy.set('custom');
+    this.activeGroupFilter.set(chosenGroups[0]?.label ?? '__all__');
+    this.saveCurrentViewPrefs();
+    this.infoMessage.set(
+      `Se actualizaron ${chosenGroups.length} subgrupo(s) (${assignedCount} anotación(es) clasificadas).`,
+    );
+  }
+
   async saveFilteredAsCustomSubgroup(): Promise<void> {
     const list = this.filteredTrayAnnotations();
     if (list.length === 0) return;
@@ -5931,19 +6061,91 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
   }
 
-  private normalizeColorGroupKey(hex: string): { key: string; label: string; dotColor: string } {
+  private getTypeColorInfo(ann: TextAnnotation): {
+    key: string;
+    label: string;
+    dotColor?: string;
+    sortRank: number;
+  } {
+    if (ann.annotationType === 'note' && ann.noteFormatJson?.kind === 'free_text') {
+      return {
+        key: 'tc:free_text',
+        label: 'Texto libre',
+        sortRank: 40,
+      };
+    }
+
+    const col = this.normalizeColorGroupKey(ann.colorHex);
+
+    if (ann.annotationType === 'highlight') {
+      return {
+        key: `tc:highlight:${col.key}`,
+        label: `Resaltado ${col.adjMasc}`,
+        dotColor: col.dotColor,
+        sortRank: 10,
+      };
+    }
+
+    if (ann.annotationType === 'underline') {
+      return {
+        key: `tc:underline:${col.key}`,
+        label: `Subrayado ${col.adjMasc}`,
+        dotColor: this.resolveUnderlineColor(col.dotColor),
+        sortRank: 20,
+      };
+    }
+
+    return {
+      key: `tc:note:${col.key}`,
+      label: `Nota ${col.adjFem}`,
+      dotColor: col.dotColor,
+      sortRank: 30,
+    };
+  }
+
+  private normalizeColorGroupKey(hex: string): {
+    key: string;
+    label: string;
+    adjMasc: string;
+    adjFem: string;
+    dotColor: string;
+  } {
     const clean = (hex || '#FEF08A').replace('#', '').trim();
     const r = parseInt(clean.slice(0, 2), 16) || 250;
     const g = parseInt(clean.slice(2, 4), 16) || 240;
     const b = parseInt(clean.slice(4, 6), 16) || 138;
 
-    if (r > 210 && g > 190 && b < 170) return { key: 'color:yellow', label: 'Amarillo', dotColor: '#FEF08A' };
-    if (b > r + 25 && b >= g) return { key: 'color:blue', label: 'Azul', dotColor: '#BFDBFE' };
-    if (g > r + 15 && g >= b) return { key: 'color:green', label: 'Verde', dotColor: '#BBF7D0' };
-    if (r > 210 && g > 140 && g <= 195 && b < 175) return { key: 'color:orange', label: 'Naranja', dotColor: '#FED7AA' };
-    if (r > 190 && b > 175 && g < 210) return { key: 'color:pink', label: 'Rosa / Violeta', dotColor: '#FBCFE8' };
-    if (r > g + 35 && r > b + 35) return { key: 'color:red', label: 'Rojo', dotColor: '#FECACA' };
-    return { key: `color:${hex.toUpperCase()}`, label: 'Otro color', dotColor: hex };
+    if (r >= 245 && g >= 242 && b >= 235) {
+      return { key: 'color:white', label: 'Blanco', adjMasc: 'blanco', adjFem: 'blanca', dotColor: '#FFFCF5' };
+    }
+    if (r > 210 && g > 190 && b < 175) {
+      return { key: 'color:yellow', label: 'Amarillo', adjMasc: 'amarillo', adjFem: 'amarilla', dotColor: '#FEF08A' };
+    }
+    if (g > r + 12 && g >= b) {
+      return { key: 'color:green', label: 'Verde', adjMasc: 'verde', adjFem: 'verde', dotColor: '#BBF7D0' };
+    }
+    if (b > r + 20 && b >= g && r < 205) {
+      return { key: 'color:blue', label: 'Azul', adjMasc: 'azul', adjFem: 'azul', dotColor: '#BFDBFE' };
+    }
+    if (r > 210 && g > 140 && g <= 218 && b < 185 && r - g >= 20) {
+      return { key: 'color:orange', label: 'Naranja', adjMasc: 'naranja', adjFem: 'naranja', dotColor: '#FED7AA' };
+    }
+    if (b >= 220 && r >= 190 && r < b) {
+      return { key: 'color:violet', label: 'Violeta', adjMasc: 'violeta', adjFem: 'violeta', dotColor: '#DDD6FE' };
+    }
+    if (r > 210 && b > 195 && g < 220 && r >= b) {
+      return { key: 'color:pink', label: 'Rosa', adjMasc: 'rosa', adjFem: 'rosa', dotColor: '#FBCFE8' };
+    }
+    if (r > g + 30 && r > b + 30) {
+      return { key: 'color:red', label: 'Rojo', adjMasc: 'rojo', adjFem: 'roja', dotColor: '#FECACA' };
+    }
+    return {
+      key: `color:${hex.toUpperCase()}`,
+      label: 'Otro color',
+      adjMasc: 'de otro color',
+      adjFem: 'de otro color',
+      dotColor: hex,
+    };
   }
 
   private findStageElement(pageNumber: number): HTMLDivElement | null {

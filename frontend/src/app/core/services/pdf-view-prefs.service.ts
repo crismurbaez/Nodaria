@@ -10,7 +10,7 @@ export interface SavedPdfViewPrefs {
   trayScope?: 'visible' | 'all' | 'range';
   rangeStartPage?: number;
   rangeEndPage?: number;
-  trayGroupBy?: 'custom' | 'color' | 'type' | 'page';
+  trayGroupBy?: 'custom' | 'type_color' | 'color' | 'type' | 'page';
   activeGroupFilter?: string;
   trayViewMode?: 'cards' | 'summary';
   showTrayMetadata?: boolean;
