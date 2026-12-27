@@ -113,6 +113,12 @@ type PdfUndoAction =
       prevCustomOrder?: string[];
       prevSortMode?: TraySortMode;
       label: string;
+    }
+  | {
+      kind: 'tray_order';
+      prevOrder: string[];
+      prevSortMode: TraySortMode;
+      label: string;
     };
 
 interface SummaryParagraph {
@@ -2107,6 +2113,15 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   ⇕ Ver todo completo
                 </button>
               }
+
+              <app-undo-split-button
+                [items]="undoDisplayItems()"
+                [busy]="undoBusy() || interopBusy()"
+                tooltip="Deshacer el último cambio en el PDF o anotaciones (Ctrl+Z)"
+                (undoOne)="undoLastPdfAction()"
+                (undoItem)="undoPdfActionAt($event)"
+                (undoAll)="undoAllPdfActions()"
+              />
 
               <button
                 type="button"
@@ -6589,6 +6604,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     targetId: string,
     side: 'before' | 'after',
   ): void {
+    const prevOrder = [...this.customTrayOrder()];
+    const prevSortMode = this.traySortMode();
+
     const currentOrderedIds = this.sortAnnotationsForTray([...this.annotations()]).map((a) => a.id);
     const fromIdx = currentOrderedIds.indexOf(sourceId);
     if (fromIdx < 0) return;
@@ -6599,6 +6617,13 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     const insertIdx = side === 'after' ? targetIdx + 1 : targetIdx;
     currentOrderedIds.splice(insertIdx, 0, sourceId);
+
+    this.pushPdfUndo({
+      kind: 'tray_order',
+      prevOrder,
+      prevSortMode,
+      label: 'reordenar anotaciones',
+    });
     this.customTrayOrder.set(currentOrderedIds);
     this.persistCustomTrayOrderForBlock(this.block.id, currentOrderedIds);
     this.traySortMode.set('custom');
@@ -8384,6 +8409,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     if (action.kind === 'summary_layout') {
       return 'Tablero de resumen';
     }
+    if (action.kind === 'tray_order') {
+      return 'Orden de anotaciones';
+    }
     return undefined;
   }
 
@@ -8437,6 +8465,14 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   private async executeSinglePdfUndo(action: PdfUndoAction): Promise<void> {
+    if (action.kind === 'tray_order') {
+      this.customTrayOrder.set(action.prevOrder);
+      this.persistCustomTrayOrderForBlock(this.block.id, action.prevOrder);
+      this.traySortMode.set(action.prevSortMode);
+      this.saveCurrentViewPrefs();
+      return;
+    }
+
     if (action.kind === 'summary_layout') {
       const allManual = { ...this.summaryManualByScope() };
       if (Object.keys(action.prevManual).length === 0) {

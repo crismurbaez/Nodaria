@@ -928,6 +928,15 @@ function parseTimeStringToSeconds(raw: string | number): number {
               </button>
             }
 
+            <app-undo-split-button
+              [items]="undoDisplayItems()"
+              [busy]="undoBusy()"
+              tooltip="Deshacer último cambio en este video (Ctrl+Z)"
+              (undoOne)="undoLastVideoAction()"
+              (undoItem)="undoVideoActionAt($event)"
+              (undoAll)="undoAllVideoActions()"
+            />
+
             <button
               type="button"
               class="btn btn-sm"
