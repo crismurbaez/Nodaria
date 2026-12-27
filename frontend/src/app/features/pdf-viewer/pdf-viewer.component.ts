@@ -2473,6 +2473,8 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 [class.font-sm]="summaryFontSize() === 'sm'"
                 [class.font-lg]="summaryFontSize() === 'lg'"
                 (click)="clearTraySelection()"
+                (dragover)="onTrayContainerDragOver($event, '[data-flow-id]', 'flowId')"
+                (drop)="onTrayContainerDrop($event, '[data-flow-id]', 'flowId')"
               >
                 @for (para of summaryParagraphs(); track para.id) {
                   <div class="summary-paragraph">
@@ -2514,13 +2516,15 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                           [class.is-note-span]="ann.annotationType === 'note'"
                           [class.is-selected]="selectedTrayIds().has(ann.id) || selectedAnnotationId() === ann.id"
                           [class.is-related]="isAnnotationRelated(ann.id)"
-                          [class.is-drag-over]="dragOverAnnId() === ann.id"
+                          [class.is-dragging-card]="draggingTrayAnnId() === ann.id"
+                          [class.is-drag-before]="dragOverAnnId() === ann.id && dragOverAnnSide() === 'before'"
+                          [class.is-drag-after]="dragOverAnnId() === ann.id && dragOverAnnSide() === 'after'"
                           [style.--ann-color]="ann.colorHex"
                           [style.--underline-color]="resolveUnderlineColor(ann.colorHex)"
                           draggable="true"
                           (dragstart)="onTrayDragStart($event, ann.id)"
                           (dragover)="onTrayDragOver($event, ann.id)"
-                          (dragleave)="onTrayDragLeave(ann.id)"
+                          (dragleave)="onTrayDragLeave($event, ann.id)"
                           (drop)="onTrayDrop($event, ann.id)"
                           (dragend)="onTrayDragEnd()"
                           (click)="onTrayItemClick($event, ann)"
@@ -2551,7 +2555,12 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               </div>
               }
             } @else {
-              <div class="annotation-grid" (click)="clearTraySelection()">
+              <div
+                class="annotation-grid"
+                (click)="clearTraySelection()"
+                (dragover)="onTrayContainerDragOver($event, '[data-tray-ann-id]', 'trayAnnId')"
+                (drop)="onTrayContainerDrop($event, '[data-tray-ann-id]', 'trayAnnId')"
+              >
                 @if (trayScope() === 'visible' && activeGroupFilter() === '__all__') {
                   @for (ext of unimportedExternalOnVisiblePages(); track ext.externalId) {
                     <article class="annotation-item is-external-card">
@@ -2606,13 +2615,15 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                     [attr.data-tray-ann-id]="ann.id"
                     [class.is-selected]="selectedTrayIds().has(ann.id) || selectedAnnotationId() === ann.id"
                     [class.is-related]="isAnnotationRelated(ann.id)"
-                    [class.is-drag-over]="dragOverAnnId() === ann.id"
+                    [class.is-dragging-card]="draggingTrayAnnId() === ann.id"
+                    [class.is-drag-before]="dragOverAnnId() === ann.id && dragOverAnnSide() === 'before'"
+                    [class.is-drag-after]="dragOverAnnId() === ann.id && dragOverAnnSide() === 'after'"
                     [style.width.px]="cSize?.w ?? null"
                     [style.height.px]="cSize?.h ?? null"
                     draggable="true"
                     (dragstart)="onTrayDragStart($event, ann.id)"
                     (dragover)="onTrayDragOver($event, ann.id)"
-                    (dragleave)="onTrayDragLeave(ann.id)"
+                    (dragleave)="onTrayDragLeave($event, ann.id)"
                     (drop)="onTrayDrop($event, ann.id)"
                     (dragend)="onTrayDragEnd()"
                     (mouseup)="captureCardResize($event, ann.id)"
@@ -2905,6 +2916,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   } | null>(null);
   readonly draggingTrayAnnId = signal<string | null>(null);
   readonly dragOverAnnId = signal<string | null>(null);
+  readonly dragOverAnnSide = signal<'before' | 'after'>('before');
   readonly rangeStartPage = signal(1);
   readonly rangeEndPage = signal(10);
   readonly activeGroupFilter = signal<string>('__all__');
@@ -5727,8 +5739,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
               curY + estH + gapY > r.y,
           );
           if (!hit) break;
+          const sameColumn = Math.abs(hit.x - curX) < Math.min(estW, hit.w) * 0.65;
           const shiftedX = hit.x + hit.w + gapX;
-          if (shiftedX + estW <= boardW - padX) {
+          if (!sameColumn && shiftedX + estW <= boardW - padX) {
             curX = shiftedX;
           } else {
             curX = padX;
@@ -5837,8 +5850,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
               curY + h + gapY > r.y,
           );
           if (!hit) break;
+          const sameColumn = Math.abs(hit.x - curX) < Math.min(w, hit.w) * 0.65;
           const shiftedX = hit.x + hit.w + gapX;
-          if (shiftedX + w <= boardW - padX) {
+          if (!sameColumn && shiftedX + w <= boardW - padX) {
             curX = shiftedX;
           } else {
             curX = padX;
@@ -6343,12 +6357,30 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   onTrayDragOver(event: DragEvent, targetId: string): void {
     const sourceId = this.draggingTrayAnnId();
-    if (!sourceId || sourceId === targetId) return;
+    if (!sourceId) return;
     event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    if (sourceId === targetId) {
+      this.dragOverAnnId.set(null);
+      return;
+    }
+    const el = event.currentTarget as HTMLElement | null;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const side: 'before' | 'after' =
+        event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before';
+      this.dragOverAnnSide.set(side);
+    }
     this.dragOverAnnId.set(targetId);
   }
 
-  onTrayDragLeave(targetId: string): void {
+  onTrayDragLeave(event: DragEvent, targetId: string): void {
+    const current = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (current && related && current.contains(related)) return;
     if (this.dragOverAnnId() === targetId) {
       this.dragOverAnnId.set(null);
     }
@@ -6356,18 +6388,146 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   onTrayDrop(event: DragEvent, targetId: string): void {
     event.preventDefault();
+    event.stopPropagation();
     const sourceId = this.draggingTrayAnnId();
+    let side = this.dragOverAnnSide();
+    const el = event.currentTarget as HTMLElement | null;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      side = event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before';
+    }
     this.draggingTrayAnnId.set(null);
     this.dragOverAnnId.set(null);
     if (!sourceId || sourceId === targetId) return;
+    this.applyTrayReorder(sourceId, targetId, side);
+  }
 
+  onTrayContainerDragOver(
+    event: DragEvent,
+    selector: string,
+    datasetKey: 'trayAnnId' | 'flowId',
+  ): void {
+    const sourceId = this.draggingTrayAnnId();
+    if (!sourceId) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    const container = event.currentTarget as HTMLElement | null;
+    if (!container) return;
+    const resolved = this.resolveTrayDropFromPoint(
+      container,
+      selector,
+      datasetKey,
+      event.clientX,
+      event.clientY,
+      sourceId,
+    );
+    if (!resolved) {
+      this.dragOverAnnId.set(null);
+      return;
+    }
+    this.dragOverAnnId.set(resolved.targetId);
+    this.dragOverAnnSide.set(resolved.side);
+  }
+
+  onTrayContainerDrop(
+    event: DragEvent,
+    selector: string,
+    datasetKey: 'trayAnnId' | 'flowId',
+  ): void {
+    const sourceId = this.draggingTrayAnnId();
+    if (!sourceId) return;
+    event.preventDefault();
+    const container = event.currentTarget as HTMLElement | null;
+    const resolved = container
+      ? this.resolveTrayDropFromPoint(
+          container,
+          selector,
+          datasetKey,
+          event.clientX,
+          event.clientY,
+          sourceId,
+        )
+      : null;
+    const fallbackTarget = this.dragOverAnnId();
+    const fallbackSide = this.dragOverAnnSide();
+    this.draggingTrayAnnId.set(null);
+    this.dragOverAnnId.set(null);
+
+    const targetId = resolved?.targetId ?? fallbackTarget;
+    const side = resolved?.side ?? fallbackSide;
+    if (!targetId || targetId === sourceId) return;
+    this.applyTrayReorder(sourceId, targetId, side);
+  }
+
+  private resolveTrayDropFromPoint(
+    container: HTMLElement,
+    selector: string,
+    datasetKey: 'trayAnnId' | 'flowId',
+    clientX: number,
+    clientY: number,
+    sourceId: string,
+  ): { targetId: string; side: 'before' | 'after' } | null {
+    const items: Array<{ id: string; rect: DOMRect }> = [];
+    container.querySelectorAll<HTMLElement>(selector).forEach((el) => {
+      const id = el.dataset[datasetKey];
+      if (!id) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      items.push({ id, rect });
+    });
+    if (items.length === 0) return null;
+
+    // Pick cards on the visual row closest to clientY
+    let rowItems = items.filter((it) => clientY >= it.rect.top - 10 && clientY <= it.rect.bottom + 10);
+    if (rowItems.length === 0) {
+      let bestDist = Infinity;
+      let bestCenterY = items[0].rect.top + items[0].rect.height / 2;
+      for (const it of items) {
+        const cy = it.rect.top + it.rect.height / 2;
+        const d = Math.abs(clientY - cy);
+        if (d < bestDist) {
+          bestDist = d;
+          bestCenterY = cy;
+        }
+      }
+      rowItems = items.filter(
+        (it) => Math.abs(it.rect.top + it.rect.height / 2 - bestCenterY) <= Math.max(it.rect.height, 44),
+      );
+    }
+
+    rowItems.sort((a, b) => a.rect.left - b.rect.left);
+    if (rowItems.length === 0) return null;
+
+    for (const it of rowItems) {
+      const midX = it.rect.left + it.rect.width / 2;
+      if (clientX < midX) {
+        if (it.id === sourceId) return null;
+        return { targetId: it.id, side: 'before' };
+      }
+    }
+
+    const last = rowItems[rowItems.length - 1];
+    if (last.id === sourceId) return null;
+    return { targetId: last.id, side: 'after' };
+  }
+
+  private applyTrayReorder(
+    sourceId: string,
+    targetId: string,
+    side: 'before' | 'after',
+  ): void {
     const currentOrderedIds = this.sortAnnotationsForTray([...this.annotations()]).map((a) => a.id);
     const fromIdx = currentOrderedIds.indexOf(sourceId);
-    const toIdx = currentOrderedIds.indexOf(targetId);
-    if (fromIdx < 0 || toIdx < 0) return;
+    if (fromIdx < 0) return;
 
     currentOrderedIds.splice(fromIdx, 1);
-    currentOrderedIds.splice(toIdx, 0, sourceId);
+    const targetIdx = currentOrderedIds.indexOf(targetId);
+    if (targetIdx < 0) return;
+
+    const insertIdx = side === 'after' ? targetIdx + 1 : targetIdx;
+    currentOrderedIds.splice(insertIdx, 0, sourceId);
     this.customTrayOrder.set(currentOrderedIds);
     this.persistCustomTrayOrderForBlock(this.block.id, currentOrderedIds);
     this.traySortMode.set('custom');

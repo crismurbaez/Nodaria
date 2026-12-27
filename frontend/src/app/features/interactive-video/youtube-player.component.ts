@@ -1165,19 +1165,25 @@ function parseTimeStringToSeconds(raw: string | number): number {
                 <strong>+ Nota aquí</strong> o <strong>+ Texto libre aquí</strong> arriba del video.
               </p>
             } @else if (trayViewMode() === 'summary') {
-              <div class="video-summary-sheet">
+              <div
+                class="video-summary-sheet"
+                (dragover)="onTrayContainerDragOver($event, true)"
+                (drop)="onTrayContainerDrop($event, true)"
+              >
                 @for (ann of filteredTrayAnnotations(); track ann.id) {
                   <div
                     class="video-summary-row"
                     [attr.data-video-ann-id]="ann.id"
                     [class.is-selected]="selectedAnnotationId() === ann.id || selectedTrayIds().has(ann.id)"
                     [class.is-related]="isAnnotationRelated(ann.id)"
-                    [class.is-drag-over]="dragOverTrayAnnId() === ann.id"
+                    [class.is-dragging-card]="draggingTrayAnnId() === ann.id"
+                    [class.is-drag-before]="dragOverTrayAnnId() === ann.id && dragOverTraySide() === 'before'"
+                    [class.is-drag-after]="dragOverTrayAnnId() === ann.id && dragOverTraySide() === 'after'"
                     draggable="true"
                     (dragstart)="onTrayDragStart($event, ann.id)"
-                    (dragover)="onTrayDragOver($event, ann.id)"
-                    (dragleave)="onTrayDragLeave(ann.id)"
-                    (drop)="onTrayDrop($event, ann.id)"
+                    (dragover)="onTrayDragOver($event, ann.id, true)"
+                    (dragleave)="onTrayDragLeave($event, ann.id)"
+                    (drop)="onTrayDrop($event, ann.id, true)"
                     (dragend)="onTrayDragEnd()"
                     (click)="onTrayItemClick($event, ann)"
                     (dblclick)="onTrayItemDblClick($event, ann)"
@@ -1205,7 +1211,11 @@ function parseTimeStringToSeconds(raw: string | number): number {
                 }
               </div>
             } @else {
-              <div class="video-cards-grid">
+              <div
+                class="video-cards-grid"
+                (dragover)="onTrayContainerDragOver($event, false)"
+                (drop)="onTrayContainerDrop($event, false)"
+              >
                 @for (ann of filteredTrayAnnotations(); track ann.id) {
                   @let cSize = cardSizes()[ann.id];
                   <article
@@ -1213,12 +1223,14 @@ function parseTimeStringToSeconds(raw: string | number): number {
                     [attr.data-video-ann-id]="ann.id"
                     [class.is-selected]="selectedAnnotationId() === ann.id || selectedTrayIds().has(ann.id)"
                     [class.is-related]="isAnnotationRelated(ann.id)"
-                    [class.is-drag-over]="dragOverTrayAnnId() === ann.id"
+                    [class.is-dragging-card]="draggingTrayAnnId() === ann.id"
+                    [class.is-drag-before]="dragOverTrayAnnId() === ann.id && dragOverTraySide() === 'before'"
+                    [class.is-drag-after]="dragOverTrayAnnId() === ann.id && dragOverTraySide() === 'after'"
                     draggable="true"
                     (dragstart)="onTrayDragStart($event, ann.id)"
-                    (dragover)="onTrayDragOver($event, ann.id)"
-                    (dragleave)="onTrayDragLeave(ann.id)"
-                    (drop)="onTrayDrop($event, ann.id)"
+                    (dragover)="onTrayDragOver($event, ann.id, false)"
+                    (dragleave)="onTrayDragLeave($event, ann.id)"
+                    (drop)="onTrayDrop($event, ann.id, false)"
                     (dragend)="onTrayDragEnd()"
                     [style.width.px]="cSize?.w ?? null"
                     [style.height.px]="cSize?.h ?? null"
@@ -1549,6 +1561,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   readonly customTrayOrder = signal<string[]>([]);
   readonly draggingTrayAnnId = signal<string | null>(null);
   readonly dragOverTrayAnnId = signal<string | null>(null);
+  readonly dragOverTraySide = signal<'before' | 'after'>('before');
   readonly showTrayMetadata = signal(true);
   readonly trayGroupBy = signal<VideoTrayGroupBy>('custom');
   readonly activeGroupFilter = signal<string>('__all__');
@@ -2828,32 +2841,183 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     }
   }
 
-  onTrayDragOver(event: DragEvent, targetId: string): void {
+  onTrayDragOver(event: DragEvent, targetId: string, vertical: boolean): void {
     const sourceId = this.draggingTrayAnnId();
-    if (!sourceId || sourceId === targetId) return;
+    if (!sourceId) return;
     event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    if (sourceId === targetId) {
+      this.dragOverTrayAnnId.set(null);
+      return;
+    }
+    const el = event.currentTarget as HTMLElement | null;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const side: 'before' | 'after' = vertical
+        ? event.clientY >= rect.top + rect.height / 2
+          ? 'after'
+          : 'before'
+        : event.clientX >= rect.left + rect.width / 2
+          ? 'after'
+          : 'before';
+      this.dragOverTraySide.set(side);
+    }
     this.dragOverTrayAnnId.set(targetId);
   }
 
-  onTrayDragLeave(targetId: string): void {
+  onTrayDragLeave(event: DragEvent, targetId: string): void {
+    const current = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (current && related && current.contains(related)) return;
     if (this.dragOverTrayAnnId() === targetId) {
       this.dragOverTrayAnnId.set(null);
     }
   }
 
-  onTrayDrop(event: DragEvent, targetId: string): void {
+  onTrayDrop(event: DragEvent, targetId: string, vertical: boolean): void {
     event.preventDefault();
+    event.stopPropagation();
     const sourceId = this.draggingTrayAnnId();
+    let side = this.dragOverTraySide();
+    const el = event.currentTarget as HTMLElement | null;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      side = vertical
+        ? event.clientY >= rect.top + rect.height / 2
+          ? 'after'
+          : 'before'
+        : event.clientX >= rect.left + rect.width / 2
+          ? 'after'
+          : 'before';
+    }
     this.draggingTrayAnnId.set(null);
     this.dragOverTrayAnnId.set(null);
     if (!sourceId || sourceId === targetId) return;
+    this.applyVideoTrayReorder(sourceId, targetId, side);
+  }
 
+  onTrayContainerDragOver(event: DragEvent, vertical: boolean): void {
+    const sourceId = this.draggingTrayAnnId();
+    if (!sourceId) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    const container = event.currentTarget as HTMLElement | null;
+    if (!container) return;
+    const resolved = this.resolveVideoTrayDropFromPoint(
+      container,
+      event.clientX,
+      event.clientY,
+      sourceId,
+      vertical,
+    );
+    if (!resolved) {
+      this.dragOverTrayAnnId.set(null);
+      return;
+    }
+    this.dragOverTrayAnnId.set(resolved.targetId);
+    this.dragOverTraySide.set(resolved.side);
+  }
+
+  onTrayContainerDrop(event: DragEvent, vertical: boolean): void {
+    const sourceId = this.draggingTrayAnnId();
+    if (!sourceId) return;
+    event.preventDefault();
+    const container = event.currentTarget as HTMLElement | null;
+    const resolved = container
+      ? this.resolveVideoTrayDropFromPoint(
+          container,
+          event.clientX,
+          event.clientY,
+          sourceId,
+          vertical,
+        )
+      : null;
+    const fallbackTarget = this.dragOverTrayAnnId();
+    const fallbackSide = this.dragOverTraySide();
+    this.draggingTrayAnnId.set(null);
+    this.dragOverTrayAnnId.set(null);
+
+    const targetId = resolved?.targetId ?? fallbackTarget;
+    const side = resolved?.side ?? fallbackSide;
+    if (!targetId || targetId === sourceId) return;
+    this.applyVideoTrayReorder(sourceId, targetId, side);
+  }
+
+  private resolveVideoTrayDropFromPoint(
+    container: HTMLElement,
+    clientX: number,
+    clientY: number,
+    sourceId: string,
+    vertical: boolean,
+  ): { targetId: string; side: 'before' | 'after' } | null {
+    const items: Array<{ id: string; rect: DOMRect }> = [];
+    container.querySelectorAll<HTMLElement>('[data-video-ann-id]').forEach((el) => {
+      const id = el.dataset['videoAnnId'];
+      if (!id) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      items.push({ id, rect });
+    });
+    if (items.length === 0) return null;
+
+    if (vertical) {
+      items.sort((a, b) => a.rect.top - b.rect.top);
+      for (const it of items) {
+        if (clientY < it.rect.top + it.rect.height / 2) {
+          return it.id === sourceId ? null : { targetId: it.id, side: 'before' };
+        }
+      }
+      const last = items[items.length - 1];
+      return last.id === sourceId ? null : { targetId: last.id, side: 'after' };
+    }
+
+    let rowItems = items.filter((it) => clientY >= it.rect.top - 10 && clientY <= it.rect.bottom + 10);
+    if (rowItems.length === 0) {
+      let bestDist = Infinity;
+      let bestCenterY = items[0].rect.top + items[0].rect.height / 2;
+      for (const it of items) {
+        const cy = it.rect.top + it.rect.height / 2;
+        const d = Math.abs(clientY - cy);
+        if (d < bestDist) {
+          bestDist = d;
+          bestCenterY = cy;
+        }
+      }
+      rowItems = items.filter(
+        (it) => Math.abs(it.rect.top + it.rect.height / 2 - bestCenterY) <= Math.max(it.rect.height, 44),
+      );
+    }
+
+    rowItems.sort((a, b) => a.rect.left - b.rect.left);
+    if (rowItems.length === 0) return null;
+
+    for (const it of rowItems) {
+      if (clientX < it.rect.left + it.rect.width / 2) {
+        return it.id === sourceId ? null : { targetId: it.id, side: 'before' };
+      }
+    }
+    const last = rowItems[rowItems.length - 1];
+    return last.id === sourceId ? null : { targetId: last.id, side: 'after' };
+  }
+
+  private applyVideoTrayReorder(
+    sourceId: string,
+    targetId: string,
+    side: 'before' | 'after',
+  ): void {
     const ids = this.traySortedAnnotations().map((a) => a.id);
     const fromIdx = ids.indexOf(sourceId);
-    const toIdx = ids.indexOf(targetId);
-    if (fromIdx < 0 || toIdx < 0) return;
+    if (fromIdx < 0) return;
     ids.splice(fromIdx, 1);
-    ids.splice(toIdx, 0, sourceId);
+    const targetIdx = ids.indexOf(targetId);
+    if (targetIdx < 0) return;
+    const insertIdx = side === 'after' ? targetIdx + 1 : targetIdx;
+    ids.splice(insertIdx, 0, sourceId);
     this.customTrayOrder.set(ids);
     this.traySortMode.set('custom');
     this.saveVideoTrayPrefs();

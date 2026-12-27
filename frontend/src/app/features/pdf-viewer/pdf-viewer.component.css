@@ -1849,9 +1849,16 @@
   outline-offset: 1px;
 }
 
-.summary-span.is-drag-over {
-  outline: 2px dashed var(--accent-primary);
-  outline-offset: 2px;
+.summary-span.is-dragging-card {
+  opacity: 0.45;
+}
+
+.summary-span.is-drag-before {
+  box-shadow: -4px 0 0 0 var(--accent-primary), inset 3px 0 0 0 var(--accent-primary);
+}
+
+.summary-span.is-drag-after {
+  box-shadow: 4px 0 0 0 var(--accent-primary), inset -3px 0 0 0 var(--accent-primary);
 }
 
 .summary-inline-meta {
@@ -1960,10 +1967,18 @@
   overflow: auto;
 }
 
-.annotation-item.is-drag-over {
-  border-style: dashed;
-  border-color: var(--accent-primary);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.28);
+.annotation-item.is-dragging-card {
+  opacity: 0.45;
+}
+
+.annotation-item.is-drag-before {
+  box-shadow: -5px 0 0 0 var(--accent-primary), inset 3px 0 0 0 var(--accent-primary);
+  border-left-color: var(--accent-primary);
+}
+
+.annotation-item.is-drag-after {
+  box-shadow: 5px 0 0 0 var(--accent-primary), inset -3px 0 0 0 var(--accent-primary);
+  border-right-color: var(--accent-primary);
 }
 
 .card-drag-grip {

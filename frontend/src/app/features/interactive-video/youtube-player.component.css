@@ -807,11 +807,29 @@
   box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
 }
 
-.video-ann-card.is-drag-over,
-.video-summary-row.is-drag-over {
-  border-color: var(--accent-primary);
-  outline: 2px dashed var(--accent-primary);
-  outline-offset: 2px;
+.video-ann-card.is-dragging-card,
+.video-summary-row.is-dragging-card {
+  opacity: 0.45;
+}
+
+.video-ann-card.is-drag-before {
+  box-shadow: -5px 0 0 0 var(--accent-primary), inset 3px 0 0 0 var(--accent-primary);
+  border-left-color: var(--accent-primary);
+}
+
+.video-ann-card.is-drag-after {
+  box-shadow: 5px 0 0 0 var(--accent-primary), inset -3px 0 0 0 var(--accent-primary);
+  border-right-color: var(--accent-primary);
+}
+
+.video-summary-row.is-drag-before {
+  box-shadow: 0 -4px 0 0 var(--accent-primary), inset 0 2px 0 0 var(--accent-primary);
+  border-top-color: var(--accent-primary);
+}
+
+.video-summary-row.is-drag-after {
+  box-shadow: 0 4px 0 0 var(--accent-primary), inset 0 -2px 0 0 var(--accent-primary);
+  border-bottom-color: var(--accent-primary);
 }
 
 .video-card-meta {
