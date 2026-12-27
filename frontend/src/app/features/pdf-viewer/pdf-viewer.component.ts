@@ -2079,6 +2079,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   @let cSize = getCardSize(ann.id);
                   <article
                     class="annotation-item is-resizable-card"
+                    [attr.data-tray-ann-id]="ann.id"
                     [class.is-selected]="selectedTrayIds().has(ann.id) || selectedAnnotationId() === ann.id"
                     [class.is-related]="isAnnotationRelated(ann.id)"
                     [class.is-drag-over]="dragOverAnnId() === ann.id"
@@ -3597,18 +3598,56 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   onFloatingNoteDblClick(event: MouseEvent, note: TextAnnotation): void {
     event.stopPropagation();
-    const linked = this.studyLink.findNodesForAnnotation(note.id);
-    if (linked.length > 0) {
+    window.getSelection()?.removeAllRanges();
+    if (this.hasLinkedNode(note.id)) {
       this.jumpToLinkedNode(note);
     } else {
-      this.expandedNoteId.set(note.id);
-      this.startEditAnnotation(note);
+      this.jumpToAnnotationInTray(note);
     }
   }
 
   onFreeTextDblClick(event: MouseEvent, ft: TextAnnotation): void {
     event.stopPropagation();
-    this.startEditAnnotation(ft);
+    window.getSelection()?.removeAllRanges();
+    if (this.hasLinkedNode(ft.id)) {
+      this.jumpToLinkedNode(ft);
+    } else {
+      this.jumpToAnnotationInTray(ft);
+    }
+  }
+
+  private jumpToAnnotationInTray(ann: TextAnnotation): void {
+    this.showAnnotationsTray.set(true);
+    this.selectedAnnotationId.set(ann.id);
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.lastTrayAnchorId.set(ann.id);
+    this.studyLink.focusAnnotation(ann.id);
+
+    // Ensure the annotation is visible in the current tray filter/scope
+    if (!this.filteredTrayAnnotations().some((a) => a.id === ann.id)) {
+      if (this.activeGroupFilter() !== '__all__') {
+        this.activeGroupFilter.set('__all__');
+      }
+      if (!this.filteredTrayAnnotations().some((a) => a.id === ann.id)) {
+        this.trayScope.set('all');
+      }
+    }
+
+    const idx = this.filteredTrayAnnotations().findIndex((a) => a.id === ann.id);
+    if (idx >= this.trayRenderLimit()) {
+      this.trayRenderLimit.set(idx + 20);
+    }
+
+    setTimeout(() => {
+      const selector = `[data-tray-ann-id="${ann.id}"], [data-flow-id="${ann.id}"], [data-summary-id="${ann.id}"]`;
+      const el = document.querySelector<HTMLElement>(selector);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      } else {
+        const trayEl = document.querySelector<HTMLElement>('.annotations-tray');
+        trayEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 60);
   }
 
   onFloatingNoteContextMenu(
@@ -3738,8 +3777,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     if (this.hasLinkedNode(linkedAnn.id)) {
       this.jumpToLinkedNode(linkedAnn);
     } else {
-      this.selectAnnotation(linkedAnn, false);
-      this.emitNodeFromExistingAnnotation(linkedAnn);
+      this.jumpToAnnotationInTray(linkedAnn);
     }
   }
 
