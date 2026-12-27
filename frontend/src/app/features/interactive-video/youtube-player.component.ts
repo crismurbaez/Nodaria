@@ -3035,10 +3035,10 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   }
 
   private compareVideoAnnAlpha(a: TextAnnotation, b: TextAnnotation): number {
-    const rawA = stripNoteFormatting(a.noteText).trim();
-    const rawB = stripNoteFormatting(b.noteText).trim();
-    const ta = rawA.replace(/^[\s"'«»“”‘’(\[•·\-–—]+/, '').trim() || rawA;
-    const tb = rawB.replace(/^[\s"'«»“”‘’(\[•·\-–—]+/, '').trim() || rawB;
+    const rawA = stripNoteFormatting(a.noteText).replace(/\s+/g, ' ').trim();
+    const rawB = stripNoteFormatting(b.noteText).replace(/\s+/g, ' ').trim();
+    const ta = rawA.replace(/^[\s"'«»“”‘’¿¡:;.,!?()\[\]{}•·\-–—]+/, '').trim() || rawA;
+    const tb = rawB.replace(/^[\s"'«»“”‘’¿¡:;.,!?()\[\]{}•·\-–—]+/, '').trim() || rawB;
     if (!ta && !tb) return 0;
     if (!ta) return 1;
     if (!tb) return -1;

@@ -3356,6 +3356,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     startClientY: number;
     items: Array<{ id: string; origX: number; origY: number }>;
     prevManualSnapshot: Record<string, SummaryItemPos>;
+    startedFromNonCustom: boolean;
+    baseOrderedIds: string[];
     moved: boolean;
   } | null = null;
   private summaryResizeState: {
@@ -3519,8 +3521,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.trayScope();
         this.trayGroupBy();
         this.activeGroupFilter();
+        this.traySortMode();
 
-        if (!active) {
+        if (!active || this.summaryDragState || this.summaryResizeState) {
           return;
         }
         untracked(() => {
@@ -3690,7 +3693,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const drag = this.summaryDragState;
       const dx = event.clientX - drag.startClientX;
       const dy = event.clientY - drag.startClientY;
-      if (Math.hypot(dx, dy) > 3) {
+      const justStartedMove = !drag.moved && Math.hypot(dx, dy) > 3;
+      if (justStartedMove) {
         drag.moved = true;
       }
       if (!drag.moved) return;
@@ -3698,7 +3702,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const boardW = this.summaryFreeBoardRef?.nativeElement.clientWidth ?? 900;
       const nextMap = { ...this.summaryPositions() };
       const allManual = { ...this.summaryManualByScope() };
-      const scopeManual = { ...(allManual[drag.scopeKey] ?? {}) };
+      const scopeManual =
+        justStartedMove && drag.startedFromNonCustom
+          ? {}
+          : { ...(allManual[drag.scopeKey] ?? {}) };
 
       for (const item of drag.items) {
         const existing = nextMap[item.id] ?? { x: item.origX, y: item.origY };
@@ -3925,6 +3932,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           prevManual: drag.prevManualSnapshot,
           label: 'ubicación en resumen',
         });
+        this.syncCustomTrayOrderFromSummaryPositions(
+          drag.startedFromNonCustom ? drag.baseOrderedIds : undefined,
+        );
+        this.traySortMode.set('custom');
         this.saveCurrentViewPrefs();
         this.scheduleSummaryDomPack(0);
       }
@@ -5673,7 +5684,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   private seedSummaryFreePositionsFromFlow(overwriteAll: boolean): void {
     const scopeKey = this.currentSummaryScopeKey();
-    const manualMap = overwriteAll ? {} : (this.summaryManualByScope()[scopeKey] ?? {});
+    const useManual = !overwriteAll && this.traySortMode() === 'custom';
+    const manualMap = useManual ? (this.summaryManualByScope()[scopeKey] ?? {}) : {};
     const nextMap: Record<string, SummaryItemPos> = {};
     const occupied: Array<{ x: number; y: number; w: number; h: number }> = [];
 
@@ -5797,7 +5809,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const gapX = 6;
     const gapY = 6;
     const scopeKey = this.currentSummaryScopeKey();
-    const manualMap = this.summaryManualByScope()[scopeKey] ?? {};
+    const useManual = this.traySortMode() === 'custom';
+    const manualMap = useManual ? (this.summaryManualByScope()[scopeKey] ?? {}) : {};
 
     const nextMap: Record<string, SummaryItemPos> = {};
     const occupied: Array<{ x: number; y: number; w: number; h: number }> = [];
@@ -5936,8 +5949,51 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       prevManualSnapshot: JSON.parse(
         JSON.stringify(this.summaryManualByScope()[scopeKey] ?? {}),
       ),
+      startedFromNonCustom: this.traySortMode() !== 'custom',
+      baseOrderedIds: this.sortAnnotationsForTray([...this.annotations()]).map((a) => a.id),
       moved: false,
     };
+  }
+
+  /**
+   * Synchronizes `customTrayOrder` with the visual (top-to-bottom, left-to-right) order
+   * of blocks on the Free Summary Board so "Mi orden" stays consistent across Tarjetas & Resumen.
+   */
+  private syncCustomTrayOrderFromSummaryPositions(overrideBaseIds?: string[]): void {
+    const visible = this.filteredTrayAnnotations();
+    if (visible.length === 0) return;
+    const posMap = this.summaryPositions();
+    const visibleSortedIds = [...visible]
+      .sort((a, b) => {
+        const pa = posMap[a.id];
+        const pb = posMap[b.id];
+        const ya = pa?.y ?? 0;
+        const yb = pb?.y ?? 0;
+        if (Math.abs(ya - yb) > 18) return ya - yb;
+        const xa = pa?.x ?? 0;
+        const xb = pb?.x ?? 0;
+        return xa - xb;
+      })
+      .map((a) => a.id);
+
+    const visibleSet = new Set(visibleSortedIds);
+    const fullIds = overrideBaseIds
+      ? [...overrideBaseIds]
+      : this.customTrayOrder().length > 0
+        ? [...this.customTrayOrder()]
+        : this.sortAnnotationsForTray([...this.annotations()]).map((a) => a.id);
+
+    // Ensure every current annotation is represented
+    for (const a of this.annotations()) {
+      if (!fullIds.includes(a.id)) fullIds.push(a.id);
+    }
+
+    let cursor = 0;
+    const merged = fullIds.map((id) =>
+      visibleSet.has(id) ? (visibleSortedIds[cursor++] ?? id) : id,
+    );
+    this.customTrayOrder.set(merged);
+    this.persistCustomTrayOrderForBlock(this.block.id, merged);
   }
 
   startResizingSummaryItem(event: MouseEvent, ann: TextAnnotation): void {
@@ -9241,11 +9297,15 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   private getAnnotationSortText(ann: TextAnnotation): string {
+    const notePlain = stripNoteFormatting(ann.noteText).replace(/\s+/g, ' ').trim();
+    const selectedPlain = (ann.selectedText ?? '').replace(/\s+/g, ' ').trim();
     const raw =
-      ann.annotationType === 'note'
-        ? stripNoteFormatting(ann.noteText).trim() || (ann.selectedText ?? '').trim()
-        : (ann.selectedText ?? '').trim() || stripNoteFormatting(ann.noteText).trim();
-    const cleaned = raw.replace(/^[\s"'«»“”‘’(\[•·\-–—]+/, '').trim();
+      this.trayViewMode() === 'summary'
+        ? notePlain || selectedPlain
+        : ann.annotationType === 'note'
+          ? notePlain || selectedPlain
+          : selectedPlain || notePlain;
+    const cleaned = raw.replace(/^[\s"'«»“”‘’¿¡:;.,!?()\[\]{}•·\-–—]+/, '').trim();
     return cleaned || raw;
   }
 
