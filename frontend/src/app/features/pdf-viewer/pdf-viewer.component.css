@@ -1070,6 +1070,34 @@
   pointer-events: none;
 }
 
+.pdf-page-stage.select-mode {
+  cursor: crosshair;
+  user-select: none;
+}
+
+.pdf-page-stage.select-mode .pdf-text-layer {
+  pointer-events: none;
+  user-select: none;
+}
+
+.pdf-marquee-box {
+  position: absolute;
+  border: 1.5px dashed var(--accent-primary);
+  background-color: rgba(37, 99, 235, 0.18);
+  border-radius: 3px;
+  pointer-events: none;
+  z-index: 25;
+}
+
+.marquee-selection-box {
+  position: fixed;
+  border: 1.5px dashed var(--accent-primary);
+  background-color: rgba(37, 99, 235, 0.16);
+  border-radius: 3px;
+  pointer-events: none;
+  z-index: 1150;
+}
+
 .floating-toolbar {
   position: absolute;
   z-index: 18;
@@ -1836,6 +1864,11 @@
   flex-direction: column;
   gap: 0.55rem;
   min-height: 0;
+}
+
+.tray-scroll-body.is-marquee-selecting {
+  user-select: none;
+  cursor: crosshair;
 }
 
 .tray-scroll-body.has-custom-height {

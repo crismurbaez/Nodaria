@@ -16,12 +16,17 @@ import {
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { firstValueFrom } from 'rxjs';
 import { LessonBlock, VideoInteractiveContent } from '../../core/models/block.model';
 import {
   CheckpointQuestionType,
   VideoCheckpoint,
 } from '../../core/models/checkpoint.model';
 import { LessonApiService } from '../../core/services/lesson-api.service';
+import {
+  UndoHistoryDisplayItem,
+  UndoSplitButtonComponent,
+} from '../../shared/undo-split-button/undo-split-button.component';
 import { CheckpointModalComponent } from './checkpoint-modal.component';
 import {
   extractYoutubeVideoId,
@@ -30,10 +35,14 @@ import {
   YTPlayerInstance,
 } from './youtube.util';
 
+type VideoUndoAction =
+  | { kind: 'create_checkpoint'; checkpoint: VideoCheckpoint; label: string }
+  | { kind: 'delete_checkpoint'; checkpoint: VideoCheckpoint; label: string };
+
 @Component({
   selector: 'app-youtube-player',
   standalone: true,
-  imports: [CommonModule, FormsModule, CheckpointModalComponent],
+  imports: [CommonModule, FormsModule, CheckpointModalComponent, UndoSplitButtonComponent],
   template: `
     <section class="yt-block card">
       <header class="yt-header">
@@ -82,13 +91,23 @@ import {
       <div class="cp-section no-print">
         <div class="cp-section-header">
           <h4>Pausas interactivas ({{ sortedCheckpoints().length }})</h4>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary"
-            (click)="toggleCreator()"
-          >
-            {{ showCreator() ? 'Cerrar formulario' : '+ Agregar pausa' }}
-          </button>
+          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+            <app-undo-split-button
+              [items]="undoDisplayItems()"
+              [busy]="undoBusy()"
+              tooltip="Deshacer último cambio en pausas del video"
+              (undoOne)="undoLastVideoAction()"
+              (undoItem)="undoVideoActionAt($event)"
+              (undoAll)="undoAllVideoActions()"
+            />
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              (click)="toggleCreator()"
+            >
+              {{ showCreator() ? 'Cerrar formulario' : '+ Agregar pausa' }}
+            </button>
+          </div>
         </div>
 
         @if (creatorError()) {
@@ -272,6 +291,15 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   readonly showCreator = signal(false);
   readonly creatorError = signal<string | null>(null);
   readonly savingCheckpoint = signal(false);
+  readonly undoStack = signal<VideoUndoAction[]>([]);
+  readonly undoBusy = signal(false);
+
+  readonly undoDisplayItems = computed<UndoHistoryDisplayItem[]>(() =>
+    this.undoStack().map((a) => ({
+      label: a.label,
+      detail: `${formatTimestamp(a.checkpoint.timestampSec)} · ${a.checkpoint.prompt.slice(0, 34)}`,
+    })),
+  );
   readonly newTimestampSec = signal(0);
   readonly newQuestionType = signal<CheckpointQuestionType>('multiple_choice');
   readonly newPrompt = signal('');
@@ -390,6 +418,11 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
           const nextList = [...this.checkpoints(), created];
           this.checkpoints.set(nextList);
           this.checkpointsChanged.emit(nextList);
+          this.pushVideoUndo({
+            kind: 'create_checkpoint',
+            checkpoint: JSON.parse(JSON.stringify(created)) as VideoCheckpoint,
+            label: 'agregar pausa interactiva',
+          });
           this.newPrompt.set('');
           this.newOptions.set(['', '']);
           this.newCorrectIndex.set(0);
@@ -406,6 +439,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   }
 
   deleteCheckpoint(cp: VideoCheckpoint): void {
+    const snapshot = JSON.parse(JSON.stringify(cp)) as VideoCheckpoint;
     this.lessonApi.deleteCheckpoint(cp.id).subscribe({
       next: () => {
         this.resolvedCheckpointIds.delete(cp.id);
@@ -413,11 +447,99 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
         const nextList = this.checkpoints().filter((item) => item.id !== cp.id);
         this.checkpoints.set(nextList);
         this.checkpointsChanged.emit(nextList);
+        this.pushVideoUndo({
+          kind: 'delete_checkpoint',
+          checkpoint: snapshot,
+          label: 'eliminar pausa interactiva',
+        });
       },
       error: () => {
         this.creatorError.set('No se pudo eliminar la pausa interactiva.');
       },
     });
+  }
+
+  private pushVideoUndo(action: VideoUndoAction): void {
+    const next = [...this.undoStack(), action];
+    if (next.length > 50) next.shift();
+    this.undoStack.set(next);
+  }
+
+  async undoLastVideoAction(): Promise<void> {
+    const len = this.undoStack().length;
+    if (len === 0) return;
+    await this.undoVideoActionAt(len - 1);
+  }
+
+  async undoAllVideoActions(): Promise<void> {
+    if (this.undoBusy() || this.undoStack().length === 0) return;
+    this.undoBusy.set(true);
+    this.creatorError.set(null);
+    try {
+      while (this.undoStack().length > 0) {
+        const stack = this.undoStack();
+        const action = stack[stack.length - 1];
+        this.undoStack.set(stack.slice(0, -1));
+        await this.executeVideoUndo(action);
+      }
+    } catch {
+      this.creatorError.set('No se pudieron deshacer todos los cambios de las pausas.');
+    } finally {
+      this.undoBusy.set(false);
+    }
+  }
+
+  async undoVideoActionAt(index: number): Promise<void> {
+    const stack = this.undoStack();
+    if (this.undoBusy() || index < 0 || index >= stack.length) return;
+    const action = stack[index];
+    this.undoStack.set(stack.filter((_, i) => i !== index));
+    this.undoBusy.set(true);
+    this.creatorError.set(null);
+    try {
+      await this.executeVideoUndo(action);
+    } catch {
+      this.creatorError.set('No se pudo deshacer el cambio seleccionado.');
+    } finally {
+      this.undoBusy.set(false);
+    }
+  }
+
+  private async executeVideoUndo(action: VideoUndoAction): Promise<void> {
+    if (action.kind === 'create_checkpoint') {
+      try {
+        await firstValueFrom(this.lessonApi.deleteCheckpoint(action.checkpoint.id));
+      } catch {
+        // Already deleted
+      }
+      this.resolvedCheckpointIds.delete(action.checkpoint.id);
+      this.resolvedVersion.update((v) => v + 1);
+      const nextList = this.checkpoints().filter((c) => c.id !== action.checkpoint.id);
+      this.checkpoints.set(nextList);
+      this.checkpointsChanged.emit(nextList);
+      return;
+    }
+
+    if (action.kind === 'delete_checkpoint') {
+      const cp = action.checkpoint;
+      const recreated = await firstValueFrom(
+        this.lessonApi.createCheckpoint(this.block.id, {
+          timestampSec: cp.timestampSec,
+          questionType: cp.questionType,
+          prompt: cp.prompt,
+          ...(cp.questionType === 'multiple_choice' && cp.options
+            ? { options: cp.options, correctOptionIndex: cp.correctOptionIndex ?? 0 }
+            : {}),
+          ...(cp.questionType === 'text_input'
+            ? { referenceAnswer: cp.referenceAnswer ?? null }
+            : {}),
+          explanation: cp.explanation ?? null,
+        }),
+      );
+      const nextList = [...this.checkpoints(), recreated];
+      this.checkpoints.set(nextList);
+      this.checkpointsChanged.emit(nextList);
+    }
   }
 
   openReviewModal(cp: VideoCheckpoint): void {

@@ -11,6 +11,7 @@ import {
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { firstValueFrom } from 'rxjs';
 import * as pdfjsLib from 'pdfjs-dist';
 import { TextAnnotation } from '../../core/models/annotation.model';
 import {
@@ -31,6 +32,10 @@ import {
 } from '../../core/services/pdf-storage.service';
 import { PdfViewPrefsService } from '../../core/services/pdf-view-prefs.service';
 import { WorkspaceStateService } from '../../core/services/workspace-state.service';
+import {
+  UndoHistoryDisplayItem,
+  UndoSplitButtonComponent,
+} from '../../shared/undo-split-button/undo-split-button.component';
 import { ConceptGraphComponent } from '../concept-graph/concept-graph.component';
 import { YoutubePlayerComponent } from '../interactive-video/youtube-player.component';
 import { extractYoutubeVideoId } from '../interactive-video/youtube.util';
@@ -38,6 +43,39 @@ import {
   NodeFromPdfRequest,
   PdfViewerComponent,
 } from '../pdf-viewer/pdf-viewer.component';
+
+type LessonLayoutUndoAction =
+  | { kind: 'rename_graph'; prevTitle: string; label: string; detail?: string }
+  | {
+      kind: 'rename_block';
+      blockId: string;
+      prevContent: LessonBlock['contentJson'];
+      label: string;
+      detail?: string;
+    }
+  | {
+      kind: 'resize_width';
+      key: string;
+      prevWidth: number | undefined;
+      label: string;
+      detail?: string;
+    }
+  | {
+      kind: 'resize_height';
+      key: string;
+      prevHeight: number | undefined;
+      label: string;
+      detail?: string;
+    }
+  | { kind: 'reorder_sections'; prevOrder: string[]; label: string; detail?: string }
+  | {
+      kind: 'reset_layout';
+      prevOrder: string[];
+      prevWidths: Record<string, number>;
+      prevHeights: Record<string, number>;
+      label: string;
+      detail?: string;
+    };
 
 @Component({
   selector: 'app-lesson-workspace',
@@ -48,6 +86,7 @@ import {
     PdfViewerComponent,
     ConceptGraphComponent,
     YoutubePlayerComponent,
+    UndoSplitButtonComponent,
   ],
   template: `
     <div class="workspace-shell">
@@ -162,16 +201,26 @@ import {
                 <p class="lesson-desc">{{ lesson.description }}</p>
               }
             </div>
-            @if (hasCustomLayout()) {
-              <button
-                type="button"
-                class="btn btn-sm no-print"
-                (click)="resetLessonLayout()"
-                title="Volver todas las secciones al tamaño y orden por defecto"
-              >
-                Restablecer diseño
-              </button>
-            }
+            <div class="lesson-header-actions no-print" style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+              <app-undo-split-button
+                [items]="layoutUndoDisplayItems()"
+                [busy]="layoutUndoBusy()"
+                tooltip="Deshacer último cambio de secciones o diseño"
+                (undoOne)="undoLastLayoutAction()"
+                (undoItem)="undoLayoutActionAt($event)"
+                (undoAll)="undoAllLayoutActions()"
+              />
+              @if (hasCustomLayout()) {
+                <button
+                  type="button"
+                  class="btn btn-sm no-print"
+                  (click)="resetLessonLayout()"
+                  title="Volver todas las secciones al tamaño y orden por defecto"
+                >
+                  Restablecer diseño
+                </button>
+              }
+            </div>
           </header>
 
           <!-- Add Block Inline Drawers (toggled from topbar "+ PDF local", "+ Video YouTube", "+ Texto") -->
@@ -664,11 +713,29 @@ export class LessonWorkspaceComponent implements OnInit {
   readonly jumpTargetPage = signal<number | null>(null);
   readonly jumpToken = signal(0);
   readonly graphRefreshToken = signal(0);
+  readonly layoutUndoStack = signal<LessonLayoutUndoAction[]>([]);
+  readonly layoutUndoBusy = signal(false);
+
+  readonly layoutUndoDisplayItems = computed<UndoHistoryDisplayItem[]>(() =>
+    this.layoutUndoStack().map((a) => ({ label: a.label, detail: a.detail })),
+  );
 
   private selectedPdfHandle: NodariaFileSystemFileHandle | null = null;
   private loadedLayoutLessonId: string | null = null;
-  private widthResizeState: { key: string; startX: number; origPct: number } | null = null;
-  private heightResizeState: { key: string; startY: number; origPx: number } | null = null;
+  private widthResizeState: {
+    key: string;
+    startX: number;
+    origPct: number;
+    prevSavedWidth: number | undefined;
+    moved: boolean;
+  } | null = null;
+  private heightResizeState: {
+    key: string;
+    startY: number;
+    origPx: number;
+    prevSavedHeight: number | undefined;
+    moved: boolean;
+  } | null = null;
 
   constructor() {
     effect(
@@ -676,6 +743,7 @@ export class LessonWorkspaceComponent implements OnInit {
         const lesson = this.workspace.activeLesson();
         if (lesson && lesson.id !== this.loadedLayoutLessonId) {
           this.loadedLayoutLessonId = lesson.id;
+          this.layoutUndoStack.set([]);
           this.loadLessonLayout(lesson.id);
         }
       },
@@ -699,6 +767,7 @@ export class LessonWorkspaceComponent implements OnInit {
     if (this.widthResizeState && this.sectionsBoardRef) {
       const boardW = this.sectionsBoardRef.nativeElement.clientWidth || 1000;
       const dx = event.clientX - this.widthResizeState.startX;
+      if (Math.abs(dx) > 3) this.widthResizeState.moved = true;
       const deltaPct = (dx / boardW) * 100;
       const nextPct = Math.round(Math.max(25, Math.min(100, this.widthResizeState.origPct + deltaPct)));
       this.sectionWidths.set({
@@ -710,6 +779,7 @@ export class LessonWorkspaceComponent implements OnInit {
 
     if (this.heightResizeState) {
       const dy = event.clientY - this.heightResizeState.startY;
+      if (Math.abs(dy) > 3) this.heightResizeState.moved = true;
       const nextPx = Math.round(Math.max(220, Math.min(1600, this.heightResizeState.origPx + dy)));
       this.sectionHeights.set({
         ...this.sectionHeights(),
@@ -721,6 +791,24 @@ export class LessonWorkspaceComponent implements OnInit {
   @HostListener('window:mouseup')
   onWindowMouseUp(): void {
     if (this.widthResizeState || this.heightResizeState) {
+      if (this.widthResizeState?.moved) {
+        this.pushLayoutUndo({
+          kind: 'resize_width',
+          key: this.widthResizeState.key,
+          prevWidth: this.widthResizeState.prevSavedWidth,
+          label: 'cambiar ancho de sección',
+          detail: this.getSectionDisplayTitle(this.widthResizeState.key),
+        });
+      }
+      if (this.heightResizeState?.moved) {
+        this.pushLayoutUndo({
+          kind: 'resize_height',
+          key: this.heightResizeState.key,
+          prevHeight: this.heightResizeState.prevSavedHeight,
+          label: 'cambiar alto de sección',
+          detail: this.getSectionDisplayTitle(this.heightResizeState.key),
+        });
+      }
       this.widthResizeState = null;
       this.heightResizeState = null;
       this.resizingSectionKey.set(null);
@@ -742,6 +830,15 @@ export class LessonWorkspaceComponent implements OnInit {
   }
 
   setSectionWidthPct(key: string, pct: number): void {
+    const prev = this.sectionWidths()[key];
+    if ((prev ?? 100) === pct) return;
+    this.pushLayoutUndo({
+      kind: 'resize_width',
+      key,
+      prevWidth: prev,
+      label: `cambiar ancho a ${pct}%`,
+      detail: this.getSectionDisplayTitle(key),
+    });
     this.sectionWidths.set({ ...this.sectionWidths(), [key]: pct });
     this.persistLessonLayout();
   }
@@ -755,6 +852,8 @@ export class LessonWorkspaceComponent implements OnInit {
       key,
       startX: event.clientX,
       origPct: this.getSectionWidthPct(key),
+      prevSavedWidth: this.sectionWidths()[key],
+      moved: false,
     };
   }
 
@@ -770,6 +869,8 @@ export class LessonWorkspaceComponent implements OnInit {
       key,
       startY: event.clientY,
       origPx: currentH,
+      prevSavedHeight: this.sectionHeights()[key],
+      moved: false,
     };
   }
 
@@ -850,6 +951,15 @@ export class LessonWorkspaceComponent implements OnInit {
     this.editingSectionKey.set(null);
 
     if (section.kind === 'graph') {
+      const prevTitle = this.graphSectionTitle();
+      if (prevTitle !== nextTitle) {
+        this.pushLayoutUndo({
+          kind: 'rename_graph',
+          prevTitle,
+          label: 'renombrar sección',
+          detail: nextTitle || 'Mapa de conceptos',
+        });
+      }
       this.graphSectionTitle.set(nextTitle);
       this.persistLessonLayout();
       return;
@@ -858,6 +968,7 @@ export class LessonWorkspaceComponent implements OnInit {
     const block = section.block;
     if (!block) return;
 
+    const prevContent = JSON.parse(JSON.stringify(block.contentJson)) as LessonBlock['contentJson'];
     const updatedContent = {
       ...(block.contentJson as unknown as Record<string, unknown>),
       title: nextTitle || null,
@@ -869,6 +980,13 @@ export class LessonWorkspaceComponent implements OnInit {
       })
       .subscribe({
         next: (updatedBlock) => {
+          this.pushLayoutUndo({
+            kind: 'rename_block',
+            blockId: block.id,
+            prevContent,
+            label: 'renombrar sección',
+            detail: nextTitle || section.title,
+          });
           const cur = this.workspace.activeLesson();
           if (cur) {
             this.workspace.setActiveLesson({
@@ -884,13 +1002,132 @@ export class LessonWorkspaceComponent implements OnInit {
   }
 
   resetLessonLayout(): void {
+    this.pushLayoutUndo({
+      kind: 'reset_layout',
+      prevOrder: [...this.sectionOrder()],
+      prevWidths: { ...this.sectionWidths() },
+      prevHeights: { ...this.sectionHeights() },
+      label: 'restablecer diseño de secciones',
+    });
     this.sectionOrder.set([]);
     this.sectionWidths.set({});
     this.sectionHeights.set({});
     this.persistLessonLayout();
   }
 
+  private getSectionDisplayTitle(key: string): string {
+    return this.orderedSections().find((s) => s.key === key)?.title ?? 'Sección';
+  }
+
+  private pushLayoutUndo(action: LessonLayoutUndoAction): void {
+    const next = [...this.layoutUndoStack(), action];
+    if (next.length > 50) next.shift();
+    this.layoutUndoStack.set(next);
+  }
+
+  async undoLastLayoutAction(): Promise<void> {
+    const len = this.layoutUndoStack().length;
+    if (len === 0) return;
+    await this.undoLayoutActionAt(len - 1);
+  }
+
+  async undoAllLayoutActions(): Promise<void> {
+    if (this.layoutUndoBusy() || this.layoutUndoStack().length === 0) return;
+    this.layoutUndoBusy.set(true);
+    try {
+      while (this.layoutUndoStack().length > 0) {
+        const stack = this.layoutUndoStack();
+        const action = stack[stack.length - 1];
+        this.layoutUndoStack.set(stack.slice(0, -1));
+        await this.executeLayoutUndo(action);
+      }
+    } catch {
+      this.workspace.errorBanner.set('No se pudieron deshacer todos los cambios de diseño.');
+    } finally {
+      this.layoutUndoBusy.set(false);
+    }
+  }
+
+  async undoLayoutActionAt(index: number): Promise<void> {
+    const stack = this.layoutUndoStack();
+    if (this.layoutUndoBusy() || index < 0 || index >= stack.length) return;
+    const action = stack[index];
+    this.layoutUndoStack.set(stack.filter((_, i) => i !== index));
+    this.layoutUndoBusy.set(true);
+    try {
+      await this.executeLayoutUndo(action);
+    } catch {
+      this.workspace.errorBanner.set('No se pudo deshacer el cambio de diseño seleccionado.');
+    } finally {
+      this.layoutUndoBusy.set(false);
+    }
+  }
+
+  private async executeLayoutUndo(action: LessonLayoutUndoAction): Promise<void> {
+    if (action.kind === 'rename_graph') {
+      this.graphSectionTitle.set(action.prevTitle);
+      this.persistLessonLayout();
+      return;
+    }
+
+    if (action.kind === 'rename_block') {
+      const updatedBlock = await firstValueFrom(
+        this.lessonApi.updateBlock(action.blockId, { contentJson: action.prevContent }),
+      );
+      const cur = this.workspace.activeLesson();
+      if (cur) {
+        this.workspace.setActiveLesson({
+          ...cur,
+          blocks: cur.blocks.map((b) => (b.id === updatedBlock.id ? updatedBlock : b)),
+        });
+      }
+      return;
+    }
+
+    if (action.kind === 'resize_width') {
+      const next = { ...this.sectionWidths() };
+      if (action.prevWidth === undefined) {
+        delete next[action.key];
+      } else {
+        next[action.key] = action.prevWidth;
+      }
+      this.sectionWidths.set(next);
+      this.persistLessonLayout();
+      return;
+    }
+
+    if (action.kind === 'resize_height') {
+      const next = { ...this.sectionHeights() };
+      if (action.prevHeight === undefined) {
+        delete next[action.key];
+      } else {
+        next[action.key] = action.prevHeight;
+      }
+      this.sectionHeights.set(next);
+      this.persistLessonLayout();
+      return;
+    }
+
+    if (action.kind === 'reorder_sections') {
+      this.sectionOrder.set(action.prevOrder);
+      this.persistLessonLayout();
+      return;
+    }
+
+    if (action.kind === 'reset_layout') {
+      this.sectionOrder.set(action.prevOrder);
+      this.sectionWidths.set(action.prevWidths);
+      this.sectionHeights.set(action.prevHeights);
+      this.persistLessonLayout();
+    }
+  }
+
   private applyNewSectionOrder(keys: string[]): void {
+    this.pushLayoutUndo({
+      kind: 'reorder_sections',
+      prevOrder: [...this.sectionOrder()],
+      label: 'reordenar secciones',
+    });
     this.sectionOrder.set(keys);
     this.persistLessonLayout();
 

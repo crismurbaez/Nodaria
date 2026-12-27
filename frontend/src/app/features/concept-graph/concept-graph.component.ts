@@ -39,6 +39,10 @@ import {
 } from '../../core/utils/note-format.util';
 import { KeepInViewportDirective } from '../../shared/directives/keep-in-viewport.directive';
 import { RichNoteEditorComponent } from '../../shared/rich-note-editor/rich-note-editor.component';
+import {
+  UndoHistoryDisplayItem,
+  UndoSplitButtonComponent,
+} from '../../shared/undo-split-button/undo-split-button.component';
 import { NodeFromPdfRequest } from '../pdf-viewer/pdf-viewer.component';
 
 interface RenderEdge {
@@ -120,7 +124,13 @@ type GraphUndoAction =
 @Component({
   selector: 'app-concept-graph',
   standalone: true,
-  imports: [CommonModule, FormsModule, KeepInViewportDirective, RichNoteEditorComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    KeepInViewportDirective,
+    RichNoteEditorComponent,
+    UndoSplitButtonComponent,
+  ],
   template: `
     <section #graphSection class="graph-panel card">
       <header class="graph-header no-print">
@@ -175,17 +185,14 @@ type GraphUndoAction =
             {{ showNodeOrigins() ? 'Ocultar orígenes' : 'Mostrar orígenes' }}
           </button>
 
-          @if (undoStack().length > 0) {
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="undoLastGraphAction()"
-              [disabled]="undoBusy()"
-              title="Deshacer último cambio en el mapa (Ctrl+Z)"
-            >
-              ↶ Deshacer ({{ undoStack().length }})
-            </button>
-          }
+          <app-undo-split-button
+            [items]="undoDisplayItems()"
+            [busy]="undoBusy()"
+            tooltip="Deshacer último cambio en el mapa (Ctrl+Z)"
+            (undoOne)="undoLastGraphAction()"
+            (undoItem)="undoGraphActionAt($event)"
+            (undoAll)="undoAllGraphActions()"
+          />
 
           <button
             type="button"
@@ -1069,6 +1076,13 @@ export class ConceptGraphComponent implements OnChanges {
   readonly saving = signal(false);
   readonly undoStack = signal<GraphUndoAction[]>([]);
   readonly undoBusy = signal(false);
+
+  readonly undoDisplayItems = computed<UndoHistoryDisplayItem[]>(() =>
+    this.undoStack().map((action) => ({
+      label: action.label,
+      detail: this.formatGraphUndoDetail(action),
+    })),
+  );
   readonly errorMessage = signal<string | null>(null);
 
   // Infinite Canvas Viewport state
@@ -2682,128 +2696,192 @@ export class ConceptGraphComponent implements OnChanges {
     this.studyLink.pushUndoOwner('graph');
   }
 
-  async undoLastGraphAction(): Promise<void> {
-    if (this.undoBusy() || this.undoStack().length === 0) return;
+  private formatGraphUndoDetail(action: GraphUndoAction): string | undefined {
+    if (action.kind === 'create_node') {
+      const n = this.nodes().find((item) => item.id === action.nodeId);
+      return n ? `«${this.truncate(n.label, 34)}»` : undefined;
+    }
+    if (action.kind === 'update_node') {
+      return `«${this.truncate(action.before.label, 34)}»`;
+    }
+    if (action.kind === 'delete_node') {
+      return `«${this.truncate(action.node.label, 34)}»`;
+    }
+    if (action.kind === 'update_edge') {
+      return action.before.relationLabel
+        ? `Conexión «${this.truncate(action.before.relationLabel, 30)}»`
+        : 'Conexión entre conceptos';
+    }
+    if (action.kind === 'delete_edge') {
+      return action.edge.relationLabel
+        ? `Conexión «${this.truncate(action.edge.relationLabel, 30)}»`
+        : 'Conexión entre conceptos';
+    }
+    return 'Conexión entre conceptos';
+  }
 
+  async undoLastGraphAction(): Promise<void> {
+    const len = this.undoStack().length;
+    if (len === 0) return;
+    await this.undoGraphActionAt(len - 1);
+  }
+
+  async undoAllGraphActions(): Promise<void> {
+    if (this.undoBusy() || this.undoStack().length === 0) return;
+    this.undoBusy.set(true);
+    this.errorMessage.set(null);
+
+    try {
+      while (this.undoStack().length > 0) {
+        const stack = this.undoStack();
+        const action = stack[stack.length - 1];
+        this.undoStack.set(stack.slice(0, -1));
+        this.studyLink.popUndoOwner('graph');
+        await this.executeSingleGraphUndo(action);
+      }
+    } catch {
+      this.errorMessage.set('No se pudieron deshacer todos los cambios del mapa.');
+    } finally {
+      this.undoBusy.set(false);
+    }
+  }
+
+  async undoGraphActionAt(index: number): Promise<void> {
     const stack = this.undoStack();
-    const action = stack[stack.length - 1];
-    this.undoStack.set(stack.slice(0, -1));
+    if (this.undoBusy() || index < 0 || index >= stack.length) return;
+
+    const action = stack[index];
+    this.undoStack.set(stack.filter((_, i) => i !== index));
     this.studyLink.popUndoOwner('graph');
     this.undoBusy.set(true);
     this.errorMessage.set(null);
 
     try {
-      if (action.kind === 'create_node') {
-        await firstValueFrom(this.graphApi.deleteNode(action.nodeId));
-        const nextNodes = this.nodes().filter((n) => n.id !== action.nodeId);
-        const nextEdges = this.edges().filter(
-          (e) => e.fromNodeId !== action.nodeId && e.toNodeId !== action.nodeId,
-        );
-        this.nodes.set(nextNodes);
-        this.edges.set(nextEdges);
-        this.studyLink.setGraphSnapshot(nextNodes, nextEdges);
-        return;
-      }
-
-      if (action.kind === 'update_node') {
-        const b = action.before;
-        const restored = await firstValueFrom(
-          this.graphApi.updateNode(b.id, {
-            label: b.label,
-            summary: b.summary,
-            posX: b.posX,
-            posY: b.posY,
-            styleJson: b.styleJson ?? null,
-          }),
-        );
-        const nextNodes = this.nodes().map((n) => (n.id === restored.id ? restored : n));
-        this.nodes.set(nextNodes);
-        this.studyLink.setGraphSnapshot(nextNodes, this.edges());
-        return;
-      }
-
-      if (action.kind === 'delete_node') {
-        const old = action.node;
-        const recreated = await firstValueFrom(
-          this.graphApi.createNode(this.lessonId, {
-            label: old.label,
-            summary: old.summary,
-            sourceBlockId: old.sourceBlockId,
-            sourceAnnotationId: old.sourceAnnotationId,
-            sourcePageNumber: old.sourcePageNumber,
-            sourcePdfFingerprint: old.sourcePdfFingerprint ?? null,
-            sourceRectsJson: old.sourceRectsJson ?? null,
-            styleJson: old.styleJson ?? null,
-            posX: old.posX,
-            posY: old.posY,
-          }),
-        );
-        const nextNodes = [...this.nodes(), recreated];
-        let nextEdges = [...this.edges()];
-
-        for (const e of action.edges) {
-          const fromId = e.fromNodeId === old.id ? recreated.id : e.fromNodeId;
-          const toId = e.toNodeId === old.id ? recreated.id : e.toNodeId;
-          if (nextNodes.some((n) => n.id === fromId) && nextNodes.some((n) => n.id === toId)) {
-            const recreatedEdge = await firstValueFrom(
-              this.graphApi.createEdge(this.lessonId, {
-                fromNodeId: fromId,
-                toNodeId: toId,
-                relationLabel: e.relationLabel,
-                styleJson: e.styleJson ?? null,
-              }),
-            );
-            nextEdges = [...nextEdges, recreatedEdge];
-          }
-        }
-        this.nodes.set(nextNodes);
-        this.edges.set(nextEdges);
-        this.studyLink.setGraphSnapshot(nextNodes, nextEdges);
-        return;
-      }
-
-      if (action.kind === 'create_edge') {
-        await firstValueFrom(this.graphApi.deleteEdge(action.edgeId));
-        const nextEdges = this.edges().filter((e) => e.id !== action.edgeId);
-        this.edges.set(nextEdges);
-        this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
-        return;
-      }
-
-      if (action.kind === 'update_edge') {
-        const b = action.before;
-        const restored = await firstValueFrom(
-          this.graphApi.updateEdge(b.id, {
-            fromNodeId: b.fromNodeId,
-            toNodeId: b.toNodeId,
-            relationLabel: b.relationLabel,
-            styleJson: b.styleJson ?? null,
-          }),
-        );
-        const nextEdges = this.edges().map((e) => (e.id === restored.id ? restored : e));
-        this.edges.set(nextEdges);
-        this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
-        return;
-      }
-
-      if (action.kind === 'delete_edge') {
-        const e = action.edge;
-        const recreated = await firstValueFrom(
-          this.graphApi.createEdge(this.lessonId, {
-            fromNodeId: e.fromNodeId,
-            toNodeId: e.toNodeId,
-            relationLabel: e.relationLabel,
-            styleJson: e.styleJson ?? null,
-          }),
-        );
-        const nextEdges = [...this.edges(), recreated];
-        this.edges.set(nextEdges);
-        this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
-      }
+      await this.executeSingleGraphUndo(action);
     } catch {
-      this.errorMessage.set('No se pudo deshacer el último cambio del mapa.');
+      this.errorMessage.set('No se pudo deshacer el cambio seleccionado del mapa.');
     } finally {
       this.undoBusy.set(false);
+    }
+  }
+
+  private async executeSingleGraphUndo(action: GraphUndoAction): Promise<void> {
+    if (action.kind === 'create_node') {
+      try {
+        await firstValueFrom(this.graphApi.deleteNode(action.nodeId));
+      } catch {
+        // Node may already have been deleted earlier
+      }
+      const nextNodes = this.nodes().filter((n) => n.id !== action.nodeId);
+      const nextEdges = this.edges().filter(
+        (e) => e.fromNodeId !== action.nodeId && e.toNodeId !== action.nodeId,
+      );
+      this.nodes.set(nextNodes);
+      this.edges.set(nextEdges);
+      this.studyLink.setGraphSnapshot(nextNodes, nextEdges);
+      return;
+    }
+
+    if (action.kind === 'update_node') {
+      const b = action.before;
+      if (!this.nodes().some((n) => n.id === b.id)) return;
+      const restored = await firstValueFrom(
+        this.graphApi.updateNode(b.id, {
+          label: b.label,
+          summary: b.summary,
+          posX: b.posX,
+          posY: b.posY,
+          styleJson: b.styleJson ?? null,
+        }),
+      );
+      const nextNodes = this.nodes().map((n) => (n.id === restored.id ? restored : n));
+      this.nodes.set(nextNodes);
+      this.studyLink.setGraphSnapshot(nextNodes, this.edges());
+      return;
+    }
+
+    if (action.kind === 'delete_node') {
+      const old = action.node;
+      const recreated = await firstValueFrom(
+        this.graphApi.createNode(this.lessonId, {
+          label: old.label,
+          summary: old.summary,
+          sourceBlockId: old.sourceBlockId,
+          sourceAnnotationId: old.sourceAnnotationId,
+          sourcePageNumber: old.sourcePageNumber,
+          sourcePdfFingerprint: old.sourcePdfFingerprint ?? null,
+          sourceRectsJson: old.sourceRectsJson ?? null,
+          styleJson: old.styleJson ?? null,
+          posX: old.posX,
+          posY: old.posY,
+        }),
+      );
+      const nextNodes = [...this.nodes(), recreated];
+      let nextEdges = [...this.edges()];
+
+      for (const e of action.edges) {
+        const fromId = e.fromNodeId === old.id ? recreated.id : e.fromNodeId;
+        const toId = e.toNodeId === old.id ? recreated.id : e.toNodeId;
+        if (nextNodes.some((n) => n.id === fromId) && nextNodes.some((n) => n.id === toId)) {
+          const recreatedEdge = await firstValueFrom(
+            this.graphApi.createEdge(this.lessonId, {
+              fromNodeId: fromId,
+              toNodeId: toId,
+              relationLabel: e.relationLabel,
+              styleJson: e.styleJson ?? null,
+            }),
+          );
+          nextEdges = [...nextEdges, recreatedEdge];
+        }
+      }
+      this.nodes.set(nextNodes);
+      this.edges.set(nextEdges);
+      this.studyLink.setGraphSnapshot(nextNodes, nextEdges);
+      return;
+    }
+
+    if (action.kind === 'create_edge') {
+      try {
+        await firstValueFrom(this.graphApi.deleteEdge(action.edgeId));
+      } catch {
+        // Edge may already have been deleted earlier
+      }
+      const nextEdges = this.edges().filter((e) => e.id !== action.edgeId);
+      this.edges.set(nextEdges);
+      this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+      return;
+    }
+
+    if (action.kind === 'update_edge') {
+      const b = action.before;
+      if (!this.edges().some((e) => e.id === b.id)) return;
+      const restored = await firstValueFrom(
+        this.graphApi.updateEdge(b.id, {
+          fromNodeId: b.fromNodeId,
+          toNodeId: b.toNodeId,
+          relationLabel: b.relationLabel,
+          styleJson: b.styleJson ?? null,
+        }),
+      );
+      const nextEdges = this.edges().map((e) => (e.id === restored.id ? restored : e));
+      this.edges.set(nextEdges);
+      this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+      return;
+    }
+
+    if (action.kind === 'delete_edge') {
+      const e = action.edge;
+      const recreated = await firstValueFrom(
+        this.graphApi.createEdge(this.lessonId, {
+          fromNodeId: e.fromNodeId,
+          toNodeId: e.toNodeId,
+          relationLabel: e.relationLabel,
+          styleJson: e.styleJson ?? null,
+        }),
+      );
+      const nextEdges = [...this.edges(), recreated];
+      this.edges.set(nextEdges);
+      this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
     }
   }
 
