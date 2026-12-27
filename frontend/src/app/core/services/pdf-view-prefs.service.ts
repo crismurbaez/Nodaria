@@ -15,6 +15,8 @@ export interface SavedPdfViewPrefs {
   trayViewMode?: 'cards' | 'summary';
   showTrayMetadata?: boolean;
   summaryFontSize?: 'sm' | 'md' | 'lg';
+  summaryFreeLayout?: boolean;
+  summaryPositions?: Record<string, { x: number; y: number; w?: number; h?: number }>;
   cardSizes?: Record<string, { w: number; h: number }>;
   updatedAt: number;
 }

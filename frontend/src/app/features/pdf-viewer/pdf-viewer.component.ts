@@ -72,7 +72,12 @@ type PdfUndoAction =
   | { kind: 'create'; annotation: TextAnnotation; label: string }
   | { kind: 'update'; before: TextAnnotation; label: string }
   | { kind: 'batch_update'; beforeList: TextAnnotation[]; label: string }
-  | { kind: 'delete'; deleted: TextAnnotation[]; prevDeletedUids: string[]; label: string };
+  | { kind: 'delete'; deleted: TextAnnotation[]; prevDeletedUids: string[]; label: string }
+  | {
+      kind: 'summary_layout';
+      prevPositions: Record<string, { x: number; y: number; w?: number; h?: number }>;
+      label: string;
+    };
 
 interface SummaryParagraph {
   id: string;
@@ -1474,6 +1479,27 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               </button>
 
               @if (trayViewMode() === 'summary') {
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="summaryFreeLayout()"
+                  (click)="toggleSummaryFreeLayout()"
+                  title="Activa la ubicación libre para arrastrar cualquier texto del resumen a cualquier lado y cambiar su tamaño"
+                >
+                  {{ summaryFreeLayout() ? '✋ Ubicación libre activa' : '✋ Mover libremente' }}
+                </button>
+
+                @if (summaryFreeLayout()) {
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    (click)="resetSummaryFreePositions()"
+                    title="Reacomodar todos los textos del resumen en el orden del PDF"
+                  >
+                    Restablecer ubicación
+                  </button>
+                }
+
                 <div class="control-group" role="group" aria-label="Tamaño de texto del resumen">
                   <button
                     type="button"
@@ -1827,8 +1853,98 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 <strong>+ Texto libre</strong>.
               </p>
             } @else if (trayViewMode() === 'summary') {
+              @if (summaryFreeLayout()) {
+                <!-- Freeform Summary Canvas: drag any text (or multi-selection!) to ANY (x, y) & resize freely -->
+                <div
+                  #summaryFreeBoard
+                  class="summary-free-board"
+                  [class.font-sm]="summaryFontSize() === 'sm'"
+                  [class.font-lg]="summaryFontSize() === 'lg'"
+                  [style.minHeight.px]="summaryFreeBoardHeight()"
+                  (click)="clearTraySelection()"
+                >
+                  @for (ann of filteredTrayAnnotations(); track ann.id) {
+                    @let sPos = getSummaryItemPos(ann, $index);
+                    <div
+                      class="summary-free-item"
+                      [attr.data-summary-id]="ann.id"
+                      [class.is-highlight]="ann.annotationType === 'highlight'"
+                      [class.is-underline]="ann.annotationType === 'underline'"
+                      [class.is-note-span]="ann.annotationType === 'note'"
+                      [class.is-selected]="selectedTrayIds().has(ann.id) || selectedAnnotationId() === ann.id"
+                      [class.is-related]="isAnnotationRelated(ann.id)"
+                      [class.is-dragging]="draggingSummaryId() === ann.id"
+                      [style.left.px]="sPos.x"
+                      [style.top.px]="sPos.y"
+                      [style.width.px]="sPos.w ?? null"
+                      [style.minHeight.px]="sPos.h ?? null"
+                      [style.--ann-color]="ann.colorHex"
+                      [style.--underline-color]="resolveUnderlineColor(ann.colorHex)"
+                      (mousedown)="editingAnnotationId() !== ann.id ? startDraggingSummaryItem($event, ann) : $event.stopPropagation()"
+                      (click)="onSummaryFreeItemClick($event, ann)"
+                      (dblclick)="onTrayItemDblClick($event, ann)"
+                      (contextmenu)="onTrayItemContextMenu($event, ann)"
+                    >
+                      @if (editingAnnotationId() === ann.id) {
+                        <div class="summary-inline-edit" (click)="$event.stopPropagation()" (mousedown)="$event.stopPropagation()">
+                          <app-rich-note-editor
+                            [value]="editingNoteText()"
+                            [fontSize]="editingNoteFormat().fontSize || 'md'"
+                            placeholder="Editar texto…"
+                            (valueChange)="editingNoteText.set($event)"
+                            (fontSizeChange)="setEditingFontSize($event)"
+                            (commit)="saveEditedAnnotation(ann)"
+                            (cancel)="cancelEditAnnotation()"
+                          />
+                          <div class="ann-item-actions">
+                            <button
+                              type="button"
+                              class="btn btn-sm btn-primary"
+                              (click)="saveEditedAnnotation(ann)"
+                            >
+                              Guardar
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              (click)="cancelEditAnnotation()"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </div>
+                      } @else {
+                        <span class="summary-free-grip no-print" title="Arrastra para mover a cualquier lado">⋮⋮</span>
+                        @if (showTrayMetadata()) {
+                          <span class="summary-inline-meta">
+                            <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
+                            <span>{{ formatAnnotationKind(ann) }}</span>
+                            @if (ann.pageNumber) {
+                              <span>· p. {{ ann.pageNumber }}</span>
+                            }
+                          </span>
+                        }
+                        @if (ann.noteText) {
+                          <span class="summary-text-body" [innerHTML]="formatNoteHtml(ann.noteText)"></span>
+                        } @else if (ann.selectedText) {
+                          <span class="summary-text-body">{{ ann.selectedText }}</span>
+                        } @else {
+                          <span class="summary-text-body is-muted">(Selección visual en pág. {{ ann.pageNumber }})</span>
+                        }
+                        <div
+                          class="summary-free-resize-handle no-print"
+                          title="Arrastra para cambiar el tamaño de este bloque"
+                          (mousedown)="startResizingSummaryItem($event, ann)"
+                          (click)="$event.stopPropagation()"
+                        ></div>
+                      }
+                    </div>
+                  }
+                </div>
+              } @else {
               <!-- Continuous Summary Reading View mirroring PDF reading order & paragraph breaks -->
               <div
+                #summaryFlowSheet
                 class="summary-flow-sheet"
                 [class.font-sm]="summaryFontSize() === 'sm'"
                 [class.font-lg]="summaryFontSize() === 'lg'"
@@ -1868,6 +1984,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       } @else {
                         <span
                           class="summary-span"
+                          [attr.data-flow-id]="ann.id"
                           [class.is-highlight]="ann.annotationType === 'highlight'"
                           [class.is-underline]="ann.annotationType === 'underline'"
                           [class.is-note-span]="ann.annotationType === 'note'"
@@ -1908,6 +2025,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   </div>
                 }
               </div>
+              }
             } @else {
               <div class="annotation-grid" (click)="clearTraySelection()">
                 @if (trayScope() === 'visible' && activeGroupFilter() === '__all__') {
@@ -2105,6 +2223,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   @ViewChild('canvasScroll') canvasScrollRef?: ElementRef<HTMLDivElement>;
   @ViewChild('pagesHost') pagesHostRef?: ElementRef<HTMLDivElement>;
   @ViewChild('fallbackFileInput') fallbackFileInputRef?: ElementRef<HTMLInputElement>;
+  @ViewChild('summaryFlowSheet') summaryFlowSheetRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('summaryFreeBoard') summaryFreeBoardRef?: ElementRef<HTMLDivElement>;
 
   readonly palette = [
     '#FEF08A',
@@ -2158,6 +2278,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly trayViewMode = signal<TrayViewMode>(this.readTrayViewModePref());
   readonly showTrayMetadata = signal<boolean>(this.readShowTrayMetadataPref());
   readonly summaryFontSize = signal<'sm' | 'md' | 'lg'>('md');
+  readonly summaryFreeLayout = signal(false);
+  readonly summaryPositions = signal<Record<string, { x: number; y: number; w?: number; h?: number }>>({});
+  readonly draggingSummaryId = signal<string | null>(null);
   readonly customTrayOrder = signal<string[]>([]);
   readonly cardSizes = signal<Record<string, { w: number; h: number }>>({});
   readonly trayRenderLimit = signal(60);
@@ -2466,6 +2589,18 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     return this.filteredTrayAnnotations().filter((a) => ids.has(a.id));
   });
 
+  readonly summaryFreeBoardHeight = computed<number>(() => {
+    const items = this.filteredTrayAnnotations();
+    const posMap = this.summaryPositions();
+    let maxY = 380;
+    items.forEach((ann, idx) => {
+      const p = posMap[ann.id] ?? this.defaultSummaryPos(idx);
+      const bottom = p.y + (p.h ?? 74) + 80;
+      if (bottom > maxY) maxY = bottom;
+    });
+    return Math.max(420, Math.round(maxY));
+  });
+
   readonly remainingTrayCount = computed<number>(() =>
     Math.max(0, this.filteredTrayAnnotations().length - this.trayRenderLimit()),
   );
@@ -2526,6 +2661,24 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     origHeightNorm: number;
     moved: boolean;
   } | null = null;
+  private summaryDragState: {
+    primaryId: string;
+    startClientX: number;
+    startClientY: number;
+    items: Array<{ id: string; origX: number; origY: number }>;
+    prevSnapshot: Record<string, { x: number; y: number; w?: number; h?: number }>;
+    moved: boolean;
+  } | null = null;
+  private summaryResizeState: {
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origW: number;
+    origH: number;
+    prevSnapshot: Record<string, { x: number; y: number; w?: number; h?: number }>;
+    moved: boolean;
+  } | null = null;
+  private suppressNextSummaryClick = false;
   private autoImportedPages = new Set<number>();
   private scannedDocumentPages = new Set<number>();
   private scanRunId = 0;
@@ -2700,6 +2853,52 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   @HostListener('window:mousemove', ['$event'])
   onWindowMouseMove(event: MouseEvent): void {
+    // 0. Dragging or Resizing a text block anywhere on the Free Summary Board
+    if (this.summaryDragState) {
+      const drag = this.summaryDragState;
+      const dx = event.clientX - drag.startClientX;
+      const dy = event.clientY - drag.startClientY;
+      if (Math.hypot(dx, dy) > 3) {
+        drag.moved = true;
+      }
+      if (!drag.moved) return;
+
+      const boardW = this.summaryFreeBoardRef?.nativeElement.clientWidth ?? 900;
+      const nextMap = { ...this.summaryPositions() };
+      for (const item of drag.items) {
+        const existing = nextMap[item.id] ?? { x: item.origX, y: item.origY };
+        const maxX = Math.max(20, boardW - (existing.w ?? 120));
+        nextMap[item.id] = {
+          ...existing,
+          x: Math.round(Math.max(8, Math.min(maxX, item.origX + dx))),
+          y: Math.round(Math.max(8, item.origY + dy)),
+        };
+      }
+      this.summaryPositions.set(nextMap);
+      return;
+    }
+
+    if (this.summaryResizeState) {
+      const rz = this.summaryResizeState;
+      const dx = event.clientX - rz.startClientX;
+      const dy = event.clientY - rz.startClientY;
+      if (Math.hypot(dx, dy) > 2) {
+        rz.moved = true;
+      }
+      if (!rz.moved) return;
+
+      const boardW = this.summaryFreeBoardRef?.nativeElement.clientWidth ?? 900;
+      const existing = this.summaryPositions()[rz.id] ?? { x: 16, y: 16 };
+      const maxW = Math.max(160, boardW - existing.x - 12);
+      const nextW = Math.round(Math.max(120, Math.min(maxW, rz.origW + dx)));
+      const nextH = Math.round(Math.max(36, Math.min(900, rz.origH + dy)));
+      this.summaryPositions.set({
+        ...this.summaryPositions(),
+        [rz.id]: { ...existing, w: nextW, h: nextH },
+      });
+      return;
+    }
+
     // 1. Resizing a Free Text box on the PDF
     if (this.freeTextResizeState) {
       const rz = this.freeTextResizeState;
@@ -2818,6 +3017,40 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   @HostListener('window:mouseup')
   onWindowMouseUp(): void {
+    if (this.summaryDragState) {
+      const drag = this.summaryDragState;
+      this.summaryDragState = null;
+      this.draggingSummaryId.set(null);
+      if (drag.moved) {
+        this.suppressNextSummaryClick = true;
+        setTimeout(() => (this.suppressNextSummaryClick = false), 50);
+        this.pushPdfUndo({
+          kind: 'summary_layout',
+          prevPositions: drag.prevSnapshot,
+          label: 'ubicación en resumen',
+        });
+        this.saveCurrentViewPrefs();
+      }
+      return;
+    }
+
+    if (this.summaryResizeState) {
+      const rz = this.summaryResizeState;
+      this.summaryResizeState = null;
+      this.draggingSummaryId.set(null);
+      if (rz.moved) {
+        this.suppressNextSummaryClick = true;
+        setTimeout(() => (this.suppressNextSummaryClick = false), 50);
+        this.pushPdfUndo({
+          kind: 'summary_layout',
+          prevPositions: rz.prevSnapshot,
+          label: 'tamaño en resumen',
+        });
+        this.saveCurrentViewPrefs();
+      }
+      return;
+    }
+
     if (this.freeTextResizeState) {
       const rz = this.freeTextResizeState;
       this.freeTextResizeState = null;
@@ -3033,6 +3266,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           }
           if (savedPrefs.summaryFontSize) {
             this.summaryFontSize.set(savedPrefs.summaryFontSize);
+          }
+          if (typeof savedPrefs.summaryFreeLayout === 'boolean') {
+            this.summaryFreeLayout.set(savedPrefs.summaryFreeLayout);
+          }
+          if (savedPrefs.summaryPositions && typeof savedPrefs.summaryPositions === 'object') {
+            this.summaryPositions.set(savedPrefs.summaryPositions);
           }
           if (savedPrefs.cardSizes && typeof savedPrefs.cardSizes === 'object') {
             this.cardSizes.set(savedPrefs.cardSizes);
@@ -4076,6 +4315,150 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   setSummaryFontSize(size: 'sm' | 'md' | 'lg'): void {
     this.summaryFontSize.set(size);
     this.saveCurrentViewPrefs();
+  }
+
+  toggleSummaryFreeLayout(): void {
+    const next = !this.summaryFreeLayout();
+    if (next) {
+      this.seedSummaryFreePositionsFromFlow(false);
+    }
+    this.summaryFreeLayout.set(next);
+    this.saveCurrentViewPrefs();
+  }
+
+  resetSummaryFreePositions(): void {
+    const prev = JSON.parse(JSON.stringify(this.summaryPositions())) as Record<
+      string,
+      { x: number; y: number; w?: number; h?: number }
+    >;
+    this.pushPdfUndo({
+      kind: 'summary_layout',
+      prevPositions: prev,
+      label: 'restablecer ubicación del resumen',
+    });
+    this.seedSummaryFreePositionsFromFlow(true);
+    this.saveCurrentViewPrefs();
+  }
+
+  getSummaryItemPos(
+    ann: TextAnnotation,
+    index: number,
+  ): { x: number; y: number; w?: number; h?: number } {
+    return this.summaryPositions()[ann.id] ?? this.defaultSummaryPos(index);
+  }
+
+  private defaultSummaryPos(index: number): { x: number; y: number; w?: number; h?: number } {
+    return {
+      x: 16,
+      y: 16 + index * 64,
+    };
+  }
+
+  private seedSummaryFreePositionsFromFlow(overwriteAll: boolean): void {
+    const existing = overwriteAll ? {} : { ...this.summaryPositions() };
+    const flowEl = this.summaryFlowSheetRef?.nativeElement;
+    const items = this.filteredTrayAnnotations();
+
+    if (flowEl && !overwriteAll) {
+      const flowRect = flowEl.getBoundingClientRect();
+      for (const ann of items) {
+        if (existing[ann.id]) continue;
+        const span = flowEl.querySelector<HTMLElement>(`[data-flow-id="${ann.id}"]`);
+        if (span) {
+          const r = span.getBoundingClientRect();
+          existing[ann.id] = {
+            x: Math.max(8, Math.round(r.left - flowRect.left)),
+            y: Math.max(8, Math.round(r.top - flowRect.top)),
+            w: Math.max(150, Math.min(Math.round(flowRect.width - 24), Math.round(r.width + 26))),
+          };
+        }
+      }
+    }
+
+    // Fallback/reset layout mirroring PDF paragraph flow cleanly
+    let curY = 16;
+    const paragraphs = this.summaryParagraphs();
+    for (const para of paragraphs) {
+      let curX = 16;
+      for (const ann of para.items) {
+        if (!existing[ann.id]) {
+          const textLen = (ann.selectedText ?? stripNoteFormatting(ann.noteText)).length;
+          const estW = Math.max(170, Math.min(560, Math.round(textLen * 7.2 + 52)));
+          const boardW = this.summaryFreeBoardRef?.nativeElement.clientWidth || 860;
+          if (curX + estW > boardW - 16 && curX > 16) {
+            curX = 16;
+            curY += 56;
+          }
+          existing[ann.id] = { x: curX, y: curY, w: estW };
+          curX += estW + 12;
+        }
+      }
+      curY += 62;
+    }
+
+    this.summaryPositions.set(existing);
+  }
+
+  onSummaryFreeItemClick(event: MouseEvent, ann: TextAnnotation): void {
+    if (this.suppressNextSummaryClick) {
+      event.stopPropagation();
+      return;
+    }
+    this.onTrayItemClick(event, ann);
+  }
+
+  startDraggingSummaryItem(event: MouseEvent, ann: TextAnnotation): void {
+    if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
+    event.stopPropagation();
+
+    const list = this.filteredTrayAnnotations();
+    const curSel = this.selectedTrayIds();
+    const idsToMove =
+      curSel.size > 1 && curSel.has(ann.id) ? Array.from(curSel) : [ann.id];
+
+    const posMap = this.summaryPositions();
+    const items = idsToMove.map((id) => {
+      const idx = list.findIndex((a) => a.id === id);
+      const p = posMap[id] ?? this.defaultSummaryPos(Math.max(0, idx));
+      return { id, origX: p.x, origY: p.y };
+    });
+
+    this.draggingSummaryId.set(ann.id);
+    this.summaryDragState = {
+      primaryId: ann.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      items,
+      prevSnapshot: JSON.parse(JSON.stringify(posMap)),
+      moved: false,
+    };
+  }
+
+  startResizingSummaryItem(event: MouseEvent, ann: TextAnnotation): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const itemEl = (event.currentTarget as HTMLElement).closest('.summary-free-item') as HTMLElement | null;
+    if (!itemEl) return;
+
+    const posMap = this.summaryPositions();
+    const idx = this.filteredTrayAnnotations().findIndex((a) => a.id === ann.id);
+    if (!posMap[ann.id]) {
+      const def = this.defaultSummaryPos(Math.max(0, idx));
+      this.summaryPositions.set({ ...posMap, [ann.id]: def });
+    }
+
+    this.draggingSummaryId.set(ann.id);
+    this.summaryResizeState = {
+      id: ann.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origW: itemEl.offsetWidth,
+      origH: itemEl.offsetHeight,
+      prevSnapshot: JSON.parse(JSON.stringify(this.summaryPositions())),
+      moved: false,
+    };
   }
 
   loadMoreTrayItems(): void {
@@ -5509,6 +5892,13 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.errorMessage.set(null);
 
     try {
+      if (action.kind === 'summary_layout') {
+        this.summaryPositions.set(action.prevPositions);
+        this.saveCurrentViewPrefs();
+        this.infoMessage.set(`Se deshizo: ${action.label}.`);
+        return;
+      }
+
       if (action.kind === 'create') {
         const ann = action.annotation;
         if (!ann.id.startsWith('local-')) {
@@ -5720,6 +6110,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       trayViewMode: this.trayViewMode(),
       showTrayMetadata: this.showTrayMetadata(),
       summaryFontSize: this.summaryFontSize(),
+      summaryFreeLayout: this.summaryFreeLayout(),
+      summaryPositions: this.summaryPositions(),
       cardSizes: this.cardSizes(),
     });
   }

@@ -1131,6 +1131,109 @@
   color: var(--text-secondary);
 }
 
+.summary-free-board {
+  position: relative;
+  width: 100%;
+  min-height: 420px;
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface);
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border: 1px solid var(--border-color);
+  line-height: 1.6;
+  font-size: 0.94rem;
+  color: var(--text-primary);
+  overflow: auto;
+}
+
+.summary-free-board.font-sm {
+  font-size: 0.83rem;
+}
+
+.summary-free-board.font-lg {
+  font-size: 1.08rem;
+}
+
+.summary-free-item {
+  position: absolute;
+  min-width: 120px;
+  max-width: calc(100% - 20px);
+  padding: 0.35rem 0.6rem 0.35rem 1.25rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  cursor: grab;
+  user-select: none;
+  transition: box-shadow 0.12s ease, border-color 0.12s ease;
+}
+
+.summary-free-item.is-highlight {
+  background-color: color-mix(in srgb, var(--ann-color, #fef08a) 38%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--ann-color, #fef08a) 75%, var(--border-color));
+}
+
+.summary-free-item.is-underline {
+  border-bottom: 3px solid var(--underline-color, var(--accent-primary));
+}
+
+.summary-free-item.is-note-span {
+  background-color: var(--bg-subtle);
+  border-left: 3px solid var(--accent-primary);
+}
+
+.summary-free-item.is-selected {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+  z-index: 6;
+}
+
+.summary-free-item.is-related {
+  outline: 2px solid var(--accent-emerald);
+  outline-offset: 1px;
+}
+
+.summary-free-item.is-dragging {
+  cursor: grabbing;
+  opacity: 0.94;
+  box-shadow: var(--shadow-lg);
+  z-index: 15;
+}
+
+.summary-free-grip {
+  position: absolute;
+  left: 0.32rem;
+  top: 0.38rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.summary-free-item:hover .summary-free-grip {
+  opacity: 1;
+}
+
+.summary-free-resize-handle {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background-color: var(--accent-primary);
+  border: 2px solid #ffffff;
+  cursor: nwse-resize;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.summary-free-item:hover .summary-free-resize-handle,
+.summary-free-item.is-selected .summary-free-resize-handle {
+  opacity: 1;
+}
+
 .summary-flow-sheet {
   padding: 1rem 1.15rem;
   border-radius: var(--radius-md);
