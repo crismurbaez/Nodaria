@@ -15,7 +15,7 @@ Este documento cierra la especificación del **MVP Core (Fase 1)** de **Nodaria*
 - [ ] Crear una lección con `title`, `bookTitle`, `chapterOrder` y `description`.
 - [ ] Agregar un bloque `rich_text` y un bloque `video_interactive` (con URL `watch?v=`, `youtu.be/` y ID directo).
 - [ ] Reordenar las secciones de la lección (arrastrando desde `⋮⋮` o usando `← / →`), colocar dos secciones lado a lado (`50%` / `50%` o redimensionando el borde derecho e inferior), recargar la página (`F5`) y confirmar que el orden y tamaños persisten; comprobar que **`Restablecer diseño`** vuelve a la vista estándar.
-- [ ] Editar el título/texto de un bloque y verificar que los cambios se guarden.
+- [ ] Cambiar el nombre de una sección PDF, video, texto y del mapa de conceptos (doble clic sobre el nombre o botón `✎`), recargar la página (`F5`) y verificar que los nuevos nombres se conservan.
 - [ ] Eliminar una lección de prueba y confirmar que sus bloques, *checkpoints* y anotaciones se borran en cascada sin errores.
 
 ### 2.2 Reproductor de YouTube y Pausas (HU-02 y HU-03)

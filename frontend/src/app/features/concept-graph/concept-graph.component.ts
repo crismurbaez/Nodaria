@@ -125,7 +125,7 @@ type GraphUndoAction =
       <header class="graph-header no-print">
         <div class="graph-title-wrap">
           <span class="badge badge-emerald">Red Conceptual</span>
-          <h3>Mapa de conceptos</h3>
+          <h3>{{ sectionTitle }}</h3>
           <span class="graph-counts">{{ nodes().length }} conceptos · {{ edges().length }} conexiones</span>
         </div>
 
@@ -998,6 +998,7 @@ export class ConceptGraphComponent implements OnChanges {
   readonly studyLink = inject(StudyLinkService);
 
   @Input({ required: true }) lessonId!: string;
+  @Input() sectionTitle = 'Mapa de conceptos';
   @Input() pendingNodeDraft: NodeFromPdfRequest | null = null;
   @Input() refreshToken = 0;
 

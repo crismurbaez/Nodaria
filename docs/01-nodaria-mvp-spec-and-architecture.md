@@ -41,7 +41,7 @@ Este documento define el **MVP Core (Fase 1)** de **Nodaria**, una aplicación w
 - **Criterios de aceptación:**
   - Puedo crear una lección con `title`, `description` opcional, `book_title` opcional (para agrupar capítulos de un mismo libro) y `chapter_order` opcional.
   - Puedo extraer el `youtubeVideoId` desde una URL estándar de YouTube (`watch?v=`, `youtu.be/`, `embed/`) o ID directo.
-  - Puedo agregar bloques `rich_text` (texto plano o con párrafos/formato básico), `video_interactive` y `pdf_document`, mover cualquier sección (incluyendo el mapa de conceptos) a cualquier posición mediante arrastre o botones `← / →`, cambiar su ancho y alto libremente (o usar preajustes 100%, 66%, 50%, 33% para colocar secciones lado a lado) y persistir el orden de bloques en PostgreSQL y las medidas del diseño localmente.
+  - Puedo agregar bloques `rich_text` (texto plano o con párrafos/formato básico), `video_interactive` y `pdf_document`, **cambiar el nombre de cualquier sección** (incluyendo el mapa de conceptos) con doble clic o desde el botón `✎`, mover cualquier sección a cualquier posición mediante arrastre o botones `← / →`, cambiar su ancho y alto libremente (o usar preajustes 100%, 66%, 50%, 33% para colocar secciones lado a lado) y persistir títulos y orden de bloques en PostgreSQL y las medidas del diseño localmente.
 
 ### HU-02: Configurar pausas interactivas (*checkpoints*) en un video
 - **Historia:** Como usuario de Nodaria, quiero definir preguntas en segundos exactos de un video de YouTube para detener la reproducción y responder.

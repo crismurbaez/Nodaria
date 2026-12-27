@@ -348,7 +348,7 @@ import {
               >
                 <div
                   class="block-bar no-print"
-                  draggable="true"
+                  [attr.draggable]="editingSectionKey() !== section.key"
                   (dragstart)="onSectionDragStart($event, section.key)"
                   (dragend)="onSectionDragEnd()"
                 >
@@ -356,9 +356,54 @@ import {
                     <span class="section-drag-grip" title="Arrastra esta barra para mover la sección donde quieras">
                       ⋮⋮
                     </span>
-                    <span class="block-order">
-                      #{{ $index + 1 }} · {{ section.title }}
-                    </span>
+                    <span class="block-order-num">#{{ $index + 1 }} ·</span>
+                    @if (editingSectionKey() === section.key) {
+                      <form
+                        class="section-rename-form"
+                        (ngSubmit)="saveSectionRename(section)"
+                        (click)="$event.stopPropagation()"
+                        (mousedown)="$event.stopPropagation()"
+                      >
+                        <input
+                          type="text"
+                          class="input section-rename-input"
+                          name="sectionRename"
+                          [ngModel]="editingSectionTitle()"
+                          (ngModelChange)="editingSectionTitle.set($event)"
+                          (keydown.escape)="cancelSectionRename()"
+                          placeholder="Nombre de la sección…"
+                          autofocus
+                        />
+                        <button type="submit" class="mini-size-btn active" title="Guardar nombre">
+                          ✓
+                        </button>
+                        <button
+                          type="button"
+                          class="mini-size-btn"
+                          (click)="cancelSectionRename()"
+                          title="Cancelar"
+                        >
+                          ✕
+                        </button>
+                      </form>
+                    } @else {
+                      <span
+                        class="block-order"
+                        (dblclick)="startSectionRename(section)"
+                        title="Haz doble clic o pulsa ✎ para cambiar el nombre de esta sección"
+                      >
+                        {{ section.title }}
+                      </span>
+                      <button
+                        type="button"
+                        class="section-rename-btn"
+                        (click)="startSectionRename(section)"
+                        title="Cambiar nombre de la sección"
+                        aria-label="Cambiar nombre de la sección"
+                      >
+                        ✎
+                      </button>
+                    }
                   </div>
 
                   <div class="block-bar-right">
@@ -441,6 +486,7 @@ import {
                   @if (section.kind === 'graph') {
                     <app-concept-graph
                       [lessonId]="lesson.id"
+                      [sectionTitle]="graphSectionTitle() || 'Mapa de conceptos'"
                       [pendingNodeDraft]="pendingNodeDraft()"
                       [refreshToken]="graphRefreshToken()"
                       (draftConsumed)="pendingNodeDraft.set(null)"
@@ -515,6 +561,9 @@ export class LessonWorkspaceComponent implements OnInit {
   readonly sectionOrder = signal<string[]>([]);
   readonly sectionWidths = signal<Record<string, number>>({});
   readonly sectionHeights = signal<Record<string, number>>({});
+  readonly graphSectionTitle = signal<string>('');
+  readonly editingSectionKey = signal<string | null>(null);
+  readonly editingSectionTitle = signal<string>('');
   readonly draggingSectionKey = signal<string | null>(null);
   readonly dragOverSectionKey = signal<string | null>(null);
   readonly resizingSectionKey = signal<string | null>(null);
@@ -526,16 +575,19 @@ export class LessonWorkspaceComponent implements OnInit {
     if (!lesson) return [];
 
     const items: Array<{ key: string; kind: 'block' | 'graph'; title: string; block?: LessonBlock }> =
-      lesson.blocks.map((b) => ({
-        key: `block:${b.id}`,
-        kind: 'block',
-        title: this.formatBlockType(b.type),
-        block: b,
-      }));
+      lesson.blocks.map((b) => {
+        const customTitle = ((b.contentJson as { title?: string }).title ?? '').trim();
+        return {
+          key: `block:${b.id}`,
+          kind: 'block',
+          title: customTitle || this.formatBlockType(b.type),
+          block: b,
+        };
+      });
     items.push({
       key: 'section:graph',
       kind: 'graph',
-      title: 'Mapa de conceptos',
+      title: this.graphSectionTitle().trim() || 'Mapa de conceptos',
     });
 
     const savedOrder = this.sectionOrder();
@@ -728,6 +780,64 @@ export class LessonWorkspaceComponent implements OnInit {
     this.applyNewSectionOrder(keys);
   }
 
+  startSectionRename(section: {
+    key: string;
+    kind: 'block' | 'graph';
+    title: string;
+    block?: LessonBlock;
+  }): void {
+    this.editingSectionKey.set(section.key);
+    this.editingSectionTitle.set(section.title);
+  }
+
+  cancelSectionRename(): void {
+    this.editingSectionKey.set(null);
+    this.editingSectionTitle.set('');
+  }
+
+  saveSectionRename(section: {
+    key: string;
+    kind: 'block' | 'graph';
+    title: string;
+    block?: LessonBlock;
+  }): void {
+    const nextTitle = this.editingSectionTitle().trim();
+    this.editingSectionKey.set(null);
+
+    if (section.kind === 'graph') {
+      this.graphSectionTitle.set(nextTitle);
+      this.persistLessonLayout();
+      return;
+    }
+
+    const block = section.block;
+    if (!block) return;
+
+    const updatedContent = {
+      ...(block.contentJson as unknown as Record<string, unknown>),
+      title: nextTitle || null,
+    };
+
+    this.lessonApi
+      .updateBlock(block.id, {
+        contentJson: updatedContent as unknown as LessonBlock['contentJson'],
+      })
+      .subscribe({
+        next: (updatedBlock) => {
+          const cur = this.workspace.activeLesson();
+          if (cur) {
+            this.workspace.setActiveLesson({
+              ...cur,
+              blocks: cur.blocks.map((b) => (b.id === updatedBlock.id ? updatedBlock : b)),
+            });
+          }
+        },
+        error: () => {
+          this.workspace.errorBanner.set('No se pudo cambiar el nombre de la sección.');
+        },
+      });
+  }
+
   resetLessonLayout(): void {
     this.sectionOrder.set([]);
     this.sectionWidths.set({});
@@ -764,20 +874,24 @@ export class LessonWorkspaceComponent implements OnInit {
         this.sectionOrder.set([]);
         this.sectionWidths.set({});
         this.sectionHeights.set({});
+        this.graphSectionTitle.set('');
         return;
       }
       const parsed = JSON.parse(raw) as {
         order?: string[];
         widths?: Record<string, number>;
         heights?: Record<string, number>;
+        graphTitle?: string;
       };
       this.sectionOrder.set(Array.isArray(parsed.order) ? parsed.order : []);
       this.sectionWidths.set(parsed.widths && typeof parsed.widths === 'object' ? parsed.widths : {});
       this.sectionHeights.set(parsed.heights && typeof parsed.heights === 'object' ? parsed.heights : {});
+      this.graphSectionTitle.set(typeof parsed.graphTitle === 'string' ? parsed.graphTitle : '');
     } catch {
       this.sectionOrder.set([]);
       this.sectionWidths.set({});
       this.sectionHeights.set({});
+      this.graphSectionTitle.set('');
     }
   }
 
@@ -791,6 +905,7 @@ export class LessonWorkspaceComponent implements OnInit {
           order: this.sectionOrder(),
           widths: this.sectionWidths(),
           heights: this.sectionHeights(),
+          graphTitle: this.graphSectionTitle(),
         }),
       );
     } catch {

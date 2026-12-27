@@ -36,8 +36,9 @@ Una **lección** puede representar un capítulo de un libro, una clase o un tema
 2. Haz clic sobre cualquier lección para abrirla.
 3. Para borrar una lección completa y todo su contenido, pulsa la **`×`** a la derecha de su nombre y confirma la acción.
 
-### Mover, redimensionar y colocar secciones lado a lado
-Cada sección dentro de tu lección (documentos PDF, videos de YouTube, textos de estudio y el propio **Mapa de conceptos**) se puede acomodar libremente según cómo prefieras estudiar:
+### Cambiar nombre, mover, redimensionar y colocar secciones lado a lado
+Cada sección dentro de tu lección (documentos PDF, videos de YouTube, textos de estudio y el propio **Mapa de conceptos**) se puede personalizar y acomodar libremente según cómo prefieras estudiar:
+- **Cambiar el nombre de cualquier sección:** haz **doble clic** sobre el nombre en la barra superior de la sección o pulsa el botón **`✎`**, escribe el nuevo nombre y pulsa **`Enter`** (o **`✓`**) para guardarlo.
 - **Mover cualquier sección donde quieras:** arrastra desde el ícono **`⋮⋮`** en la barra superior de una sección y suéltala sobre otra para cambiar su ubicación (también puedes usar los botones **`←`** y **`→`**).
 - **Colocar secciones lado a lado:** usa los botones rápidos de ancho en la cabecera de cada sección (**`100%`**, **`66%`**, **`50%`** o **`33%`**) para poner, por ejemplo, tu documento PDF a un lado (`50%` o `66%`) y el mapa de conceptos o un video al costado (`50%` o `33%`).
 - **Cambiar el tamaño con total libertad:** arrastra el borde derecho de una sección para ajustar su ancho exacto, o arrastra la pequeña barra en su borde inferior para definir la altura que necesites.
