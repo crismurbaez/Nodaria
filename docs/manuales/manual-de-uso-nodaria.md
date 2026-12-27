@@ -11,7 +11,7 @@
 
 Al abrir Nodaria verás cuatro zonas principales:
 
-1. **Barra superior fija:** concentra todas las acciones generales de la aplicación (`Lecciones`, `+ Nueva lección`, `+ PDF local`, `+ Video YouTube`, `+ Texto`, `⚙ Ajustes PDF`, control para mostrar la mascota si la ocultaste y el selector de `Modo oscuro / Modo claro`). En pantallas pequeñas se agrupa bajo el botón **`☰ Acciones`**.
+1. **Barra superior fija:** concentra todas las acciones generales de la aplicación (`Lecciones`, `+ Nueva lección`, `+ PDF local`, `+ Video YouTube`, `+ Texto`, indicador de estado de guardado/sincronización, `⚙ Ajustes`, control para mostrar la mascota si la ocultaste y el selector de `Modo oscuro / Modo claro`). En pantallas pequeñas se agrupa bajo el botón **`☰ Acciones`**.
 2. **Área principal de estudio:** ocupa todo el ancho disponible de la pantalla para que puedas leer tus documentos PDF, ver videos y repasar textos con comodidad.
 3. **Mapa de conceptos (Red Conceptual):** se ubica debajo de tu material de estudio para que puedas organizar las ideas importantes de la lección y saltar directamente a las páginas del PDF vinculadas.
 4. **Mascota motivadora:** aparece de forma discreta en la esquina inferior derecha para acompañarte con mensajes breves (puedes silenciarla u ocultarla cuando prefieras).
@@ -152,7 +152,7 @@ Algunos libros escaneados o documentos PDF antiguos tienen daños internos en su
 - Si tu navegador permite elegir ubicación al guardar, Nodaria guarda la copia nueva (`<nombre>-reparado.pdf`) y la **conecta automáticamente** a tu lección manteniendo tus nodos conceptuales y la página donde estabas; en otros navegadores descarga la copia reparada para que luego pulses **`Revincular archivo`**.
 
 ### Configurar `⚙ Ajustes PDF`
-Pulsa **`⚙ Ajustes PDF`** en la barra superior para personalizar tres opciones explicadas paso a paso:
+Pulsa **`⚙ Ajustes`** en la barra superior (pestaña **`Documentos PDF`**) para personalizar tres opciones explicadas paso a paso:
 1. **Cómo guardar tus anotaciones y resaltados en el archivo PDF:**
    - *Guardar sobre el mismo archivo PDF (al pulsar "Guardar en PDF" / `Ctrl+S`)* — disponible en navegadores que admiten guardado directo.
    - *No modificar el archivo original; descargar una copia al exportar* — mantiene intacto el archivo original y descarga una versión actualizada cuando la necesites.
@@ -162,6 +162,15 @@ Pulsa **`⚙ Ajustes PDF`** en la barra superior para personalizar tres opciones
 3. **Dónde conservar tus anotaciones y resaltados:**
    - *Guardar en Nodaria y también poder sincronizar con el PDF* *(recomendado)*: guarda al instante y te permite consultar tus apuntes aunque no tengas el PDF abierto.
    - *Guardar anotaciones solo dentro del archivo PDF*: recuerda pulsar **Guardar en PDF** o **Exportar copia PDF** antes de cerrar; en Nodaria se guardan solo los nodos conceptuales y la última página leída.
+
+### Almacenamiento local, sincronización y respaldo portátil
+Pulsa el indicador de estado en la barra superior (por ejemplo **`Guardado`**, **`Pendiente`** o **`Solo local`**) o ve a **`⚙ Ajustes`** → pestaña **`Almacenamiento y sincronización`**:
+- **Modo de guardado:**
+  - *Guardar en este equipo y sincronizar en segundo plano* *(recomendado)*: tus cambios se guardan al instante en este equipo para que puedas seguir estudiando incluso sin conexión y se agrupan antes de sincronizarse para evitar tráfico innecesario.
+  - *Solo en este equipo (sin conexión remota)*: todo permanece únicamente en tu dispositivo sin enviar nada a internet.
+- **Qué lecciones sincronizar:** puedes elegir entre **Sincronizar todo automáticamente** o **Elegir manualmente qué lecciones sincronizar** marcando con casillas las lecciones que desees mantener sincronizadas.
+- **Documentos PDF en la nube:** te permite dejar elegida tu preferencia (*todos automáticamente*, *elegir manualmente* o *solo en este equipo*) para la próxima etapa de sincronización en la nube.
+- **Respaldo portátil:** usa **`Exportar respaldo completo`** para descargar una copia de seguridad con todas tus lecciones, anotaciones y mapas conceptuales, e **`Importar respaldo`** para cargarla en otro equipo.
 
 ---
 

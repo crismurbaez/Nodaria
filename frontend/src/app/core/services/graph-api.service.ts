@@ -1,7 +1,5 @@
-import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
-import { environment } from '../../../environments/environment';
 import {
   ConceptEdge,
   ConceptNode,
@@ -11,37 +9,37 @@ import {
   UpdateEdgePayload,
   UpdateNodePayload,
 } from '../models/graph.model';
+import { HybridStorageRepository } from '../storage/hybrid-storage.repository';
 
 @Injectable({ providedIn: 'root' })
 export class GraphApiService {
-  private readonly http = inject(HttpClient);
-  private readonly apiUrl = environment.apiUrl;
+  private readonly storage = inject(HybridStorageRepository);
 
   getLessonGraph(lessonId: string): Observable<LessonGraph> {
-    return this.http.get<LessonGraph>(`${this.apiUrl}/lessons/${lessonId}/graph`);
+    return this.storage.getLessonGraph(lessonId);
   }
 
   createNode(lessonId: string, payload: CreateNodePayload): Observable<ConceptNode> {
-    return this.http.post<ConceptNode>(`${this.apiUrl}/lessons/${lessonId}/nodes`, payload);
+    return this.storage.createNode(lessonId, payload);
   }
 
   updateNode(nodeId: string, payload: UpdateNodePayload): Observable<ConceptNode> {
-    return this.http.patch<ConceptNode>(`${this.apiUrl}/nodes/${nodeId}`, payload);
+    return this.storage.updateNode(nodeId, payload);
   }
 
   deleteNode(nodeId: string): Observable<void> {
-    return this.http.delete<void>(`${this.apiUrl}/nodes/${nodeId}`);
+    return this.storage.deleteNode(nodeId);
   }
 
   createEdge(lessonId: string, payload: CreateEdgePayload): Observable<ConceptEdge> {
-    return this.http.post<ConceptEdge>(`${this.apiUrl}/lessons/${lessonId}/edges`, payload);
+    return this.storage.createEdge(lessonId, payload);
   }
 
   updateEdge(edgeId: string, payload: UpdateEdgePayload): Observable<ConceptEdge> {
-    return this.http.patch<ConceptEdge>(`${this.apiUrl}/edges/${edgeId}`, payload);
+    return this.storage.updateEdge(edgeId, payload);
   }
 
   deleteEdge(edgeId: string): Observable<void> {
-    return this.http.delete<void>(`${this.apiUrl}/edges/${edgeId}`);
+    return this.storage.deleteEdge(edgeId);
   }
 }

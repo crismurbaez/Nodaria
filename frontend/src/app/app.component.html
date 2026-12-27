@@ -124,11 +124,24 @@
       <div class="topbar-group topbar-utilities">
         <button
           type="button"
-          class="btn btn-sm"
-          (click)="openSettings()"
-          title="Configurar cómo se leen y guardan las anotaciones y resaltados en PDF"
+          class="btn btn-sm sync-pill-btn"
+          [class.is-ok]="storage.syncState().status === 'idle'"
+          [class.is-syncing]="storage.syncState().status === 'syncing'"
+          [class.is-pending]="storage.syncState().status === 'pending' || storage.syncState().status === 'offline' || storage.syncState().status === 'error'"
+          (click)="openSettings('sync')"
+          title="Ver estado de guardado, sincronización y respaldo portátil"
         >
-          ⚙ Ajustes PDF
+          <span class="sync-dot" aria-hidden="true"></span>
+          {{ syncPillLabel() }}
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-sm"
+          (click)="openSettings('pdf')"
+          title="Configurar documentos PDF, almacenamiento y sincronización"
+        >
+          ⚙ Ajustes
         </button>
 
         @if (mascotService.mode() === 'hidden') {
@@ -163,7 +176,10 @@
   </main>
 
   @if (showPdfSettings()) {
-    <app-pdf-settings-modal (close)="showPdfSettings.set(false)" />
+    <app-pdf-settings-modal
+      [initialTab]="settingsInitialTab()"
+      (close)="showPdfSettings.set(false)"
+    />
   }
 
   <app-nodaria-dialog />

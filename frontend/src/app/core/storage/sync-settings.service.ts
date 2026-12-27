@@ -1,0 +1,134 @@
+import { Injectable, signal } from '@angular/core';
+import {
+  PdfCloudSyncPolicy,
+  StorageMode,
+  SyncSelectionMode,
+  SyncUserSettings,
+} from './nodaria-storage.repository';
+
+const SYNC_SETTINGS_KEY = 'nodaria_sync_settings_v1';
+
+@Injectable({ providedIn: 'root' })
+export class SyncSettingsService {
+  readonly settings = signal<SyncUserSettings>(this.loadInitial());
+
+  updateSettings(patch: Partial<SyncUserSettings>): void {
+    const next: SyncUserSettings = {
+      ...this.settings(),
+      ...patch,
+    };
+    this.settings.set(next);
+    this.persist(next);
+  }
+
+  setStorageMode(storageMode: StorageMode): void {
+    this.updateSettings({ storageMode });
+  }
+
+  setSyncSelectionMode(syncSelectionMode: SyncSelectionMode): void {
+    this.updateSettings({ syncSelectionMode });
+  }
+
+  setPdfSyncPolicy(pdfSyncPolicy: PdfCloudSyncPolicy): void {
+    this.updateSettings({ pdfSyncPolicy });
+  }
+
+  shouldSyncLesson(lessonId: string | null | undefined): boolean {
+    const s = this.settings();
+    if (s.storageMode === 'local_only') {
+      return false;
+    }
+    if (s.syncSelectionMode === 'auto_all' || !lessonId) {
+      return true;
+    }
+    return s.selectedLessonIds.includes(lessonId);
+  }
+
+  toggleLessonSync(lessonId: string): void {
+    const cur = this.settings().selectedLessonIds;
+    const exists = cur.includes(lessonId);
+    const nextIds = exists ? cur.filter((id) => id !== lessonId) : [...cur, lessonId];
+    this.updateSettings({ selectedLessonIds: nextIds });
+  }
+
+  ensureLessonIncludedIfAuto(lessonId: string): void {
+    const s = this.settings();
+    if (s.syncSelectionMode === 'auto_all' && !s.selectedLessonIds.includes(lessonId)) {
+      this.updateSettings({ selectedLessonIds: [...s.selectedLessonIds, lessonId] });
+    }
+  }
+
+  selectAllLessonsForSync(lessonIds: string[]): void {
+    this.updateSettings({ selectedLessonIds: Array.from(new Set(lessonIds)) });
+  }
+
+  clearAllLessonsForSync(): void {
+    this.updateSettings({ selectedLessonIds: [] });
+  }
+
+  shouldSyncPdf(pdfKey: string | null | undefined): boolean {
+    const s = this.settings();
+    if (s.storageMode === 'local_only' || s.pdfSyncPolicy === 'never' || !pdfKey) {
+      return false;
+    }
+    if (s.pdfSyncPolicy === 'auto_all') {
+      return true;
+    }
+    return s.selectedPdfKeys.includes(pdfKey);
+  }
+
+  togglePdfSync(pdfKey: string): void {
+    const cur = this.settings().selectedPdfKeys;
+    const exists = cur.includes(pdfKey);
+    const nextKeys = exists ? cur.filter((k) => k !== pdfKey) : [...cur, pdfKey];
+    this.updateSettings({ selectedPdfKeys: nextKeys });
+  }
+
+  private loadInitial(): SyncUserSettings {
+    const defaults: SyncUserSettings = {
+      storageMode: 'cloud_sync',
+      syncSelectionMode: 'auto_all',
+      selectedLessonIds: [],
+      pdfSyncPolicy: 'selective',
+      selectedPdfKeys: [],
+      batchDelayMs: 1800,
+    };
+
+    try {
+      const raw = localStorage.getItem(SYNC_SETTINGS_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw) as Partial<SyncUserSettings>;
+      return {
+        storageMode: parsed.storageMode === 'local_only' ? 'local_only' : 'cloud_sync',
+        syncSelectionMode:
+          parsed.syncSelectionMode === 'selective' ? 'selective' : 'auto_all',
+        selectedLessonIds: Array.isArray(parsed.selectedLessonIds)
+          ? parsed.selectedLessonIds.filter((x): x is string => typeof x === 'string')
+          : [],
+        pdfSyncPolicy:
+          parsed.pdfSyncPolicy === 'auto_all' ||
+          parsed.pdfSyncPolicy === 'selective' ||
+          parsed.pdfSyncPolicy === 'never'
+            ? parsed.pdfSyncPolicy
+            : defaults.pdfSyncPolicy,
+        selectedPdfKeys: Array.isArray(parsed.selectedPdfKeys)
+          ? parsed.selectedPdfKeys.filter((x): x is string => typeof x === 'string')
+          : [],
+        batchDelayMs:
+          typeof parsed.batchDelayMs === 'number' && parsed.batchDelayMs >= 300
+            ? Math.min(10000, parsed.batchDelayMs)
+            : defaults.batchDelayMs,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  private persist(value: SyncUserSettings): void {
+    try {
+      localStorage.setItem(SYNC_SETTINGS_KEY, JSON.stringify(value));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}

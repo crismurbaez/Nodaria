@@ -10,10 +10,14 @@ import {
   AddBlockMode,
   WorkspaceStateService,
 } from './core/services/workspace-state.service';
+import { HybridStorageRepository } from './core/storage/hybrid-storage.repository';
 import { KeepInViewportDirective } from './shared/directives/keep-in-viewport.directive';
 import { MascotWidgetComponent } from './shared/mascot-widget/mascot-widget.component';
 import { NodariaDialogComponent } from './shared/nodaria-dialog/nodaria-dialog.component';
-import { PdfSettingsModalComponent } from './shared/pdf-settings-modal/pdf-settings-modal.component';
+import {
+  PdfSettingsModalComponent,
+  SettingsTab,
+} from './shared/pdf-settings-modal/pdf-settings-modal.component';
 
 @Component({
   selector: 'app-root',
@@ -34,10 +38,12 @@ export class AppComponent {
   readonly themeService = inject(ThemeService);
   readonly mascotService = inject(MascotService);
   readonly workspace = inject(WorkspaceStateService);
+  readonly storage = inject(HybridStorageRepository);
   private readonly lessonApi = inject(LessonApiService);
   private readonly dialog = inject(NodariaDialogService);
 
   readonly showPdfSettings = signal(false);
+  readonly settingsInitialTab = signal<SettingsTab>('pdf');
   readonly showLessonsMenu = signal(false);
   readonly mobileMenuOpen = signal(false);
 
@@ -71,10 +77,21 @@ export class AppComponent {
     this.mobileMenuOpen.set(false);
   }
 
-  openSettings(): void {
+  openSettings(tab: SettingsTab = 'pdf'): void {
+    this.settingsInitialTab.set(tab);
     this.showPdfSettings.set(true);
     this.showLessonsMenu.set(false);
     this.mobileMenuOpen.set(false);
+  }
+
+  syncPillLabel(): string {
+    const st = this.storage.syncState();
+    if (st.status === 'local_only') return 'Solo local';
+    if (st.status === 'syncing') return 'Sincronizando…';
+    if (st.status === 'offline') return 'Sin conexión';
+    if (st.pendingCount > 0) return `Pendiente (${st.pendingCount})`;
+    if (st.status === 'error') return 'Reintentar sync';
+    return 'Guardado';
   }
 
   async deleteLessonFromMenu(item: LessonSummary, event: Event): Promise<void> {

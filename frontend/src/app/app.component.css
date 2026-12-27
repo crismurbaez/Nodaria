@@ -168,6 +168,33 @@
   padding: 0.85rem 1.15rem 4rem;
 }
 
+.sync-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+}
+
+.sync-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.sync-pill-btn.is-ok .sync-dot {
+  background-color: var(--accent-emerald);
+}
+
+.sync-pill-btn.is-syncing .sync-dot {
+  background-color: var(--accent-primary);
+}
+
+.sync-pill-btn.is-pending .sync-dot {
+  background-color: #d97706;
+}
+
 @media (max-width: 1024px) {
   .topbar {
     flex-direction: column;

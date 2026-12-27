@@ -1,10 +1,30 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, inject, Output } from '@angular/core';
+import {
+  Component,
+  EventEmitter,
+  inject,
+  Input,
+  OnChanges,
+  Output,
+  signal,
+  SimpleChanges,
+} from '@angular/core';
 import {
   PdfSettingsService,
   PdfStoragePolicy,
   PdfWriteMode,
 } from '../../core/services/pdf-settings.service';
+import { WorkspaceStateService } from '../../core/services/workspace-state.service';
+import { HybridStorageRepository } from '../../core/storage/hybrid-storage.repository';
+import {
+  NodariaBackupBundle,
+  PdfCloudSyncPolicy,
+  StorageMode,
+  SyncSelectionMode,
+} from '../../core/storage/nodaria-storage.repository';
+import { SyncSettingsService } from '../../core/storage/sync-settings.service';
+
+export type SettingsTab = 'pdf' | 'sync';
 
 @Component({
   selector: 'app-pdf-settings-modal',
@@ -21,10 +41,10 @@ import {
       <div class="settings-card card" (click)="$event.stopPropagation()">
         <header class="settings-header">
           <div>
-            <h2 id="pdf-settings-title">Ajustes de documentos PDF</h2>
+            <h2 id="pdf-settings-title">Ajustes de Nodaria</h2>
             <p class="settings-subtitle">
-              Elige cómo Nodaria lee y guarda tus anotaciones, resaltados y subrayados en archivos
-              PDF.
+              Configura cómo se guardan tus anotaciones en PDF y cómo se almacenan y sincronizan tus
+              lecciones.
             </p>
           </div>
           <button
@@ -37,189 +57,500 @@ import {
           </button>
         </header>
 
-        <!-- Plain-language browser capability summary (no browser brand names) -->
-        <div
-          class="browser-banner"
-          [class.supports-direct]="pdfSettings.supportsDirectFileAccess"
-        >
-          <div class="browser-badge-row">
-            <span
-              class="badge"
-              [class.badge-emerald]="pdfSettings.supportsDirectFileAccess"
-              [class.badge-primary]="!pdfSettings.supportsDirectFileAccess"
-            >
-              {{
-                pdfSettings.supportsDirectFileAccess
-                  ? 'Guardado directo disponible en este navegador'
-                  : 'Modo copia descargable en este navegador'
-              }}
-            </span>
-          </div>
-          <p>{{ pdfSettings.browserSummary() }}</p>
+        <div class="settings-tabs" role="tablist" aria-label="Secciones de ajustes">
+          <button
+            type="button"
+            class="settings-tab-btn"
+            role="tab"
+            [class.active]="activeTab() === 'pdf'"
+            [attr.aria-selected]="activeTab() === 'pdf'"
+            (click)="activeTab.set('pdf')"
+          >
+            Documentos PDF
+          </button>
+          <button
+            type="button"
+            class="settings-tab-btn"
+            role="tab"
+            [class.active]="activeTab() === 'sync'"
+            [attr.aria-selected]="activeTab() === 'sync'"
+            (click)="activeTab.set('sync')"
+          >
+            Almacenamiento y sincronización
+          </button>
         </div>
 
-        <!-- Setting 1: Write mode -->
-        <section class="setting-group">
-          <h3>1. Cómo guardar tus anotaciones y resaltados en el archivo PDF</h3>
-          <div class="option-cards">
-            <label
-              class="option-card"
-              [class.selected]="pdfSettings.effectiveWriteMode() === 'direct_manual'"
-              [class.disabled]="!pdfSettings.supportsDirectFileAccess"
-            >
-              <input
-                type="radio"
-                name="writeMode"
-                [checked]="pdfSettings.effectiveWriteMode() === 'direct_manual'"
-                [disabled]="!pdfSettings.supportsDirectFileAccess"
-                (change)="setWriteMode('direct_manual')"
-              />
-              <div class="option-content">
-                <div class="option-title">
-                  <strong>Guardar sobre el mismo archivo PDF (al pulsar "Guardar en PDF")</strong>
-                  @if (pdfSettings.supportsDirectFileAccess) {
+        @if (activeTab() === 'pdf') {
+          <!-- Plain-language browser capability summary (no browser brand names) -->
+          <div
+            class="browser-banner"
+            [class.supports-direct]="pdfSettings.supportsDirectFileAccess"
+          >
+            <div class="browser-badge-row">
+              <span
+                class="badge"
+                [class.badge-emerald]="pdfSettings.supportsDirectFileAccess"
+                [class.badge-primary]="!pdfSettings.supportsDirectFileAccess"
+              >
+                {{
+                  pdfSettings.supportsDirectFileAccess
+                    ? 'Guardado directo disponible en este navegador'
+                    : 'Modo copia descargable en este navegador'
+                }}
+              </span>
+            </div>
+            <p>{{ pdfSettings.browserSummary() }}</p>
+          </div>
+
+          <!-- Setting 1: Write mode -->
+          <section class="setting-group">
+            <h3>1. Cómo guardar tus anotaciones y resaltados en el archivo PDF</h3>
+            <div class="option-cards">
+              <label
+                class="option-card"
+                [class.selected]="pdfSettings.effectiveWriteMode() === 'direct_manual'"
+                [class.disabled]="!pdfSettings.supportsDirectFileAccess"
+              >
+                <input
+                  type="radio"
+                  name="writeMode"
+                  [checked]="pdfSettings.effectiveWriteMode() === 'direct_manual'"
+                  [disabled]="!pdfSettings.supportsDirectFileAccess"
+                  (change)="setWriteMode('direct_manual')"
+                />
+                <div class="option-content">
+                  <div class="option-title">
+                    <strong>Guardar sobre el mismo archivo PDF (al pulsar "Guardar en PDF")</strong>
+                    @if (pdfSettings.supportsDirectFileAccess) {
+                      <span class="badge badge-emerald">Recomendado</span>
+                    } @else {
+                      <span class="badge">No disponible en este navegador</span>
+                    }
+                  </div>
+                  <p>
+                    Tus anotaciones y resaltados se aplican al instante mientras estudias. Cuando
+                    pulses <strong>Guardar en PDF</strong> (o <code>Ctrl+S</code>), los cambios se
+                    escriben directamente en tu archivo original sin crear copias repetidas. Así
+                    podrás abrir el mismo documento en otros lectores de PDF y ver todo igual.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                class="option-card"
+                [class.selected]="pdfSettings.effectiveWriteMode() === 'copy_download'"
+              >
+                <input
+                  type="radio"
+                  name="writeMode"
+                  [checked]="pdfSettings.effectiveWriteMode() === 'copy_download'"
+                  (change)="setWriteMode('copy_download')"
+                />
+                <div class="option-content">
+                  <div class="option-title">
+                    <strong>No modificar el archivo original; descargar una copia al exportar</strong>
+                    @if (!pdfSettings.supportsDirectFileAccess) {
+                      <span class="badge badge-emerald">Activo en este navegador</span>
+                    }
+                  </div>
+                  <p>
+                    Tu documento original queda intacto. Cuando quieras ver tus anotaciones,
+                    resaltados y subrayados en otros lectores de PDF, pulsa
+                    <strong>Exportar copia PDF</strong> y se descargará una versión actualizada.
+                  </p>
+                </div>
+              </label>
+            </div>
+          </section>
+
+          <!-- Setting 2: External annotations reading -->
+          <section class="setting-group">
+            <h3>2. Anotaciones y resaltados hechos en otros lectores de PDF</h3>
+            <div class="option-cards">
+              <label
+                class="option-card"
+                [class.selected]="pdfSettings.settings().autoImportExternal"
+              >
+                <input
+                  type="radio"
+                  name="autoImportExternal"
+                  [checked]="pdfSettings.settings().autoImportExternal"
+                  (change)="setAutoImport(true)"
+                />
+                <div class="option-content">
+                  <div class="option-title">
+                    <strong>Detectar e integrar automáticamente al abrir cada página</strong>
                     <span class="badge badge-emerald">Recomendado</span>
+                  </div>
+                  <p>
+                    Si ya hiciste resaltados, subrayados o notas en otro lector de PDF, Nodaria los
+                    reconoce automáticamente al pasar por la página y los integra sin duplicarlos
+                    para que puedas editarlos o crear nodos conceptuales al instante.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                class="option-card"
+                [class.selected]="!pdfSettings.settings().autoImportExternal"
+              >
+                <input
+                  type="radio"
+                  name="autoImportExternal"
+                  [checked]="!pdfSettings.settings().autoImportExternal"
+                  (change)="setAutoImport(false)"
+                />
+                <div class="option-content">
+                  <div class="option-title">
+                    <strong>Solo mostrarlos y preguntarme antes de integrarlos</strong>
+                  </div>
+                  <p>
+                    Verás los resaltados y notas traídos de otros lectores con un borde punteado y
+                    podrás elegir cuáles integrar a Nodaria.
+                  </p>
+                </div>
+              </label>
+            </div>
+          </section>
+
+          <!-- Setting 3: Where highlights & notes live -->
+          <section class="setting-group">
+            <h3>
+              3. Dónde conservar tus anotaciones y resaltados (los nodos siempre se guardan en
+              Nodaria)
+            </h3>
+            <div class="option-cards">
+              <label
+                class="option-card"
+                [class.selected]="pdfSettings.settings().storagePolicy === 'hybrid_db'"
+              >
+                <input
+                  type="radio"
+                  name="storagePolicy"
+                  [checked]="pdfSettings.settings().storagePolicy === 'hybrid_db'"
+                  (change)="setStoragePolicy('hybrid_db')"
+                />
+                <div class="option-content">
+                  <div class="option-title">
+                    <strong>Guardar en Nodaria y también poder sincronizar con el PDF</strong>
+                    <span class="badge badge-emerald">Recomendado</span>
+                  </div>
+                  <p>
+                    Cada resaltado, subrayado o nota se guarda al instante (ideal para libros
+                    extensos) y podrás consultar tus apuntes aunque no tengas el archivo PDF abierto
+                    en ese momento. Además, podrás guardarlos en tu PDF cuando lo desees.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                class="option-card"
+                [class.selected]="pdfSettings.settings().storagePolicy === 'pdf_priority'"
+              >
+                <input
+                  type="radio"
+                  name="storagePolicy"
+                  [checked]="pdfSettings.settings().storagePolicy === 'pdf_priority'"
+                  (change)="setStoragePolicy('pdf_priority')"
+                />
+                <div class="option-content">
+                  <div class="option-title">
+                    <strong>Guardar anotaciones solo dentro del archivo PDF</strong>
+                  </div>
+                  <p>
+                    Tus anotaciones y resaltados nuevos se conservan únicamente en el archivo PDF
+                    (recuerda pulsar <strong>Guardar en PDF</strong> o
+                    <strong>Exportar copia PDF</strong> antes de cerrar). En Nodaria solo quedarán
+                    guardados tus nodos conceptuales y la última página leída.
+                  </p>
+                </div>
+              </label>
+            </div>
+          </section>
+        } @else {
+          <!-- Storage & Sync Tab -->
+          <div class="browser-banner" [class.supports-direct]="storage.syncState().status === 'idle'">
+            <div class="sync-status-row">
+              <div class="browser-badge-row">
+                <span class="badge badge-emerald">Etapa de pruebas gratuita</span>
+                <span class="badge" [class.badge-primary]="storage.syncState().pendingCount > 0">
+                  {{ syncStatusSummary() }}
+                </span>
+              </div>
+              @if (syncSettings.settings().storageMode === 'cloud_sync') {
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  [disabled]="storage.syncState().status === 'syncing'"
+                  (click)="syncNow()"
+                >
+                  {{
+                    storage.syncState().status === 'syncing'
+                      ? 'Sincronizando…'
+                      : 'Sincronizar ahora'
+                  }}
+                </button>
+              }
+            </div>
+            <p>
+              Nodaria guarda primero cada cambio en este equipo para que puedas estudiar sin pausas
+              ni cortes incluso si te quedas sin conexión. Más adelante podrás conectar tu propia
+              nube personal sin costo o activar el plan Plus con nube gestionada.
+            </p>
+            @if (storage.syncState().lastError) {
+              <p class="sync-warn-text">{{ storage.syncState().lastError }}</p>
+            }
+          </div>
+
+          <!-- 1. Storage mode -->
+          <section class="setting-group">
+            <h3>1. Modo de guardado de tus lecciones</h3>
+            <div class="option-cards">
+              <label
+                class="option-card"
+                [class.selected]="syncSettings.settings().storageMode === 'cloud_sync'"
+              >
+                <input
+                  type="radio"
+                  name="storageMode"
+                  [checked]="syncSettings.settings().storageMode === 'cloud_sync'"
+                  (change)="setStorageMode('cloud_sync')"
+                />
+                <div class="option-content">
+                  <div class="option-title">
+                    <strong>Guardar en este equipo y sincronizar en segundo plano</strong>
+                    <span class="badge badge-emerald">Recomendado</span>
+                  </div>
+                  <p>
+                    Tus cambios se guardan al instante en este equipo y se agrupan antes de
+                    sincronizarse, reduciendo el consumo de red y permitiéndote seguir estudiando si
+                    se corta internet.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                class="option-card"
+                [class.selected]="syncSettings.settings().storageMode === 'local_only'"
+              >
+                <input
+                  type="radio"
+                  name="storageMode"
+                  [checked]="syncSettings.settings().storageMode === 'local_only'"
+                  (change)="setStorageMode('local_only')"
+                />
+                <div class="option-content">
+                  <div class="option-title">
+                    <strong>Solo en este equipo (sin conexión remota)</strong>
+                  </div>
+                  <p>
+                    Todas tus lecciones, anotaciones, conceptos y pausas de video se guardan
+                    únicamente en este dispositivo sin enviar nada a internet. Puedes llevar una
+                    copia a otro equipo usando el respaldo portátil de abajo.
+                  </p>
+                </div>
+              </label>
+            </div>
+          </section>
+
+          <!-- 2. Automatic vs Selective sync -->
+          @if (syncSettings.settings().storageMode === 'cloud_sync') {
+            <section class="setting-group">
+              <h3>2. Qué lecciones deseas sincronizar</h3>
+              <div class="option-cards">
+                <label
+                  class="option-card"
+                  [class.selected]="syncSettings.settings().syncSelectionMode === 'auto_all'"
+                >
+                  <input
+                    type="radio"
+                    name="syncSelectionMode"
+                    [checked]="syncSettings.settings().syncSelectionMode === 'auto_all'"
+                    (change)="setSyncSelectionMode('auto_all')"
+                  />
+                  <div class="option-content">
+                    <div class="option-title">
+                      <strong>Sincronizar todo automáticamente</strong>
+                      <span class="badge badge-emerald">Recomendado</span>
+                    </div>
+                    <p>
+                      Todas tus lecciones actuales y las nuevas que crees se sincronizan de forma
+                      automática.
+                    </p>
+                  </div>
+                </label>
+
+                <label
+                  class="option-card"
+                  [class.selected]="syncSettings.settings().syncSelectionMode === 'selective'"
+                >
+                  <input
+                    type="radio"
+                    name="syncSelectionMode"
+                    [checked]="syncSettings.settings().syncSelectionMode === 'selective'"
+                    (change)="setSyncSelectionMode('selective')"
+                  />
+                  <div class="option-content">
+                    <div class="option-title">
+                      <strong>Elegir manualmente qué lecciones sincronizar</strong>
+                    </div>
+                    <p>
+                      Marca solo las lecciones que quieres mantener sincronizadas; el resto se
+                      conservará únicamente en este equipo.
+                    </p>
+                  </div>
+                </label>
+              </div>
+
+              @if (syncSettings.settings().syncSelectionMode === 'selective') {
+                <div class="selective-lessons-box">
+                  <div class="selective-header">
+                    <span>
+                      Lecciones elegidas ({{ selectedSyncCount() }} de
+                      {{ workspace.lessons().length }})
+                    </span>
+                    <div class="selective-actions">
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        (click)="selectAllLessons()"
+                      >
+                        Marcar todas
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        (click)="clearAllLessons()"
+                      >
+                        Desmarcar todas
+                      </button>
+                    </div>
+                  </div>
+                  @if (workspace.lessons().length === 0) {
+                    <p class="empty-sync-hint">Todavía no has creado ninguna lección.</p>
                   } @else {
-                    <span class="badge">No disponible en este navegador</span>
+                    <div class="selective-list">
+                      @for (item of workspace.lessons(); track item.id) {
+                        <label class="selective-row">
+                          <input
+                            type="checkbox"
+                            [checked]="isLessonSelectedForSync(item.id)"
+                            (change)="toggleLessonSync(item.id)"
+                          />
+                          <span class="selective-title">{{ item.title }}</span>
+                          @if (item.bookTitle) {
+                            <span class="selective-sub">{{ item.bookTitle }}</span>
+                          }
+                        </label>
+                      }
+                    </div>
                   }
                 </div>
-                <p>
-                  Tus anotaciones y resaltados se aplican al instante mientras estudias. Cuando
-                  pulses <strong>Guardar en PDF</strong> (o <code>Ctrl+S</code>), los cambios se
-                  escriben directamente en tu archivo original sin crear copias repetidas. Así
-                  podrás abrir el mismo documento en otros lectores de PDF y ver todo igual.
-                </p>
-              </div>
-            </label>
+              }
+            </section>
 
-            <label
-              class="option-card"
-              [class.selected]="pdfSettings.effectiveWriteMode() === 'copy_download'"
-            >
-              <input
-                type="radio"
-                name="writeMode"
-                [checked]="pdfSettings.effectiveWriteMode() === 'copy_download'"
-                (change)="setWriteMode('copy_download')"
-              />
-              <div class="option-content">
-                <div class="option-title">
-                  <strong>No modificar el archivo original; descargar una copia al exportar</strong>
-                  @if (!pdfSettings.supportsDirectFileAccess) {
-                    <span class="badge badge-emerald">Activo en este navegador</span>
-                  }
-                </div>
-                <p>
-                  Tu documento original queda intacto. Cuando quieras ver tus anotaciones,
-                  resaltados y subrayados en otros lectores de PDF, pulsa
-                  <strong>Exportar copia PDF</strong> y se descargará una versión actualizada.
-                </p>
-              </div>
-            </label>
-          </div>
-        </section>
+            <!-- 3. PDF Cloud Sync Preference -->
+            <section class="setting-group">
+              <h3>3. Preferencia para documentos PDF al sincronizar en la nube</h3>
+              <div class="option-cards">
+                <label
+                  class="option-card"
+                  [class.selected]="syncSettings.settings().pdfSyncPolicy === 'auto_all'"
+                >
+                  <input
+                    type="radio"
+                    name="pdfSyncPolicy"
+                    [checked]="syncSettings.settings().pdfSyncPolicy === 'auto_all'"
+                    (change)="setPdfSyncPolicy('auto_all')"
+                  />
+                  <div class="option-content">
+                    <div class="option-title">
+                      <strong>Sincronizar todos mis documentos PDF automáticamente</strong>
+                    </div>
+                    <p>
+                      Cuando conectes tu nube personal o actives el plan Plus, tus libros y apuntes
+                      PDF se sincronizarán automáticamente para abrirlos desde cualquier dispositivo.
+                    </p>
+                  </div>
+                </label>
 
-        <!-- Setting 2: External annotations reading -->
-        <section class="setting-group">
-          <h3>2. Anotaciones y resaltados hechos en otros lectores de PDF</h3>
-          <div class="option-cards">
-            <label
-              class="option-card"
-              [class.selected]="pdfSettings.settings().autoImportExternal"
-            >
-              <input
-                type="radio"
-                name="autoImportExternal"
-                [checked]="pdfSettings.settings().autoImportExternal"
-                (change)="setAutoImport(true)"
-              />
-              <div class="option-content">
-                <div class="option-title">
-                  <strong>Detectar e integrar automáticamente al abrir cada página</strong>
-                  <span class="badge badge-emerald">Recomendado</span>
-                </div>
-                <p>
-                  Si ya hiciste resaltados, subrayados o notas en otro lector de PDF, Nodaria los
-                  reconoce automáticamente al pasar por la página y los integra sin duplicarlos
-                  para que puedas editarlos o crear nodos conceptuales al instante.
-                </p>
-              </div>
-            </label>
+                <label
+                  class="option-card"
+                  [class.selected]="syncSettings.settings().pdfSyncPolicy === 'selective'"
+                >
+                  <input
+                    type="radio"
+                    name="pdfSyncPolicy"
+                    [checked]="syncSettings.settings().pdfSyncPolicy === 'selective'"
+                    (change)="setPdfSyncPolicy('selective')"
+                  />
+                  <div class="option-content">
+                    <div class="option-title">
+                      <strong>Elegir manualmente qué documentos PDF sincronizar</strong>
+                      <span class="badge badge-emerald">Recomendado</span>
+                    </div>
+                    <p>
+                      Te permite decidir qué documentos llevar a otros dispositivos y cuáles dejar
+                      solo en este equipo para ahorrar espacio.
+                    </p>
+                  </div>
+                </label>
 
-            <label
-              class="option-card"
-              [class.selected]="!pdfSettings.settings().autoImportExternal"
-            >
-              <input
-                type="radio"
-                name="autoImportExternal"
-                [checked]="!pdfSettings.settings().autoImportExternal"
-                (change)="setAutoImport(false)"
-              />
-              <div class="option-content">
-                <div class="option-title">
-                  <strong>Solo mostrarlos y preguntarme antes de integrarlos</strong>
-                </div>
-                <p>
-                  Verás los resaltados y notas traídos de otros lectores con un borde punteado y
-                  podrás elegir cuáles integrar a Nodaria.
-                </p>
+                <label
+                  class="option-card"
+                  [class.selected]="syncSettings.settings().pdfSyncPolicy === 'never'"
+                >
+                  <input
+                    type="radio"
+                    name="pdfSyncPolicy"
+                    [checked]="syncSettings.settings().pdfSyncPolicy === 'never'"
+                    (change)="setPdfSyncPolicy('never')"
+                  />
+                  <div class="option-content">
+                    <div class="option-title">
+                      <strong>Mantener los archivos PDF siempre solo en este equipo</strong>
+                    </div>
+                    <p>
+                      Solo se sincronizan tus lecciones, anotaciones y mapas conceptuales; los
+                      archivos PDF permanecen únicamente en tu dispositivo.
+                    </p>
+                  </div>
+                </label>
               </div>
-            </label>
-          </div>
-        </section>
+            </section>
+          }
 
-        <!-- Setting 3: Where highlights & notes live -->
-        <section class="setting-group">
-          <h3>3. Dónde conservar tus anotaciones y resaltados (los nodos siempre se guardan en Nodaria)</h3>
-          <div class="option-cards">
-            <label
-              class="option-card"
-              [class.selected]="pdfSettings.settings().storagePolicy === 'hybrid_db'"
-            >
-              <input
-                type="radio"
-                name="storagePolicy"
-                [checked]="pdfSettings.settings().storagePolicy === 'hybrid_db'"
-                (change)="setStoragePolicy('hybrid_db')"
-              />
-              <div class="option-content">
-                <div class="option-title">
-                  <strong>Guardar en Nodaria y también poder sincronizar con el PDF</strong>
-                  <span class="badge badge-emerald">Recomendado</span>
-                </div>
-                <p>
-                  Cada resaltado, subrayado o nota se guarda al instante (ideal para libros
-                  extensos) y podrás consultar tus apuntes aunque no tengas el archivo PDF abierto
-                  en ese momento. Además, podrás guardarlos en tu PDF cuando lo desees.
-                </p>
-              </div>
-            </label>
-
-            <label
-              class="option-card"
-              [class.selected]="pdfSettings.settings().storagePolicy === 'pdf_priority'"
-            >
-              <input
-                type="radio"
-                name="storagePolicy"
-                [checked]="pdfSettings.settings().storagePolicy === 'pdf_priority'"
-                (change)="setStoragePolicy('pdf_priority')"
-              />
-              <div class="option-content">
-                <div class="option-title">
-                  <strong>Guardar anotaciones solo dentro del archivo PDF</strong>
-                </div>
-                <p>
-                  Tus anotaciones y resaltados nuevos se conservan únicamente en el archivo PDF
-                  (recuerda pulsar <strong>Guardar en PDF</strong> o
-                  <strong>Exportar copia PDF</strong> antes de cerrar). En Nodaria solo quedarán
-                  guardados tus nodos conceptuales y la última página leída.
-                </p>
-              </div>
-            </label>
-          </div>
-        </section>
+          <!-- 4. Portable Backup -->
+          <section class="setting-group">
+            <h3>4. Respaldo portátil de tus lecciones</h3>
+            <div class="backup-row">
+              <button
+                type="button"
+                class="btn btn-sm btn-emerald"
+                [disabled]="backupBusy()"
+                (click)="exportBackupFile()"
+              >
+                {{ backupBusy() ? 'Preparando respaldo…' : 'Exportar respaldo completo' }}
+              </button>
+              <label class="btn btn-sm backup-import-label">
+                Importar respaldo
+                <input
+                  type="file"
+                  accept=".json,.nodaria.json,application/json"
+                  (change)="importBackupFile($event)"
+                  hidden
+                />
+              </label>
+            </div>
+            <p class="backup-help">
+              Descarga un archivo con todas tus lecciones, anotaciones y mapas de conceptos para
+              guardar una copia de seguridad o llevarlos a otro dispositivo sin depender de internet.
+            </p>
+            @if (backupFeedback()) {
+              <p class="backup-feedback">{{ backupFeedback() }}</p>
+            }
+          </section>
+        }
 
         <footer class="settings-footer">
           <span class="saved-note">Tus preferencias se guardan automáticamente.</span>
@@ -230,9 +561,24 @@ import {
   `,
   styleUrl: './pdf-settings-modal.component.css',
 })
-export class PdfSettingsModalComponent {
+export class PdfSettingsModalComponent implements OnChanges {
   readonly pdfSettings = inject(PdfSettingsService);
+  readonly syncSettings = inject(SyncSettingsService);
+  readonly storage = inject(HybridStorageRepository);
+  readonly workspace = inject(WorkspaceStateService);
+
+  @Input() initialTab: SettingsTab = 'pdf';
   @Output() close = new EventEmitter<void>();
+
+  readonly activeTab = signal<SettingsTab>('pdf');
+  readonly backupBusy = signal(false);
+  readonly backupFeedback = signal<string | null>(null);
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['initialTab']) {
+      this.activeTab.set(this.initialTab);
+    }
+  }
 
   setWriteMode(mode: PdfWriteMode): void {
     this.pdfSettings.updateSettings({ writeMode: mode });
@@ -244,5 +590,108 @@ export class PdfSettingsModalComponent {
 
   setStoragePolicy(policy: PdfStoragePolicy): void {
     this.pdfSettings.updateSettings({ storagePolicy: policy });
+  }
+
+  setStorageMode(mode: StorageMode): void {
+    this.syncSettings.setStorageMode(mode);
+    void this.storage.refreshPendingCount();
+    this.workspace.loadLessons();
+  }
+
+  setSyncSelectionMode(mode: SyncSelectionMode): void {
+    if (mode === 'selective' && this.syncSettings.settings().selectedLessonIds.length === 0) {
+      // Pre-select current lessons when switching to selective so the user starts cleanly
+      this.syncSettings.selectAllLessonsForSync(this.workspace.lessons().map((l) => l.id));
+    }
+    this.syncSettings.setSyncSelectionMode(mode);
+  }
+
+  setPdfSyncPolicy(policy: PdfCloudSyncPolicy): void {
+    this.syncSettings.setPdfSyncPolicy(policy);
+  }
+
+  isLessonSelectedForSync(lessonId: string): boolean {
+    return this.syncSettings.settings().selectedLessonIds.includes(lessonId);
+  }
+
+  selectedSyncCount(): number {
+    const selected = new Set(this.syncSettings.settings().selectedLessonIds);
+    return this.workspace.lessons().filter((l) => selected.has(l.id)).length;
+  }
+
+  toggleLessonSync(lessonId: string): void {
+    this.syncSettings.toggleLessonSync(lessonId);
+  }
+
+  selectAllLessons(): void {
+    this.syncSettings.selectAllLessonsForSync(this.workspace.lessons().map((l) => l.id));
+  }
+
+  clearAllLessons(): void {
+    this.syncSettings.clearAllLessonsForSync();
+  }
+
+  syncNow(): void {
+    void this.storage.flushPendingChanges();
+  }
+
+  syncStatusSummary(): string {
+    const st = this.storage.syncState();
+    if (st.status === 'local_only') return 'Solo en este equipo';
+    if (st.status === 'syncing') return 'Sincronizando…';
+    if (st.status === 'offline') return 'Sin conexión (guardado en este equipo)';
+    if (st.pendingCount > 0) return `${st.pendingCount} cambio(s) por sincronizar`;
+    if (st.status === 'error') return 'Pendiente de reintento';
+    return 'Todo sincronizado';
+  }
+
+  async exportBackupFile(): Promise<void> {
+    this.backupBusy.set(true);
+    this.backupFeedback.set(null);
+    try {
+      const bundle = await this.storage.exportBackup();
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const dateStr = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `nodaria-respaldo-${dateStr}.nodaria.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.backupFeedback.set(
+        `Respaldo descargado con ${bundle.lessons.length} lección(es).`,
+      );
+    } catch {
+      this.backupFeedback.set('No se pudo generar el archivo de respaldo.');
+    } finally {
+      this.backupBusy.set(false);
+    }
+  }
+
+  async importBackupFile(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    this.backupBusy.set(true);
+    this.backupFeedback.set(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as NodariaBackupBundle;
+      const importedCount = await this.storage.importBackup(parsed);
+      this.workspace.loadLessons();
+      this.backupFeedback.set(
+        `Se importaron ${importedCount} lección(es) correctamente en este equipo.`,
+      );
+    } catch {
+      this.backupFeedback.set(
+        'El archivo elegido no es un respaldo válido de Nodaria.',
+      );
+    } finally {
+      this.backupBusy.set(false);
+    }
   }
 }
