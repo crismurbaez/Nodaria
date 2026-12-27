@@ -2,6 +2,7 @@ import { Observable } from 'rxjs';
 import {
   CreatePdfAnnotationPayload,
   CreateRichTextAnnotationPayload,
+  CreateVideoAnnotationPayload,
   TextAnnotation,
   UpdateAnnotationPayload,
 } from '../models/annotation.model';
@@ -10,6 +11,7 @@ import {
   CheckpointAttemptPayload,
   CheckpointAttemptResponse,
   CreateCheckpointPayload,
+  UpdateCheckpointPayload,
   VideoCheckpoint,
 } from '../models/checkpoint.model';
 import {
@@ -88,6 +90,10 @@ export interface NodariaStorageRepository {
   // Checkpoints
   listCheckpoints(blockId: string): Observable<VideoCheckpoint[]>;
   createCheckpoint(blockId: string, payload: CreateCheckpointPayload): Observable<VideoCheckpoint>;
+  updateCheckpoint(
+    checkpointId: string,
+    payload: UpdateCheckpointPayload,
+  ): Observable<VideoCheckpoint>;
   deleteCheckpoint(checkpointId: string): Observable<void>;
   submitCheckpointAttempt(
     checkpointId: string,
@@ -98,7 +104,10 @@ export interface NodariaStorageRepository {
   listAnnotations(blockId: string, pageNumber?: number): Observable<TextAnnotation[]>;
   createAnnotation(
     blockId: string,
-    payload: CreateRichTextAnnotationPayload | CreatePdfAnnotationPayload,
+    payload:
+      | CreateRichTextAnnotationPayload
+      | CreatePdfAnnotationPayload
+      | CreateVideoAnnotationPayload,
   ): Observable<TextAnnotation>;
   updateAnnotation(annotationId: string, payload: UpdateAnnotationPayload): Observable<TextAnnotation>;
   deleteAnnotation(annotationId: string): Observable<void>;

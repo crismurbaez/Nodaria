@@ -201,30 +201,42 @@ Al pulsar **`+ Nuevo concepto`**, hacer clic derecho sobre el lienzo (**`+ Crear
   - Puntas en **Inicio** y **Fin**: *Ninguna*, *Flecha*, *Flecha abierta*, *Círculo* o *Rombo*, más el botón **`⇄ Invertir`** y paleta de colores.
 - **Reacomodar trayectorias y mover puntas:** con una conexión seleccionada, sus dos puntas (círculo azul de inicio y círculo verde de fin) quedan accesibles encima de los conceptos para que puedas arrastrar cualquiera de ellas a otro lado del mismo concepto o a un concepto distinto; arrastra el **rombo central** para doblar o reacomodar la trayectoria donde prefieras.
 - **Etiquetas centradas siempre sobre la conexión:** al crear una conexión (o al hacer doble clic / clic derecho → **`Editar etiqueta de relación`**) aparece el editor visual **justo encima de la conexión**, con negrita, cursiva, subrayado y color de texto. La etiqueta queda centrada directamente sobre la línea y puedes **deslizarla a lo largo de la conexión** acompañándola siempre aunque muevas los conceptos o cambies su curvatura.
-- **Mostrar u ocultar orígenes:** usa el botón **`Ocultar orígenes` / `Mostrar orígenes`** en la barra superior del mapa para mostrar u ocultar las etiquetas `PDF · pág. X` en los conceptos.
-- **Borrar rápido con teclado y confirmación inteligente:** selecciona un concepto o conexión y pulsa **`Delete` / `Supr`**. Si el concepto está vinculado a una marca en el PDF, una ventana emergente estilo Nodaria te preguntará si deseas eliminar solo el concepto o también su anotación en el PDF.
+- **Mostrar u ocultar orígenes:** usa el botón **`Ocultar orígenes` / `Mostrar orígenes`** en la barra superior del mapa para mostrar u ocultar las etiquetas de origen (`PDF · pág. X` o `Video · mm:ss`) en los conceptos.
+- **Borrar rápido con teclado y confirmación inteligente:** selecciona un concepto o conexión y pulsa **`Delete` / `Supr`**. Si el concepto está vinculado a una marca en el PDF o video, una ventana emergente estilo Nodaria te preguntará si deseas eliminar solo el concepto o también su anotación.
 
-### Navegación por doble clic, origen de conceptos sin resaltado y objetos relacionados
-- Haz **doble clic** sobre un concepto vinculado para saltar a su página y posición en el PDF **manteniendo el zoom, la vista de páginas y la ubicación que tenías elegidos**, resaltando simultáneamente todos los objetos relacionados (incluso si el resaltado ya venía en el archivo original).
+### Navegación por doble clic, origen de conceptos sin resaltado y relaciones PDF ↔ Video
+- Haz **doble clic** sobre un concepto vinculado para saltar a su página y posición en el PDF **manteniendo el zoom, la vista de páginas y la ubicación que tenías elegidos**, o al **minuto y segundo exacto** si el concepto proviene de un video, resaltando simultáneamente todos los objetos relacionados en toda la lección.
 - **Si borraste el resaltado pero conservaste el concepto:** al ir al PDF desde ese concepto, Nodaria destaca suavemente la **zona de origen** sobre la página; haz **clic derecho justo sobre esa zona** para abrir las opciones de **`Volver a resaltar y vincular`** o **`Volver a subrayar y vincular`** sin alejarte de tu lectura.
 
 ---
 
 ## 6. Estudiar con videos interactivos (`+ Video YouTube`)
 
-Puedes sumar videos explicativos de YouTube y agregar preguntas que detienen la reproducción en el segundo exacto que elijas.
+Puedes sumar videos explicativos de YouTube, crear preguntas interactivas modificables, agregar notas y textos libres directamente sobre la imagen del video, crear conceptos con sugerencia automática de subtítulos y relacionar cualquier momento del video con tus documentos PDF.
 
 ### Agregar un video
 1. En la barra superior, pulsa **`+ Video YouTube`**.
 2. Escribe un título opcional, pega el enlace del video de YouTube y pulsa **`Agregar video`**.
 
-### Crear pausas interactivas
-1. Debajo del reproductor, pulsa **`+ Agregar pausa`**.
-2. Define el segundo exacto escribiéndolo manualmente o pulsando **`Capturar segundo actual`** mientras ves el video.
+### Crear y editar pausas interactivas (preguntas y minuto/segundo)
+1. Debajo del reproductor, pulsa **`+ Agregar pausa`** (o pulsa **`Editar`** en cualquier pausa ya creada para cambiar su pregunta, opciones, respuesta o minuto/segundo).
+2. Define el momento exacto escribiendo **`mm:ss`** (por ejemplo `02:35`) o pulsando **`Capturar tiempo actual`** mientras ves el video.
 3. Elige el tipo de pregunta:
    - **Opción múltiple:** escribe la consigna, agrega 2 o más opciones y marca el círculo de la respuesta correcta.
-   - **Respuesta abierta:** escribe la consigna y, si lo deseas, una respuesta orientativa de referencia.
-4. Opcionalmente añade una explicación breve y pulsa **`Guardar pausa`**.
+   - **Respuesta corta:** escribe la consigna y, si lo deseas, una respuesta orientativa de referencia.
+4. Opcionalmente añade una explicación breve y pulsa **`Guardar pausa`** (o **`Guardar cambios`**). También puedes pulsar **`🔗 PDF`** en una pausa para relacionarla con una parte de tus documentos PDF.
+
+### Crear conceptos, notas y textos libres sobre el video
+En la barra encima del video verás el tiempo actual y, si el video dispone de subtítulos, el indicador **`💬 Subtítulos listos`**:
+- **`+ Nodo en mm:ss`:** crea un concepto en el mapa vinculado al minuto y segundo exacto donde estás, sugiriéndote automáticamente el texto del subtítulo de ese momento si está disponible.
+- **`+ Nota aquí`** y **`+ Texto libre aquí`:** capturan el minuto/segundo de inicio automáticamente y te sugieren una duración (con atajos **`+5 s`**, **`+10 s`**, **`+30 s`**, **`+1 min`** o escribiendo el tiempo final que prefieras, editable en cualquier momento). También puedes pulsar **`💬 Usar subtítulo`** para completar el texto automáticamente o elegir **`Guardar y + Nodo`**.
+- **Mover y cambiar el tamaño sobre el video:** arrastra cualquier nota o texto libre a cualquier lugar del video y estira su **esquina inferior derecha** para cambiar su tamaño (al igual que las notas y textos libres del PDF, conservando el tamaño y permitiendo scroll si es más chico que el texto). Con **clic derecho** puedes editar texto, formato, tiempos, convertir entre nota y texto libre, crear o ir a su concepto, relacionarlo con un PDF o eliminarlo.
+- **Sección `Notas, textos libres y conceptos del video`:** debajo del video encontrarás todas tus notas, textos libres y conceptos vinculados con las mismas funciones que en el PDF: vistas **Resumen** y **Tarjetas**, ocultar/mostrar tipo y tiempo, subgrupos propios, selección múltiple (`Shift`, `Ctrl` o **recuadro arrastrando**), barra inferior para cambiar el alto con **`⇕ Ver todo completo`**, doble clic para saltar al segundo exacto y **`↶ Deshacer`** con lista desplegable.
+
+### Relacionar elementos del PDF con el Video y viceversa
+- **Desde un PDF:** selecciona cualquier texto (y pulsa **`🔗 Relacionar con video`**) o haz **clic derecho** sobre cualquier resaltado, subrayado, nota o texto libre → **`🔗 Relacionar con video…`**. Podrás vincularlo con el minuto/segundo actual del video, con otro tiempo manual o con una nota, texto libre o concepto del video, agregando una etiqueta de relación opcional.
+- **Desde un video:** pulsa **`🔗 Relacionar con PDF`** arriba del video (o clic derecho sobre una nota, texto libre, concepto o pausa del video) para relacionarlo con cualquier resaltado, subrayado, nota, texto libre o página de tus documentos PDF.
+- **Navegación directa:** las relaciones creadas aparecen automáticamente conectadas en el **Mapa de conceptos** y muestran accesos rápidos (**`🎬 mm:ss`** en el PDF y **`📄 p. X`** en el video) para saltar de uno al otro en un clic.
 
 ### Responder durante la reproducción
 - Al reproducir el video, Nodaria lo pausará automáticamente al llegar al segundo configurado y abrirá la ventana con tu pregunta.

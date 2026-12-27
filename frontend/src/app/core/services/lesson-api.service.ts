@@ -1,11 +1,15 @@
+import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
-import { Observable } from 'rxjs';
+import { catchError, Observable, of } from 'rxjs';
+import { environment } from '../../../environments/environment';
 import { CreateBlockPayload, LessonBlock, UpdateBlockPayload } from '../models/block.model';
 import {
   CheckpointAttemptPayload,
   CheckpointAttemptResponse,
   CreateCheckpointPayload,
+  UpdateCheckpointPayload,
   VideoCheckpoint,
+  YoutubeTranscriptResponse,
 } from '../models/checkpoint.model';
 import {
   CreateLessonPayload,
@@ -18,6 +22,8 @@ import { HybridStorageRepository } from '../storage/hybrid-storage.repository';
 @Injectable({ providedIn: 'root' })
 export class LessonApiService {
   private readonly storage = inject(HybridStorageRepository);
+  private readonly http = inject(HttpClient);
+  private readonly apiUrl = environment.apiUrl;
 
   listLessons(): Observable<LessonSummary[]> {
     return this.storage.listLessons();
@@ -66,6 +72,13 @@ export class LessonApiService {
     return this.storage.createCheckpoint(blockId, payload);
   }
 
+  updateCheckpoint(
+    checkpointId: string,
+    payload: UpdateCheckpointPayload,
+  ): Observable<VideoCheckpoint> {
+    return this.storage.updateCheckpoint(checkpointId, payload);
+  }
+
   deleteCheckpoint(checkpointId: string): Observable<void> {
     return this.storage.deleteCheckpoint(checkpointId);
   }
@@ -75,5 +88,22 @@ export class LessonApiService {
     payload: CheckpointAttemptPayload,
   ): Observable<CheckpointAttemptResponse> {
     return this.storage.submitCheckpointAttempt(checkpointId, payload);
+  }
+
+  getYoutubeTranscript(videoId: string): Observable<YoutubeTranscriptResponse> {
+    return this.http
+      .get<YoutubeTranscriptResponse>(`${this.apiUrl}/youtube/transcript`, {
+        params: { videoId },
+      })
+      .pipe(
+        catchError(() =>
+          of<YoutubeTranscriptResponse>({
+            videoId,
+            available: false,
+            language: null,
+            segments: [],
+          }),
+        ),
+      );
   }
 }

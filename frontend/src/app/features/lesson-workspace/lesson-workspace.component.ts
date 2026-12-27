@@ -31,13 +31,21 @@ import {
   PdfStorageService,
 } from '../../core/services/pdf-storage.service';
 import { PdfViewPrefsService } from '../../core/services/pdf-view-prefs.service';
+import { StudyLinkService } from '../../core/services/study-link.service';
 import { WorkspaceStateService } from '../../core/services/workspace-state.service';
+import { CrossLinkModalComponent } from '../../shared/cross-link-modal/cross-link-modal.component';
 import {
   UndoHistoryDisplayItem,
   UndoSplitButtonComponent,
 } from '../../shared/undo-split-button/undo-split-button.component';
-import { ConceptGraphComponent } from '../concept-graph/concept-graph.component';
-import { YoutubePlayerComponent } from '../interactive-video/youtube-player.component';
+import {
+  ConceptGraphComponent,
+  PendingConceptDraft,
+} from '../concept-graph/concept-graph.component';
+import {
+  NodeFromVideoRequest,
+  YoutubePlayerComponent,
+} from '../interactive-video/youtube-player.component';
 import { extractYoutubeVideoId } from '../interactive-video/youtube.util';
 import {
   NodeFromPdfRequest,
@@ -87,6 +95,7 @@ type LessonLayoutUndoAction =
     ConceptGraphComponent,
     YoutubePlayerComponent,
     UndoSplitButtonComponent,
+    CrossLinkModalComponent,
   ],
   template: `
     <div class="workspace-shell">
@@ -570,7 +579,7 @@ type LessonLayoutUndoAction =
                       [lessonId]="lesson.id"
                       [sectionTitle]="graphSectionTitle() || 'Mapa de conceptos'"
                       [pendingNodeDraft]="pendingNodeDraft()"
-                      [refreshToken]="graphRefreshToken()"
+                      [refreshToken]="graphRefreshToken() + studyLink.graphRefreshNeeded()"
                       (draftConsumed)="pendingNodeDraft.set(null)"
                       (jumpToPdfPage)="onJumpToPdfPage($event)"
                     />
@@ -591,7 +600,10 @@ type LessonLayoutUndoAction =
                   } @else if (section.block!.type === 'video_interactive') {
                     <app-youtube-player
                       [block]="section.block!"
+                      [lessonId]="lesson.id"
                       (checkpointsChanged)="onBlockCheckpointsChanged(section.block!.id, $event)"
+                      (annotationsChanged)="onBlockAnnotationsChanged(section.block!.id, $event)"
+                      (createNodeRequested)="onNodeRequestedFromVideo($event)"
                     />
                   } @else {
                     <article class="card rich-text-card">
@@ -621,6 +633,10 @@ type LessonLayoutUndoAction =
           </div>
         }
       </section>
+
+      @if (workspace.activeLesson(); as activeForLink) {
+        <app-cross-link-modal [lesson]="activeForLink" />
+      }
     </div>
   `,
   styleUrl: './lesson-workspace.component.css',
@@ -628,6 +644,7 @@ type LessonLayoutUndoAction =
 export class LessonWorkspaceComponent implements OnInit {
   private readonly lessonApi = inject(LessonApiService);
   readonly workspace = inject(WorkspaceStateService);
+  readonly studyLink = inject(StudyLinkService);
   readonly pdfStorage = inject(PdfStorageService);
   readonly pdfSettings = inject(PdfSettingsService);
   private readonly interop = inject(PdfAnnotationInteropService);
@@ -708,7 +725,7 @@ export class LessonWorkspaceComponent implements OnInit {
   readonly newYoutubeUrl = signal('');
   readonly newPlainText = signal('');
 
-  readonly pendingNodeDraft = signal<NodeFromPdfRequest | null>(null);
+  readonly pendingNodeDraft = signal<PendingConceptDraft | null>(null);
   readonly jumpTargetBlockId = signal<string | null>(null);
   readonly jumpTargetPage = signal<number | null>(null);
   readonly jumpToken = signal(0);
@@ -1496,6 +1513,15 @@ export class LessonWorkspaceComponent implements OnInit {
   }
 
   onNodeRequestedFromPdf(request: NodeFromPdfRequest): void {
+    this.pendingNodeDraft.set(request);
+    setTimeout(() => {
+      document
+        .getElementById('concept-graph-section')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+  }
+
+  onNodeRequestedFromVideo(request: NodeFromVideoRequest): void {
     this.pendingNodeDraft.set(request);
     setTimeout(() => {
       document

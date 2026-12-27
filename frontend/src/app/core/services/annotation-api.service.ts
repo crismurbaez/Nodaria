@@ -3,6 +3,7 @@ import { Observable } from 'rxjs';
 import {
   CreatePdfAnnotationPayload,
   CreateRichTextAnnotationPayload,
+  CreateVideoAnnotationPayload,
   TextAnnotation,
   UpdateAnnotationPayload,
 } from '../models/annotation.model';
@@ -18,7 +19,10 @@ export class AnnotationApiService {
 
   createAnnotation(
     blockId: string,
-    payload: CreateRichTextAnnotationPayload | CreatePdfAnnotationPayload,
+    payload:
+      | CreateRichTextAnnotationPayload
+      | CreatePdfAnnotationPayload
+      | CreateVideoAnnotationPayload,
   ): Observable<TextAnnotation> {
     return this.storage.createAnnotation(blockId, payload);
   }

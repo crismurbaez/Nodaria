@@ -16,6 +16,8 @@ export interface NoteFormatConfig {
   isFreeNote?: boolean;
   kind?: 'note' | 'free_text';
   notePos?: { x: number; y: number };
+  videoStartSec?: number | null;
+  videoEndSec?: number | null;
 }
 
 export interface TextAnnotation {
@@ -54,6 +56,16 @@ export interface CreatePdfAnnotationPayload {
   rectsJson: PdfAnnotationRect[];
   selectedText?: string | null;
   externalUid?: string | null;
+  noteText?: string | null;
+  groupTitle?: string | null;
+  noteFormatJson?: NoteFormatConfig | null;
+}
+
+export interface CreateVideoAnnotationPayload {
+  annotationType: AnnotationType;
+  colorHex?: string;
+  rectsJson?: PdfAnnotationRect[];
+  selectedText?: string | null;
   noteText?: string | null;
   groupTitle?: string | null;
   noteFormatJson?: NoteFormatConfig | null;

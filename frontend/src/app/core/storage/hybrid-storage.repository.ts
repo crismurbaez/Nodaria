@@ -5,6 +5,7 @@ import { environment } from '../../../environments/environment';
 import {
   CreatePdfAnnotationPayload,
   CreateRichTextAnnotationPayload,
+  CreateVideoAnnotationPayload,
   TextAnnotation,
   UpdateAnnotationPayload,
 } from '../models/annotation.model';
@@ -18,6 +19,7 @@ import {
   CheckpointAttemptPayload,
   CheckpointAttemptResponse,
   CreateCheckpointPayload,
+  UpdateCheckpointPayload,
   VideoCheckpoint,
 } from '../models/checkpoint.model';
 import {
@@ -725,6 +727,93 @@ export class HybridStorageRepository implements NodariaStorageRepository {
     }
   }
 
+  updateCheckpoint(
+    checkpointId: string,
+    payload: UpdateCheckpointPayload,
+  ): Observable<VideoCheckpoint> {
+    return from(this.updateCheckpointAsync(checkpointId, payload));
+  }
+
+  private async updateCheckpointAsync(
+    checkpointId: string,
+    payload: UpdateCheckpointPayload,
+  ): Promise<VideoCheckpoint> {
+    const lessons = await this.localDb.getAllLessons();
+    let ownerLesson: Lesson | null = null;
+    let ownerBlock: LessonBlock | null = null;
+    let existingCp: VideoCheckpoint | null = null;
+
+    for (const lesson of lessons) {
+      for (const block of lesson.blocks) {
+        const cp = (block.checkpoints ?? []).find((c) => c.id === checkpointId);
+        if (cp) {
+          ownerLesson = lesson;
+          ownerBlock = block;
+          existingCp = cp;
+          break;
+        }
+      }
+      if (existingCp) break;
+    }
+
+    const applyLocal = async (saved?: VideoCheckpoint): Promise<VideoCheckpoint> => {
+      const updated: VideoCheckpoint = saved ?? {
+        ...(existingCp ?? {
+          id: checkpointId,
+          blockId: ownerBlock?.id ?? '',
+          timestampSec: 0,
+          questionType: 'multiple_choice',
+          prompt: '',
+        }),
+        ...(payload.timestampSec !== undefined ? { timestampSec: payload.timestampSec } : {}),
+        ...(payload.questionType !== undefined ? { questionType: payload.questionType } : {}),
+        ...(payload.prompt !== undefined ? { prompt: payload.prompt } : {}),
+        ...(payload.options !== undefined ? { options: payload.options } : {}),
+        ...(payload.correctOptionIndex !== undefined
+          ? { correctOptionIndex: payload.correctOptionIndex }
+          : {}),
+        ...(payload.referenceAnswer !== undefined
+          ? { referenceAnswer: payload.referenceAnswer ?? undefined }
+          : {}),
+        ...(payload.explanation !== undefined
+          ? { explanation: payload.explanation ?? undefined }
+          : {}),
+      };
+      if (ownerLesson && ownerBlock) {
+        const nextBlock: LessonBlock = {
+          ...ownerBlock,
+          checkpoints: (ownerBlock.checkpoints ?? []).map((c) =>
+            c.id === checkpointId ? updated : c,
+          ),
+        };
+        await this.localDb.putLesson({
+          ...ownerLesson,
+          blocks: ownerLesson.blocks.map((b) => (b.id === ownerBlock!.id ? nextBlock : b)),
+        });
+      }
+      return updated;
+    };
+
+    if (
+      this.isLocalOnly() ||
+      this.isLocalId(checkpointId) ||
+      (ownerLesson && !this.syncSettings.shouldSyncLesson(ownerLesson.id))
+    ) {
+      return applyLocal();
+    }
+
+    try {
+      const saved = await firstValueFrom(
+        this.http.patch<VideoCheckpoint>(`${this.apiUrl}/checkpoints/${checkpointId}`, payload),
+      );
+      this.markOnlineIdle();
+      return applyLocal(saved);
+    } catch {
+      this.markOffline();
+      return applyLocal();
+    }
+  }
+
   deleteCheckpoint(checkpointId: string): Observable<void> {
     return from(this.deleteCheckpointAsync(checkpointId));
   }
@@ -855,29 +944,40 @@ export class HybridStorageRepository implements NodariaStorageRepository {
 
   createAnnotation(
     blockId: string,
-    payload: CreateRichTextAnnotationPayload | CreatePdfAnnotationPayload,
+    payload:
+      | CreateRichTextAnnotationPayload
+      | CreatePdfAnnotationPayload
+      | CreateVideoAnnotationPayload,
   ): Observable<TextAnnotation> {
     return from(this.createAnnotationAsync(blockId, payload));
   }
 
   private async createAnnotationAsync(
     blockId: string,
-    payload: CreateRichTextAnnotationPayload | CreatePdfAnnotationPayload,
+    payload:
+      | CreateRichTextAnnotationPayload
+      | CreatePdfAnnotationPayload
+      | CreateVideoAnnotationPayload,
   ): Promise<TextAnnotation> {
     const found = await this.findBlockInLocalLessons(blockId);
     const createLocal = async (): Promise<TextAnnotation> => {
       const now = new Date().toISOString();
       const isPdf = 'pageNumber' in payload;
+      const isRich = 'startOffset' in payload;
       const ann: TextAnnotation = {
         id: this.makeLocalId('ann'),
         blockId,
         annotationType: payload.annotationType,
         colorHex: payload.colorHex ?? '#FEF08A',
-        startOffset: isPdf ? null : payload.startOffset,
-        endOffset: isPdf ? null : payload.endOffset,
+        startOffset: isRich ? payload.startOffset : null,
+        endOffset: isRich ? payload.endOffset : null,
         pageNumber: isPdf ? payload.pageNumber : null,
-        rectsJson: isPdf ? payload.rectsJson : null,
-        selectedText: isPdf ? (payload.selectedText ?? null) : null,
+        rectsJson: isPdf
+          ? payload.rectsJson
+          : !isRich
+            ? (payload.rectsJson ?? [{ x: 0.08, y: 0.14, width: 0.32, height: 0.14 }])
+            : null,
+        selectedText: 'selectedText' in payload ? (payload.selectedText ?? null) : null,
         externalUid: isPdf ? (payload.externalUid ?? null) : null,
         noteText: payload.noteText ?? null,
         groupTitle: payload.groupTitle ?? null,

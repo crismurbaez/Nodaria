@@ -18,7 +18,7 @@ import { prisma } from '../../db/prisma';
 export const blockAnnotationsRouter = Router();
 export const annotationsRouter = Router();
 
-const ANNOTATABLE_BLOCK_TYPES = new Set(['rich_text', 'pdf_document']);
+const ANNOTATABLE_BLOCK_TYPES = new Set(['rich_text', 'pdf_document', 'video_interactive']);
 
 function validateAnnotationType(value: unknown): AnnotationType {
   if (
@@ -99,6 +99,18 @@ function parseOptionalNoteFormat(value: unknown): Prisma.InputJsonValue | typeof
       throw new HttpError(400, 'noteFormatJson.notePos debe contener coordenadas x e y válidas.');
     }
   }
+  if (value.videoStartSec !== undefined && value.videoStartSec !== null) {
+    if (typeof value.videoStartSec !== 'number' || !Number.isFinite(value.videoStartSec) || value.videoStartSec < 0) {
+      throw new HttpError(400, 'noteFormatJson.videoStartSec debe ser un número mayor o igual a 0.');
+    }
+    clean.videoStartSec = Math.floor(value.videoStartSec);
+  }
+  if (value.videoEndSec !== undefined && value.videoEndSec !== null) {
+    if (typeof value.videoEndSec !== 'number' || !Number.isFinite(value.videoEndSec) || value.videoEndSec < 0) {
+      throw new HttpError(400, 'noteFormatJson.videoEndSec debe ser un número mayor o igual a 0.');
+    }
+    clean.videoEndSec = Math.floor(value.videoEndSec);
+  }
   return Object.keys(clean).length > 0 ? (clean as Prisma.InputJsonValue) : Prisma.DbNull;
 }
 
@@ -129,7 +141,7 @@ blockAnnotationsRouter.get(
     if (!ANNOTATABLE_BLOCK_TYPES.has(block.type)) {
       throw new HttpError(
         400,
-        'Solo los bloques "rich_text" o "pdf_document" pueden tener anotaciones.',
+        'Solo los bloques "rich_text", "pdf_document" o "video_interactive" pueden tener anotaciones.',
       );
     }
 
@@ -178,7 +190,7 @@ blockAnnotationsRouter.post(
     if (!ANNOTATABLE_BLOCK_TYPES.has(block.type)) {
       throw new HttpError(
         400,
-        'No se puede crear una anotación sobre un bloque que no sea "rich_text" o "pdf_document".',
+        'No se puede crear una anotación sobre un bloque que no sea "rich_text", "pdf_document" o "video_interactive".',
       );
     }
 
@@ -243,6 +255,34 @@ blockAnnotationsRouter.post(
           pageNumber: null,
           rectsJson: Prisma.DbNull,
           selectedText,
+          noteText,
+          groupTitle,
+          ...(noteFormatJson !== undefined ? { noteFormatJson } : {}),
+        },
+      });
+
+      res.status(201).json(serializeAnnotation(created));
+      return;
+    }
+
+    if (block.type === 'video_interactive') {
+      const rects =
+        req.body.rectsJson !== undefined && req.body.rectsJson !== null
+          ? validatePdfRects(req.body.rectsJson)
+          : [{ x: 0.08, y: 0.14, width: 0.32, height: 0.14 }];
+
+      const created = await prisma.textAnnotation.create({
+        data: {
+          blockId,
+          userId: owner.id,
+          annotationType,
+          colorHex,
+          startOffset: null,
+          endOffset: null,
+          pageNumber: null,
+          rectsJson: rects as unknown as Prisma.InputJsonValue,
+          selectedText,
+          externalUid,
           noteText,
           groupTitle,
           ...(noteFormatJson !== undefined ? { noteFormatJson } : {}),
@@ -376,6 +416,11 @@ annotationsRouter.patch(
         data.pageNumber = nextPage;
       }
       if (req.body.rectsJson !== undefined) {
+        const rects = validatePdfRects(req.body.rectsJson);
+        data.rectsJson = rects as unknown as Prisma.InputJsonValue;
+      }
+    } else if (existing.block.type === 'video_interactive') {
+      if (req.body.rectsJson !== undefined && req.body.rectsJson !== null) {
         const rects = validatePdfRects(req.body.rectsJson);
         data.rectsJson = rects as unknown as Prisma.InputJsonValue;
       }

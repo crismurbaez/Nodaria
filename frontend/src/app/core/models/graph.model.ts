@@ -14,6 +14,9 @@ export interface ConceptNodeStyle {
   labelHtml?: string;
   width?: number;
   height?: number;
+  sourceKind?: 'pdf' | 'video' | 'rich_text';
+  sourceTimestampSec?: number | null;
+  sourceEndSec?: number | null;
 }
 
 export interface ConceptEdgeStyle {

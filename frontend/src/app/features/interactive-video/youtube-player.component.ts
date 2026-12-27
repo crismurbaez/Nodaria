@@ -3,8 +3,10 @@ import {
   AfterViewInit,
   Component,
   computed,
+  effect,
   ElementRef,
   EventEmitter,
+  HostListener,
   inject,
   Input,
   NgZone,
@@ -16,13 +18,33 @@ import {
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { firstValueFrom } from 'rxjs';
+import {
+  NoteFormatConfig,
+  TextAnnotation,
+} from '../../core/models/annotation.model';
 import { LessonBlock, VideoInteractiveContent } from '../../core/models/block.model';
 import {
   CheckpointQuestionType,
   VideoCheckpoint,
+  YoutubeTranscriptSegment,
 } from '../../core/models/checkpoint.model';
+import { ConceptNode } from '../../core/models/graph.model';
+import { AnnotationApiService } from '../../core/services/annotation-api.service';
+import { GraphApiService } from '../../core/services/graph-api.service';
 import { LessonApiService } from '../../core/services/lesson-api.service';
+import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
+import {
+  CrossLinkTarget,
+  StudyLinkService,
+} from '../../core/services/study-link.service';
+import {
+  renderFormattedNoteHtml,
+  stripNoteFormatting,
+} from '../../core/utils/note-format.util';
+import { KeepInViewportDirective } from '../../shared/directives/keep-in-viewport.directive';
+import { RichNoteEditorComponent } from '../../shared/rich-note-editor/rich-note-editor.component';
 import {
   UndoHistoryDisplayItem,
   UndoSplitButtonComponent,
@@ -35,30 +57,156 @@ import {
   YTPlayerInstance,
 } from './youtube.util';
 
+export interface NodeFromVideoRequest {
+  sourceBlockId: string;
+  sourceAnnotationId: string | null;
+  sourceTimestampSec: number;
+  sourceEndSec?: number | null;
+  suggestedLabel: string;
+  suggestedSummary: string;
+}
+
 type VideoUndoAction =
   | { kind: 'create_checkpoint'; checkpoint: VideoCheckpoint; label: string }
-  | { kind: 'delete_checkpoint'; checkpoint: VideoCheckpoint; label: string };
+  | { kind: 'update_checkpoint'; before: VideoCheckpoint; label: string }
+  | { kind: 'delete_checkpoint'; checkpoint: VideoCheckpoint; label: string }
+  | { kind: 'create_annotation'; annotation: TextAnnotation; label: string }
+  | { kind: 'update_annotation'; before: TextAnnotation; label: string }
+  | { kind: 'batch_update_annotations'; beforeList: TextAnnotation[]; label: string }
+  | { kind: 'delete_annotations'; deleted: TextAnnotation[]; label: string };
+
+type VideoTrayGroupBy = 'custom' | 'type' | 'color';
+type VideoTrayViewMode = 'summary' | 'cards';
+
+interface VideoContextMenuState {
+  x: number;
+  y: number;
+  annotations: TextAnnotation[];
+  node?: ConceptNode | null;
+  bulkSelection?: boolean;
+}
+
+function parseTimeStringToSeconds(raw: string | number): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, Math.floor(raw));
+  }
+  const str = String(raw ?? '').trim();
+  if (!str) return 0;
+  if (/^\d+$/.test(str)) {
+    return Math.max(0, Number(str));
+  }
+  const parts = str.split(':').map((p) => Number(p.trim()));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) {
+    return 0;
+  }
+  if (parts.length === 2) {
+    return Math.floor(parts[0] * 60 + parts[1]);
+  }
+  if (parts.length === 3) {
+    return Math.floor(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+  }
+  return 0;
+}
 
 @Component({
   selector: 'app-youtube-player',
   standalone: true,
-  imports: [CommonModule, FormsModule, CheckpointModalComponent, UndoSplitButtonComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    CheckpointModalComponent,
+    KeepInViewportDirective,
+    RichNoteEditorComponent,
+    UndoSplitButtonComponent,
+  ],
   template: `
-    <section class="yt-block card">
+    <section #videoRoot class="yt-block card">
       <header class="yt-header">
         <div class="yt-title-wrap">
           <span class="badge badge-primary">Video Interactivo</span>
           <h3>{{ videoContent().title || 'Video de YouTube' }}</h3>
+          <span class="badge yt-time-badge" title="Minuto y segundo actual del video">
+            ⏱ {{ formatTime(currentTimeSec()) }}
+          </span>
+          @if (transcriptSegments().length > 0) {
+            <span
+              class="badge badge-emerald"
+              title="Nodaria detectó subtítulos para sugerir texto al crear conceptos o notas"
+            >
+              💬 Subtítulos listos
+            </span>
+          }
         </div>
-        <a
-          class="yt-external-link no-print"
-          [href]="watchUrl()"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Abrir en YouTube ↗
-        </a>
+        <div class="yt-header-actions no-print">
+          <app-undo-split-button
+            [items]="undoDisplayItems()"
+            [busy]="undoBusy()"
+            tooltip="Deshacer último cambio en este video (Ctrl+Z)"
+            (undoOne)="undoLastVideoAction()"
+            (undoItem)="undoVideoActionAt($event)"
+            (undoAll)="undoAllVideoActions()"
+          />
+          <a
+            class="yt-external-link"
+            [href]="watchUrl()"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Abrir en YouTube ↗
+          </a>
+        </div>
       </header>
+
+      <!-- Action bar right above the video (Create Node, Note, Free Text, Cross-Link to PDF) -->
+      <div class="yt-study-bar no-print">
+        <button
+          type="button"
+          class="btn btn-sm btn-emerald"
+          (click)="createNodeAtCurrentTime()"
+          title="Crear un concepto en el mapa vinculado al minuto y segundo exacto actual (con sugerencia de subtítulos si están disponibles)"
+        >
+          + Nodo en {{ formatTime(currentTimeSec()) }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          [class.btn-primary]="composerKind() === 'note'"
+          (click)="openOverlayComposer('note')"
+          title="Agregar una nota sobre el video desde el segundo actual eligiendo hasta cuándo se muestra"
+        >
+          + Nota aquí
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          [class.btn-primary]="composerKind() === 'free_text'"
+          (click)="openOverlayComposer('free_text')"
+          title="Escribir texto libre sobre el video desde el segundo actual eligiendo hasta cuándo se muestra"
+        >
+          + Texto libre aquí
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          (click)="relateCurrentTimeToPdf()"
+          title="Relacionar el segundo actual del video con un texto, página o anotación de un PDF"
+        >
+          🔗 Relacionar con PDF
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          [class.btn-primary]="showAllOverlaysAlways()"
+          (click)="showAllOverlaysAlways.set(!showAllOverlaysAlways())"
+          title="Ver siempre todas las notas y textos libres sobre el video o solo los del segundo actual"
+        >
+          {{ showAllOverlaysAlways() ? '👁 Mostrando todas sobre el video' : '👁 Solo en su tiempo' }}
+        </button>
+      </div>
+
+      @if (infoMessage()) {
+        <div class="yt-info-banner no-print">{{ infoMessage() }}</div>
+      }
 
       <!-- Print fallback reference card -->
       <div class="print-video-card">
@@ -66,6 +214,7 @@ type VideoUndoAction =
         <p>URL: {{ watchUrl() }}</p>
       </div>
 
+      <!-- Video Stage + Interactive Draggable/Resizable Overlays -->
       <div class="yt-stage no-print">
         @if (playerError()) {
           <div class="yt-error-card">
@@ -81,33 +230,402 @@ type VideoUndoAction =
             </a>
           </div>
         } @else {
-          <div class="yt-aspect">
+          <div #videoStage class="yt-aspect">
             <div #ytContainer class="yt-iframe-host"></div>
+
+            <!-- Interactive Overlays Layer (Draggable & Resizable Notes & Free Texts!) -->
+            <div class="yt-overlay-layer">
+              @for (ann of visibleOverlayAnnotations(); track ann.id) {
+                @let pos = getOverlayPos(ann);
+                @let isFreeText = ann.noteFormatJson?.kind === 'free_text';
+
+                @if (isFreeText) {
+                  <div
+                    class="yt-free-text-box"
+                    [class.is-selected]="selectedAnnotationId() === ann.id || selectedTrayIds().has(ann.id)"
+                    [class.is-related]="isAnnotationRelated(ann.id)"
+                    [class.is-editing]="editingAnnotationId() === ann.id"
+                    [class.has-bg]="!!ann.noteFormatJson?.bgColorHex"
+                    [style.left.%]="pos.x * 100"
+                    [style.top.%]="pos.y * 100"
+                    [style.width.%]="ann.noteFormatJson?.boxWidth ? ann.noteFormatJson!.boxWidth! * 100 : null"
+                    [style.height.%]="ann.noteFormatJson?.boxHeight ? ann.noteFormatJson!.boxHeight! * 100 : null"
+                    [style.fontSize.px]="ann.noteFormatJson?.fontSizePx || null"
+                    [style.--ft-bg]="ann.noteFormatJson?.bgColorHex || null"
+                    (mousedown)="editingAnnotationId() !== ann.id ? startDraggingOverlay($event, ann) : $event.stopPropagation()"
+                    (click)="onOverlayClick($event, ann)"
+                    (dblclick)="onOverlayDblClick($event, ann)"
+                    (contextmenu)="onAnnotationContextMenu($event, ann)"
+                  >
+                    @if (editingAnnotationId() === ann.id) {
+                      <div
+                        class="yt-inline-editor-card"
+                        [appKeepInViewport]="ann.id"
+                        (mousedown)="$event.stopPropagation()"
+                        (click)="$event.stopPropagation()"
+                      >
+                        <div class="yt-editor-time-row">
+                          <label>
+                            Inicio:
+                            <input
+                              type="text"
+                              class="input yt-mmss-input"
+                              [ngModel]="editingStartText()"
+                              (ngModelChange)="editingStartText.set($event)"
+                              placeholder="00:00"
+                            />
+                          </label>
+                          <label>
+                            Hasta:
+                            <input
+                              type="text"
+                              class="input yt-mmss-input"
+                              [ngModel]="editingEndText()"
+                              (ngModelChange)="editingEndText.set($event)"
+                              placeholder="00:10"
+                            />
+                          </label>
+                          <button type="button" class="btn btn-sm" (click)="setEditingEndFromCurrent()">
+                            Hasta ahora
+                          </button>
+                        </div>
+
+                        <div class="yt-color-row">
+                          <span class="yt-mini-label">Fondo:</span>
+                          <button
+                            type="button"
+                            class="color-dot is-transparent-dot"
+                            [class.active]="!editingFreeTextBg()"
+                            (click)="editingFreeTextBg.set(null)"
+                            title="Sin fondo"
+                          >
+                            ∅
+                          </button>
+                          @for (color of palette; track color) {
+                            <button
+                              type="button"
+                              class="color-dot"
+                              [style.backgroundColor]="color"
+                              [class.active]="(editingFreeTextBg() || '').toUpperCase() === color"
+                              (click)="editingFreeTextBg.set(color)"
+                            ></button>
+                          }
+                          <button
+                            type="button"
+                            class="color-dot"
+                            style="background-color: #FFFCF5"
+                            [class.active]="(editingFreeTextBg() || '').toUpperCase() === '#FFFCF5'"
+                            (click)="editingFreeTextBg.set('#FFFCF5')"
+                          ></button>
+                        </div>
+
+                        <app-rich-note-editor
+                          [value]="editingNoteText()"
+                          [fontSize]="editingFontSize()"
+                          placeholder="Escribe tu texto libre…"
+                          (valueChange)="editingNoteText.set($event)"
+                          (fontSizeChange)="editingFontSize.set($event)"
+                          (commit)="saveEditedAnnotation(ann)"
+                          (cancel)="cancelEditAnnotation()"
+                        />
+                        <div class="yt-editor-actions">
+                          <button type="button" class="btn btn-sm btn-primary" (click)="saveEditedAnnotation(ann)">
+                            Guardar
+                          </button>
+                          <button type="button" class="btn btn-sm" (click)="cancelEditAnnotation()">
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    } @else {
+                      <div class="yt-ft-controls" (mousedown)="$event.stopPropagation()" (click)="$event.stopPropagation()">
+                        <span
+                          class="yt-ft-grip"
+                          title="Arrastra para mover este texto libre sobre el video"
+                          (mousedown)="startDraggingOverlay($event, ann)"
+                        >
+                          ⋮⋮ {{ formatAnnRange(ann) }}
+                        </span>
+                        <button type="button" class="yt-size-btn" (click)="adjustFontSize(ann, -2)">A−</button>
+                        <button type="button" class="yt-size-btn" (click)="adjustFontSize(ann, 2)">A+</button>
+                      </div>
+                      <div class="yt-ft-body" [innerHTML]="formatNoteHtml(ann.noteText)"></div>
+                      <div
+                        class="yt-resize-handle"
+                        title="Arrastra para cambiar el tamaño"
+                        (mousedown)="startResizingOverlay($event, ann)"
+                        (click)="$event.stopPropagation()"
+                      ></div>
+                    }
+                  </div>
+                } @else {
+                  <div
+                    class="yt-floating-note"
+                    [class.is-expanded]="expandedNoteId() === ann.id || editingAnnotationId() === ann.id"
+                    [class.is-selected]="selectedAnnotationId() === ann.id || selectedTrayIds().has(ann.id)"
+                    [class.is-related]="isAnnotationRelated(ann.id)"
+                    [class.has-custom-size]="!!(ann.noteFormatJson?.boxWidth || ann.noteFormatJson?.boxHeight)"
+                    [style.left.%]="pos.x * 100"
+                    [style.top.%]="pos.y * 100"
+                    [style.width.%]="ann.noteFormatJson?.boxWidth ? ann.noteFormatJson!.boxWidth! * 100 : null"
+                    [style.height.%]="ann.noteFormatJson?.boxHeight ? ann.noteFormatJson!.boxHeight! * 100 : null"
+                    [style.--note-bg]="ann.colorHex"
+                    (mousedown)="$event.stopPropagation()"
+                    (click)="onOverlayClick($event, ann)"
+                    (dblclick)="onOverlayDblClick($event, ann)"
+                    (contextmenu)="onAnnotationContextMenu($event, ann)"
+                  >
+                    <div
+                      class="yt-note-bar"
+                      (mousedown)="startDraggingOverlay($event, ann)"
+                      title="Arrastra para mover esta nota sobre el video"
+                    >
+                      <span>⋮⋮ Nota · {{ formatAnnRange(ann) }}</span>
+                      @if (hasLinkedNode(ann.id)) {
+                        <span class="yt-node-dot" title="Vinculada a un concepto en el mapa">●</span>
+                      }
+                      <button
+                        type="button"
+                        class="yt-note-toggle"
+                        (mousedown)="$event.stopPropagation()"
+                        (click)="toggleNoteExpanded(ann, $event)"
+                      >
+                        {{ expandedNoteId() === ann.id || editingAnnotationId() === ann.id ? '−' : '+' }}
+                      </button>
+                    </div>
+
+                    @if (editingAnnotationId() === ann.id) {
+                      <div
+                        class="yt-note-editor"
+                        [appKeepInViewport]="ann.id"
+                        (click)="$event.stopPropagation()"
+                        (mousedown)="$event.stopPropagation()"
+                      >
+                        <div class="yt-editor-time-row">
+                          <label>
+                            Inicio:
+                            <input
+                              type="text"
+                              class="input yt-mmss-input"
+                              [ngModel]="editingStartText()"
+                              (ngModelChange)="editingStartText.set($event)"
+                            />
+                          </label>
+                          <label>
+                            Hasta:
+                            <input
+                              type="text"
+                              class="input yt-mmss-input"
+                              [ngModel]="editingEndText()"
+                              (ngModelChange)="editingEndText.set($event)"
+                            />
+                          </label>
+                          <button type="button" class="btn btn-sm" (click)="setEditingEndFromCurrent()">
+                            Hasta ahora
+                          </button>
+                        </div>
+                        <div class="yt-color-row">
+                          @for (color of notePalette; track color) {
+                            <button
+                              type="button"
+                              class="color-dot"
+                              [style.backgroundColor]="color"
+                              [class.active]="editingColorHex() === color"
+                              (click)="editingColorHex.set(color)"
+                            ></button>
+                          }
+                        </div>
+                        <app-rich-note-editor
+                          [value]="editingNoteText()"
+                          [fontSize]="editingFontSize()"
+                          placeholder="Escribe tu nota…"
+                          (valueChange)="editingNoteText.set($event)"
+                          (fontSizeChange)="editingFontSize.set($event)"
+                          (commit)="saveEditedAnnotation(ann)"
+                          (cancel)="cancelEditAnnotation()"
+                        />
+                        <div class="yt-editor-actions">
+                          <button type="button" class="btn btn-sm btn-primary" (click)="saveEditedAnnotation(ann)">
+                            Guardar
+                          </button>
+                          <button type="button" class="btn btn-sm" (click)="cancelEditAnnotation()">
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    } @else if (expandedNoteId() === ann.id) {
+                      <div class="yt-note-body" [innerHTML]="formatNoteHtml(ann.noteText)"></div>
+                    } @else {
+                      <div class="yt-note-preview">{{ plainPreview(ann.noteText, 48) }}</div>
+                    }
+
+                    @if (editingAnnotationId() !== ann.id) {
+                      <div
+                        class="yt-resize-handle"
+                        title="Arrastra para cambiar el tamaño de esta nota"
+                        (mousedown)="startResizingOverlay($event, ann)"
+                        (click)="$event.stopPropagation()"
+                      ></div>
+                    }
+                  </div>
+                }
+              }
+            </div>
+          </div>
+        }
+
+        <!-- New Video Note / Free Text Composer -->
+        @if (composerKind(); as cKind) {
+          <div class="yt-composer card">
+            <div class="yt-composer-header">
+              <strong>
+                {{ cKind === 'free_text' ? 'Nuevo texto libre sobre el video' : 'Nueva nota sobre el video' }}
+              </strong>
+              <button type="button" class="btn btn-sm" (click)="composerKind.set(null)">✕</button>
+            </div>
+
+            <div class="yt-editor-time-row">
+              <label>
+                Desde (min:seg):
+                <input
+                  type="text"
+                  class="input yt-mmss-input"
+                  [ngModel]="composerStartText()"
+                  (ngModelChange)="composerStartText.set($event)"
+                />
+              </label>
+              <label>
+                Hasta (min:seg):
+                <input
+                  type="text"
+                  class="input yt-mmss-input"
+                  [ngModel]="composerEndText()"
+                  (ngModelChange)="composerEndText.set($event)"
+                />
+              </label>
+              <div class="control-group" role="group" aria-label="Duración sugerida">
+                <button type="button" class="btn btn-sm" (click)="applySuggestedDuration(5)">+5 s</button>
+                <button type="button" class="btn btn-sm" (click)="applySuggestedDuration(10)">+10 s</button>
+                <button type="button" class="btn btn-sm" (click)="applySuggestedDuration(30)">+30 s</button>
+                <button type="button" class="btn btn-sm" (click)="applySuggestedDuration(60)">+1 min</button>
+              </div>
+              @if (subtitleSuggestionAtComposer()) {
+                <button
+                  type="button"
+                  class="btn btn-sm btn-emerald"
+                  (click)="applySubtitleSuggestionToComposer()"
+                  title="Completar con el texto del subtítulo en este momento"
+                >
+                  💬 Usar subtítulo
+                </button>
+              }
+            </div>
+
+            <div class="yt-color-row">
+              @if (cKind === 'free_text') {
+                <span class="yt-mini-label">Fondo:</span>
+                <button
+                  type="button"
+                  class="color-dot is-transparent-dot"
+                  [class.active]="!composerFreeTextBg()"
+                  (click)="composerFreeTextBg.set(null)"
+                  title="Sin fondo"
+                >
+                  ∅
+                </button>
+                @for (color of palette; track color) {
+                  <button
+                    type="button"
+                    class="color-dot"
+                    [style.backgroundColor]="color"
+                    [class.active]="composerFreeTextBg() === color"
+                    (click)="composerFreeTextBg.set(color)"
+                  ></button>
+                }
+                <button
+                  type="button"
+                  class="color-dot"
+                  style="background-color: #FFFCF5"
+                  [class.active]="composerFreeTextBg() === '#FFFCF5'"
+                  (click)="composerFreeTextBg.set('#FFFCF5')"
+                ></button>
+              } @else {
+                <span class="yt-mini-label">Color:</span>
+                @for (color of notePalette; track color) {
+                  <button
+                    type="button"
+                    class="color-dot"
+                    [style.backgroundColor]="color"
+                    [class.active]="composerColorHex() === color"
+                    (click)="composerColorHex.set(color)"
+                  ></button>
+                }
+              }
+
+              @if (customGroups().length > 0) {
+                <select
+                  class="select yt-group-select"
+                  [ngModel]="composerGroupTitle()"
+                  (ngModelChange)="composerGroupTitle.set($event)"
+                >
+                  <option value="">Sin subgrupo</option>
+                  @for (g of customGroups(); track g) {
+                    <option [value]="g">{{ g }}</option>
+                  }
+                </select>
+              }
+            </div>
+
+            <app-rich-note-editor
+              [value]="composerText()"
+              [fontSize]="composerFontSize()"
+              [placeholder]="
+                cKind === 'free_text'
+                  ? 'Escribe el texto libre para este tramo del video…'
+                  : 'Escribe tu nota con formato para este tramo del video…'
+              "
+              (valueChange)="composerText.set($event)"
+              (fontSizeChange)="composerFontSize.set($event)"
+              (commit)="saveComposerAnnotation(false)"
+              (cancel)="composerKind.set(null)"
+            />
+
+            <div class="yt-editor-actions">
+              <button
+                type="button"
+                class="btn btn-sm btn-emerald"
+                [disabled]="savingAnnotation() || !hasPlainContent(composerText())"
+                (click)="saveComposerAnnotation(true)"
+              >
+                Guardar y + Nodo
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                [disabled]="savingAnnotation() || !hasPlainContent(composerText())"
+                (click)="saveComposerAnnotation(false)"
+              >
+                {{ cKind === 'free_text' ? 'Guardar texto libre' : 'Guardar nota' }}
+              </button>
+              <button type="button" class="btn btn-sm" (click)="composerKind.set(null)">
+                Cancelar
+              </button>
+            </div>
           </div>
         }
       </div>
 
-      <!-- Checkpoints List & Quick Creator -->
+      <!-- Checkpoints (Interactive Questions) Section with Full Create & Edit Support -->
       <div class="cp-section no-print">
         <div class="cp-section-header">
           <h4>Pausas interactivas ({{ sortedCheckpoints().length }})</h4>
-          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-            <app-undo-split-button
-              [items]="undoDisplayItems()"
-              [busy]="undoBusy()"
-              tooltip="Deshacer último cambio en pausas del video"
-              (undoOne)="undoLastVideoAction()"
-              (undoItem)="undoVideoActionAt($event)"
-              (undoAll)="undoAllVideoActions()"
-            />
-            <button
-              type="button"
-              class="btn btn-sm btn-primary"
-              (click)="toggleCreator()"
-            >
-              {{ showCreator() ? 'Cerrar formulario' : '+ Agregar pausa' }}
-            </button>
-          </div>
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            (click)="toggleCreator()"
+          >
+            {{ showCreator() ? 'Cerrar formulario' : '+ Agregar pausa' }}
+          </button>
         </div>
 
         @if (creatorError()) {
@@ -115,17 +633,23 @@ type VideoUndoAction =
         }
 
         @if (showCreator()) {
-          <form class="cp-form" (ngSubmit)="createCheckpoint()">
+          <form class="cp-form" (ngSubmit)="saveCheckpointForm()">
+            <div class="cp-form-title">
+              <strong>
+                {{ editingCheckpointId() ? 'Editar pausa interactiva' : 'Nueva pausa interactiva' }}
+              </strong>
+            </div>
+
             <div class="cp-time-row">
               <label>
-                Segundo exacto:
+                Minuto y segundo (mm:ss):
                 <input
-                  type="number"
+                  type="text"
                   class="input time-input"
-                  name="timestampSec"
-                  min="0"
-                  [ngModel]="newTimestampSec()"
-                  (ngModelChange)="newTimestampSec.set($event)"
+                  name="timestampText"
+                  [ngModel]="newTimestampText()"
+                  (ngModelChange)="newTimestampText.set($event)"
+                  placeholder="01:30"
                   required
                 />
               </label>
@@ -136,7 +660,7 @@ type VideoUndoAction =
                 (click)="captureCurrentSecond()"
                 [disabled]="!playerReady()"
               >
-                Capturar segundo actual
+                Capturar tiempo actual ({{ formatTime(currentTimeSec()) }})
               </button>
 
               <select
@@ -146,19 +670,19 @@ type VideoUndoAction =
                 (ngModelChange)="newQuestionType.set($event)"
               >
                 <option value="multiple_choice">Opción múltiple</option>
-                <option value="text_input">Respuesta abierta</option>
+                <option value="text_input">Respuesta corta</option>
               </select>
             </div>
 
-            <input
-              type="text"
-              class="input"
+            <textarea
+              class="textarea"
               name="prompt"
-              placeholder="Consigna o pregunta para esta pausa..."
+              rows="2"
+              placeholder="Escribe la pregunta que pausará el video…"
               [ngModel]="newPrompt()"
               (ngModelChange)="newPrompt.set($event)"
               required
-            />
+            ></textarea>
 
             @if (newQuestionType() === 'multiple_choice') {
               <div class="mc-options-editor">
@@ -169,7 +693,7 @@ type VideoUndoAction =
                       name="correctOpt"
                       [checked]="newCorrectIndex() === $index"
                       (change)="newCorrectIndex.set($index)"
-                      [title]="'Marcar opción ' + ($index + 1) + ' como correcta'"
+                      title="Marcar como respuesta correcta"
                     />
                     <input
                       type="text"
@@ -177,42 +701,61 @@ type VideoUndoAction =
                       [name]="'opt-' + $index"
                       [placeholder]="'Opción ' + ($index + 1)"
                       [ngModel]="opt"
-                      (ngModelChange)="updateOption($index, $event)"
+                      (ngModelChange)="updateOptionText($index, $event)"
                       required
                     />
+                    @if (newOptions().length > 2) {
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        (click)="removeOption($index)"
+                        aria-label="Quitar opción"
+                      >
+                        ×
+                      </button>
+                    }
                   </div>
                 }
-                <button type="button" class="btn btn-sm" (click)="addOptionRow()">
-                  + Añadir opción
+                <button type="button" class="btn btn-sm" (click)="addOption()">
+                  + Agregar opción
                 </button>
               </div>
             } @else {
-              <input
-                type="text"
-                class="input"
+              <textarea
+                class="textarea"
                 name="referenceAnswer"
-                placeholder="Respuesta orientativa de referencia (opcional)"
+                rows="2"
+                placeholder="Respuesta de referencia (opcional)"
                 [ngModel]="newReferenceAnswer()"
                 (ngModelChange)="newReferenceAnswer.set($event)"
-              />
+              ></textarea>
             }
 
             <input
               type="text"
               class="input"
               name="explanation"
-              placeholder="Explicación breve que se muestra al responder (opcional)"
+              placeholder="Explicación breve tras responder (opcional)"
               [ngModel]="newExplanation()"
               (ngModelChange)="newExplanation.set($event)"
             />
 
             <div class="cp-form-actions">
+              <button type="button" class="btn btn-sm" (click)="cancelCheckpointForm()">
+                Cancelar
+              </button>
               <button
                 type="submit"
                 class="btn btn-sm btn-primary"
                 [disabled]="savingCheckpoint()"
               >
-                Guardar pausa
+                {{
+                  savingCheckpoint()
+                    ? 'Guardando…'
+                    : editingCheckpointId()
+                      ? 'Guardar cambios'
+                      : 'Guardar pausa'
+                }}
               </button>
             </div>
           </form>
@@ -220,18 +763,24 @@ type VideoUndoAction =
 
         @if (sortedCheckpoints().length === 0) {
           <p class="cp-empty">
-            Este video aún no tiene pausas interactivas. Agrega una para detener la reproducción
-            en un segundo exacto.
+            Aún no hay pausas interactivas en este video. Agrega una para practicar mientras lo ves.
           </p>
         } @else {
           <ul class="cp-list">
             @for (cp of sortedCheckpoints(); track cp.id) {
               <li class="cp-item" [class.resolved]="isResolved(cp.id)">
                 <div class="cp-info">
-                  <span class="badge">{{ formatTime(cp.timestampSec) }}</span>
+                  <button
+                    type="button"
+                    class="badge badge-primary cp-time-btn"
+                    (click)="seekToSecond(cp.timestampSec)"
+                    title="Saltar a este segundo del video"
+                  >
+                    {{ formatTime(cp.timestampSec) }}
+                  </button>
                   <span class="cp-prompt">{{ cp.prompt }}</span>
                   @if (isResolved(cp.id)) {
-                    <span class="badge badge-emerald">Resuelta</span>
+                    <span class="badge badge-emerald">Respondida</span>
                   }
                 </div>
                 <div class="cp-item-actions">
@@ -241,6 +790,22 @@ type VideoUndoAction =
                     (click)="openReviewModal(cp)"
                   >
                     Repasar pregunta
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    (click)="startEditCheckpoint(cp)"
+                    title="Modificar pregunta, opciones o minuto/segundo"
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    (click)="relateCheckpointToPdf(cp)"
+                    title="Relacionar esta pregunta y segundo del video con un PDF"
+                  >
+                    🔗 PDF
                   </button>
                   <button
                     type="button"
@@ -256,6 +821,484 @@ type VideoUndoAction =
         }
       </div>
 
+      <!-- Video Notes, Free Texts & Linked Concepts Tray Below Video (Same Power as PDF!) -->
+      <section class="video-annotations-tray no-print">
+        <div class="tray-header">
+          <div class="tray-title-group">
+            <h4>Notas, textos libres y conceptos del video</h4>
+            <span class="badge">{{ filteredTrayAnnotations().length }} notas</span>
+            <span class="badge badge-emerald">{{ videoNodes().length }} conceptos</span>
+          </div>
+
+          <div class="tray-header-controls">
+            <div class="control-group" role="group" aria-label="Formato de vista">
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="trayViewMode() === 'summary'"
+                (click)="trayViewMode.set('summary')"
+              >
+                Resumen
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="trayViewMode() === 'cards'"
+                (click)="trayViewMode.set('cards')"
+              >
+                Tarjetas
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="!showTrayMetadata()"
+              (click)="showTrayMetadata.set(!showTrayMetadata())"
+            >
+              {{ showTrayMetadata() ? 'Ocultar tipo y tiempo' : 'Mostrar tipo y tiempo' }}
+            </button>
+
+            @if (trayBodyHeightPx() !== null || hasResizedCards()) {
+              <button
+                type="button"
+                class="btn btn-sm btn-emerald"
+                (click)="fitAllTraySizes()"
+                title="Ajusta automáticamente el alto y tamaño para mostrar todo completo"
+              >
+                ⇕ Ver todo completo
+              </button>
+            }
+
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="showTray.set(!showTray())"
+            >
+              {{ showTray() ? 'Ocultar lista' : 'Mostrar lista' }}
+            </button>
+          </div>
+        </div>
+
+        @if (showTray()) {
+          <!-- Subgroups & Type filter bar -->
+          <div class="subgroups-index-bar">
+            <div class="group-by-row">
+              <span class="subgroups-index-label">Agrupar por:</span>
+              <div class="control-group">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="trayGroupBy() === 'custom'"
+                  (click)="setTrayGroupBy('custom')"
+                >
+                  Subgrupos
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="trayGroupBy() === 'type'"
+                  (click)="setTrayGroupBy('type')"
+                >
+                  Tipo
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="trayGroupBy() === 'color'"
+                  (click)="setTrayGroupBy('color')"
+                >
+                  Color
+                </button>
+              </div>
+            </div>
+
+            <div class="subgroups-chips">
+              @if (trayGroupBy() === 'custom') {
+                <button
+                  type="button"
+                  class="subgroup-chip"
+                  [class.is-active]="activeGroupFilter() === '__all__'"
+                  (click)="activeGroupFilter.set('__all__')"
+                >
+                  Todas ({{ annotations().length }})
+                </button>
+                @for (g of customGroups(); track g) {
+                  <button
+                    type="button"
+                    class="subgroup-chip"
+                    [class.is-active]="activeGroupFilter() === g"
+                    (click)="activeGroupFilter.set(g)"
+                  >
+                    📁 {{ g }}
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="btn btn-sm btn-emerald"
+                  (click)="promptNewSubgroup()"
+                >
+                  + Nuevo subgrupo
+                </button>
+              } @else if (trayGroupBy() === 'type') {
+                <button
+                  type="button"
+                  class="subgroup-chip"
+                  [class.is-active]="activeGroupFilter() === '__all__'"
+                  (click)="activeGroupFilter.set('__all__')"
+                >
+                  Todos ({{ annotations().length }})
+                </button>
+                <button
+                  type="button"
+                  class="subgroup-chip"
+                  [class.is-active]="activeGroupFilter() === 'type:note'"
+                  (click)="activeGroupFilter.set('type:note')"
+                >
+                  Notas
+                </button>
+                <button
+                  type="button"
+                  class="subgroup-chip"
+                  [class.is-active]="activeGroupFilter() === 'type:free_text'"
+                  (click)="activeGroupFilter.set('type:free_text')"
+                >
+                  Textos libres
+                </button>
+              } @else {
+                <button
+                  type="button"
+                  class="subgroup-chip"
+                  [class.is-active]="activeGroupFilter() === '__all__'"
+                  (click)="activeGroupFilter.set('__all__')"
+                >
+                  Todos los colores ({{ annotations().length }})
+                </button>
+                @for (c of usedColors(); track c) {
+                  <button
+                    type="button"
+                    class="subgroup-chip"
+                    [class.is-active]="activeGroupFilter() === 'color:' + c"
+                    (click)="activeGroupFilter.set('color:' + c)"
+                  >
+                    <span class="ann-dot" [style.backgroundColor]="c"></span>
+                    {{ colorName(c) }}
+                  </button>
+                }
+              }
+            </div>
+          </div>
+
+          <!-- Bulk selection bar -->
+          @if (selectedTrayIds().size > 0) {
+            <div class="tray-selection-bar">
+              <span>
+                <strong>{{ selectedTrayIds().size }}</strong>
+                {{ selectedTrayIds().size === 1 ? 'anotación seleccionada' : 'anotaciones seleccionadas' }}
+              </span>
+              <div class="tray-sel-actions">
+                <button type="button" class="btn btn-sm btn-emerald" (click)="createSubgroupFromSelection()">
+                  + Crear subgrupo con seleccionadas
+                </button>
+                @if (selectedTrayIds().size > 1) {
+                  <button type="button" class="btn btn-sm btn-danger" (click)="deleteSelectedTrayItems()">
+                    Eliminar ({{ selectedTrayIds().size }})
+                  </button>
+                }
+                <button type="button" class="btn btn-sm" (click)="clearTraySelection()">
+                  Limpiar
+                </button>
+              </div>
+            </div>
+          }
+
+          <div
+            #trayScrollBody
+            class="tray-scroll-body"
+            [class.has-custom-height]="trayBodyHeightPx() !== null"
+            [class.is-marquee-selecting]="!!trayMarqueeRect()"
+            [style.height.px]="trayBodyHeightPx()"
+            (mousedown)="onTrayMarqueeMouseDown($event)"
+            (click)="clearTraySelection()"
+          >
+            <!-- Linked Concepts of this Video -->
+            @if (videoNodes().length > 0) {
+              <div class="video-nodes-strip">
+                <span class="subgroups-index-label">Conceptos vinculados a este video:</span>
+                <div class="video-nodes-chips">
+                  @for (vNode of videoNodes(); track vNode.id) {
+                    <div
+                      class="video-node-pill"
+                      [class.is-related]="studyLink.relatedNodeIds().has(vNode.id)"
+                      (click)="onVideoNodeClick($event, vNode)"
+                      (dblclick)="onVideoNodeDblClick($event, vNode)"
+                      (contextmenu)="onVideoNodeContextMenu($event, vNode)"
+                      title="Clic para destacar relacionados · Doble clic para ir al segundo en el video · Clic derecho para opciones"
+                    >
+                      <span class="badge badge-primary">
+                        {{ formatTime(vNode.styleJson?.sourceTimestampSec ?? 0) }}
+                      </span>
+                      <span class="video-node-label">{{ vNode.label }}</span>
+                      @for (pLink of getPdfCrossLinksForNode(vNode.id); track pLink.nodeId) {
+                        <button
+                          type="button"
+                          class="badge badge-emerald cross-jump-chip"
+                          (click)="jumpToPdfCrossLink(pLink, $event)"
+                          [title]="'Ir al PDF (pág. ' + pLink.pageNumber + ')'"
+                        >
+                          📄 p. {{ pLink.pageNumber }}
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (filteredTrayAnnotations().length === 0) {
+              <p class="empty-hint">
+                Todavía no hay notas ni textos libres en este video. Usa
+                <strong>+ Nota aquí</strong> o <strong>+ Texto libre aquí</strong> arriba del video.
+              </p>
+            } @else if (trayViewMode() === 'summary') {
+              <div class="video-summary-sheet">
+                @for (ann of filteredTrayAnnotations(); track ann.id) {
+                  <div
+                    class="video-summary-row"
+                    [attr.data-video-ann-id]="ann.id"
+                    [class.is-selected]="selectedAnnotationId() === ann.id || selectedTrayIds().has(ann.id)"
+                    [class.is-related]="isAnnotationRelated(ann.id)"
+                    (click)="onTrayItemClick($event, ann)"
+                    (dblclick)="onTrayItemDblClick($event, ann)"
+                    (contextmenu)="onAnnotationContextMenu($event, ann)"
+                  >
+                    @if (showTrayMetadata()) {
+                      <span class="summary-inline-meta">
+                        <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
+                        <span>{{ ann.noteFormatJson?.kind === 'free_text' ? 'Texto libre' : 'Nota' }}</span>
+                        <span>· {{ formatAnnRange(ann) }}</span>
+                      </span>
+                    }
+                    <span class="summary-text-body" [innerHTML]="formatNoteHtml(ann.noteText)"></span>
+                    @for (pLink of getPdfCrossLinksForAnnotation(ann.id); track pLink.nodeId) {
+                      <button
+                        type="button"
+                        class="badge badge-emerald cross-jump-chip"
+                        (click)="jumpToPdfCrossLink(pLink, $event)"
+                        [title]="'Ir al PDF (pág. ' + pLink.pageNumber + ')'"
+                      >
+                        📄 PDF p. {{ pLink.pageNumber }}
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+            } @else {
+              <div class="video-cards-grid">
+                @for (ann of filteredTrayAnnotations(); track ann.id) {
+                  @let cSize = cardSizes()[ann.id];
+                  <article
+                    class="video-ann-card"
+                    [attr.data-video-ann-id]="ann.id"
+                    [class.is-selected]="selectedAnnotationId() === ann.id || selectedTrayIds().has(ann.id)"
+                    [class.is-related]="isAnnotationRelated(ann.id)"
+                    [style.width.px]="cSize?.w ?? null"
+                    [style.height.px]="cSize?.h ?? null"
+                    (mouseup)="captureCardResize($event, ann.id)"
+                    (click)="onTrayItemClick($event, ann)"
+                    (dblclick)="onTrayItemDblClick($event, ann)"
+                    (contextmenu)="onAnnotationContextMenu($event, ann)"
+                  >
+                    @if (showTrayMetadata()) {
+                      <div class="video-card-meta">
+                        <span class="ann-dot" [style.backgroundColor]="ann.colorHex"></span>
+                        <strong>{{ ann.noteFormatJson?.kind === 'free_text' ? 'Texto libre' : 'Nota' }}</strong>
+                        <span class="badge">{{ formatAnnRange(ann) }}</span>
+                        @if (ann.groupTitle) {
+                          <span class="badge">📁 {{ ann.groupTitle }}</span>
+                        }
+                        @if (hasLinkedNode(ann.id)) {
+                          <span class="badge badge-emerald">Concepto</span>
+                        }
+                        @for (pLink of getPdfCrossLinksForAnnotation(ann.id); track pLink.nodeId) {
+                          <button
+                            type="button"
+                            class="badge badge-primary cross-jump-chip"
+                            (click)="jumpToPdfCrossLink(pLink, $event)"
+                            [title]="'Ir al PDF (pág. ' + pLink.pageNumber + ')'"
+                          >
+                            📄 p. {{ pLink.pageNumber }}
+                          </button>
+                        }
+                      </div>
+                    }
+                    <div class="video-card-body" [innerHTML]="formatNoteHtml(ann.noteText)"></div>
+                  </article>
+                }
+              </div>
+            }
+          </div>
+
+          <div
+            class="tray-resize-bar"
+            title="Arrastra para cambiar el alto de esta sección (doble clic para ver todo completo)"
+            (mousedown)="startResizingTrayHeight($event)"
+            (dblclick)="fitAllTraySizes()"
+          >
+            <span class="tray-resize-pill" aria-hidden="true"></span>
+          </div>
+        }
+      </section>
+
+      <!-- Context Menu (always kept inside viewport!) -->
+      @if (contextMenu(); as menu) {
+        <div
+          class="video-context-menu no-print"
+          [appKeepInViewport]="menu.x + ',' + menu.y + ',' + menu.annotations.length"
+          [style.left.px]="menu.x"
+          [style.top.px]="menu.y"
+          (click)="$event.stopPropagation()"
+          (contextmenu)="$event.preventDefault()"
+        >
+          @if (menu.node; as vn) {
+            <div class="ctx-header">
+              <strong>{{ vn.label }}</strong>
+              <span class="badge">{{ formatTime(vn.styleJson?.sourceTimestampSec ?? 0) }}</span>
+            </div>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="seekToSecond(vn.styleJson?.sourceTimestampSec ?? 0); closeContextMenu()"
+            >
+              Ir a este segundo en el video
+            </button>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="studyLink.requestJumpToGraphNode(vn.id, vn.sourceAnnotationId); closeContextMenu()"
+            >
+              Ver concepto en el mapa
+            </button>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="relateVideoNodeToPdf(vn); closeContextMenu()"
+            >
+              🔗 Relacionar con PDF…
+            </button>
+          } @else if (menu.bulkSelection && menu.annotations.length > 1) {
+            <div class="ctx-header">
+              <strong>{{ menu.annotations.length }} anotaciones seleccionadas</strong>
+            </div>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="createSubgroupFromSelection(); closeContextMenu()"
+            >
+              + Nuevo subgrupo con seleccionadas
+            </button>
+            <div class="ctx-divider"></div>
+            <button
+              type="button"
+              class="ctx-item ctx-danger"
+              (click)="deleteSelectedTrayItems(); closeContextMenu()"
+            >
+              Eliminar seleccionadas ({{ menu.annotations.length }})
+            </button>
+          } @else if (menu.annotations.length === 1) {
+            @let target = menu.annotations[0];
+            <div class="ctx-header">
+              <span class="ann-dot" [style.backgroundColor]="target.colorHex"></span>
+              <strong>{{ target.noteFormatJson?.kind === 'free_text' ? 'Texto libre' : 'Nota' }}</strong>
+              <span class="badge">{{ formatAnnRange(target) }}</span>
+            </div>
+
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="startEditAnnotation(target); closeContextMenu()"
+            >
+              Editar texto, formato y tiempos
+            </button>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="jumpToVideoAnnotation(target); closeContextMenu()"
+            >
+              Ir a {{ formatTime(target.noteFormatJson?.videoStartSec ?? 0) }} en el video
+            </button>
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="toggleNoteVsFreeText(target); closeContextMenu()"
+            >
+              {{
+                target.noteFormatJson?.kind === 'free_text'
+                  ? 'Convertir en tarjeta de nota'
+                  : 'Convertir en texto libre'
+              }}
+            </button>
+            @if (hasLinkedNode(target.id)) {
+              <button
+                type="button"
+                class="ctx-item"
+                (click)="jumpToLinkedNode(target); closeContextMenu()"
+              >
+                Ir al concepto en el mapa
+              </button>
+            } @else {
+              <button
+                type="button"
+                class="ctx-item"
+                (click)="emitNodeFromAnnotation(target); closeContextMenu()"
+              >
+                + Crear concepto en el mapa
+              </button>
+            }
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="relateAnnotationToPdf(target); closeContextMenu()"
+            >
+              🔗 Relacionar con PDF…
+            </button>
+
+            <div class="ctx-submenu-group">
+              <span class="yt-mini-label">Subgrupo:</span>
+              <select
+                class="select yt-group-select"
+                [ngModel]="target.groupTitle || ''"
+                (ngModelChange)="assignAnnotationGroup(target, $event); closeContextMenu()"
+              >
+                <option value="">Sin subgrupo</option>
+                @for (g of customGroups(); track g) {
+                  <option [value]="g">{{ g }}</option>
+                }
+              </select>
+            </div>
+
+            <div class="ctx-divider"></div>
+            <button
+              type="button"
+              class="ctx-item ctx-danger"
+              (click)="requestDeleteAnnotation(target); closeContextMenu()"
+            >
+              Eliminar
+            </button>
+          }
+        </div>
+      }
+
+      @if (trayMarqueeRect(); as mr) {
+        <div
+          class="marquee-selection-box no-print"
+          [style.left.px]="mr.left"
+          [style.top.px]="mr.top"
+          [style.width.px]="mr.width"
+          [style.height.px]="mr.height"
+        ></div>
+      }
+
       @if (activeCheckpoint(); as cp) {
         <app-checkpoint-modal
           [checkpoint]="cp"
@@ -270,37 +1313,51 @@ type VideoUndoAction =
 })
 export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private readonly lessonApi = inject(LessonApiService);
+  private readonly annotationApi = inject(AnnotationApiService);
+  private readonly graphApi = inject(GraphApiService);
+  private readonly dialog = inject(NodariaDialogService);
+  readonly studyLink = inject(StudyLinkService);
+  private readonly sanitizer = inject(DomSanitizer);
   private readonly ngZone = inject(NgZone);
 
   @Input({ required: true }) block!: LessonBlock;
+  @Input({ required: true }) lessonId!: string;
   @Output() checkpointsChanged = new EventEmitter<VideoCheckpoint[]>();
+  @Output() annotationsChanged = new EventEmitter<TextAnnotation[]>();
+  @Output() createNodeRequested = new EventEmitter<NodeFromVideoRequest>();
 
+  @ViewChild('videoRoot') videoRootRef?: ElementRef<HTMLElement>;
+  @ViewChild('videoStage') videoStageRef?: ElementRef<HTMLDivElement>;
   @ViewChild('ytContainer') ytContainerRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('trayScrollBody') trayScrollBodyRef?: ElementRef<HTMLDivElement>;
+
+  readonly palette = [
+    '#FEF08A',
+    '#BFDBFE',
+    '#BBF7D0',
+    '#FBCFE8',
+    '#FED7AA',
+    '#DDD6FE',
+    '#FECACA',
+  ];
+  readonly notePalette = ['#FEF08A', '#BFDBFE', '#BBF7D0', '#FBCFE8', '#FFFCF5'];
 
   readonly checkpoints = signal<VideoCheckpoint[]>([]);
-  readonly sortedCheckpoints = computed(() =>
-    [...this.checkpoints()].sort((a, b) => a.timestampSec - b.timestampSec),
-  );
-
+  readonly annotations = signal<TextAnnotation[]>([]);
+  readonly transcriptSegments = signal<YoutubeTranscriptSegment[]>([]);
+  readonly currentTimeSec = signal(0);
   readonly playerReady = signal(false);
   readonly playerError = signal<string | null>(null);
   readonly activeCheckpoint = signal<VideoCheckpoint | null>(null);
   readonly isReviewModal = signal(false);
-  readonly resolvedVersion = signal(0);
+  readonly infoMessage = signal<string | null>(null);
 
+  // Checkpoint create/edit state
   readonly showCreator = signal(false);
+  readonly editingCheckpointId = signal<string | null>(null);
   readonly creatorError = signal<string | null>(null);
   readonly savingCheckpoint = signal(false);
-  readonly undoStack = signal<VideoUndoAction[]>([]);
-  readonly undoBusy = signal(false);
-
-  readonly undoDisplayItems = computed<UndoHistoryDisplayItem[]>(() =>
-    this.undoStack().map((a) => ({
-      label: a.label,
-      detail: `${formatTimestamp(a.checkpoint.timestampSec)} · ${a.checkpoint.prompt.slice(0, 34)}`,
-    })),
-  );
-  readonly newTimestampSec = signal(0);
+  readonly newTimestampText = signal('00:00');
   readonly newQuestionType = signal<CheckpointQuestionType>('multiple_choice');
   readonly newPrompt = signal('');
   readonly newOptions = signal<string[]>(['', '']);
@@ -308,40 +1365,243 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   readonly newReferenceAnswer = signal('');
   readonly newExplanation = signal('');
 
+  // Video Note / Free Text Composer
+  readonly composerKind = signal<'note' | 'free_text' | null>(null);
+  readonly composerStartText = signal('00:00');
+  readonly composerEndText = signal('00:10');
+  readonly composerText = signal('');
+  readonly composerColorHex = signal('#FEF08A');
+  readonly composerFreeTextBg = signal<string | null>(null);
+  readonly composerFontSize = signal<'sm' | 'md' | 'lg'>('md');
+  readonly composerGroupTitle = signal('');
+  readonly savingAnnotation = signal(false);
+
+  // Overlays & Editing
+  readonly showAllOverlaysAlways = signal(false);
+  readonly expandedNoteId = signal<string | null>(null);
+  readonly selectedAnnotationId = signal<string | null>(null);
+  readonly selectedTrayIds = signal<Set<string>>(new Set());
+  readonly lastTrayAnchorId = signal<string | null>(null);
+  readonly editingAnnotationId = signal<string | null>(null);
+  readonly editingNoteText = signal('');
+  readonly editingStartText = signal('00:00');
+  readonly editingEndText = signal('00:10');
+  readonly editingColorHex = signal('#FEF08A');
+  readonly editingFreeTextBg = signal<string | null>(null);
+  readonly editingFontSize = signal<'sm' | 'md' | 'lg'>('md');
+
+  // Tray controls
+  readonly showTray = signal(true);
+  readonly trayViewMode = signal<VideoTrayViewMode>('cards');
+  readonly showTrayMetadata = signal(true);
+  readonly trayGroupBy = signal<VideoTrayGroupBy>('custom');
+  readonly activeGroupFilter = signal<string>('__all__');
+  readonly savedEmptyGroups = signal<string[]>([]);
+  readonly trayBodyHeightPx = signal<number | null>(null);
+  readonly cardSizes = signal<Record<string, { w: number; h: number }>>({});
+  readonly trayMarqueeRect = signal<{ left: number; top: number; width: number; height: number } | null>(null);
+  readonly contextMenu = signal<VideoContextMenuState | null>(null);
+
+  // Undo History
+  readonly undoStack = signal<VideoUndoAction[]>([]);
+  readonly undoBusy = signal(false);
+
+  readonly undoDisplayItems = computed<UndoHistoryDisplayItem[]>(() =>
+    this.undoStack().map((a) => ({
+      label: a.label,
+      detail: this.formatUndoDetail(a),
+    })),
+  );
+
   private readonly resolvedCheckpointIds = new Set<string>();
+  private readonly resolvedVersion = signal(0);
+  private readonly safeHtmlCache = new Map<string, SafeHtml>();
   private player: YTPlayerInstance | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private mountedVideoId: string | null = null;
-  private viewReady = false;
+  private loadedBlockId: string | null = null;
+  private lastHandledVideoFocusToken = 0;
+  private lastHandledAnnSyncToken = 0;
+  private lastHandledAnnDeleteToken = 0;
+  private suppressNextTrayClear = false;
+
+  private overlayDragState: {
+    ann: TextAnnotation;
+    startX: number;
+    startY: number;
+    origPos: { x: number; y: number };
+    moved: boolean;
+  } | null = null;
+
+  private overlayResizeState: {
+    ann: TextAnnotation;
+    startX: number;
+    startY: number;
+    origW: number;
+    origH: number;
+    moved: boolean;
+  } | null = null;
+
+  private trayHeightResizeState: {
+    startY: number;
+    origH: number;
+    moved: boolean;
+  } | null = null;
+
+  private trayMarqueeState: {
+    startX: number;
+    startY: number;
+    additive: boolean;
+    baseIds: Set<string>;
+    active: boolean;
+  } | null = null;
+
+  readonly sortedCheckpoints = computed(() =>
+    [...this.checkpoints()].sort((a, b) => a.timestampSec - b.timestampSec),
+  );
+
+  readonly sortedAnnotations = computed(() =>
+    [...this.annotations()].sort((a, b) => {
+      const sa = a.noteFormatJson?.videoStartSec ?? 0;
+      const sb = b.noteFormatJson?.videoStartSec ?? 0;
+      return sa !== sb ? sa - sb : a.id.localeCompare(b.id, undefined, { numeric: true });
+    }),
+  );
+
+  readonly videoNodes = computed<ConceptNode[]>(() => {
+    if (!this.block) return [];
+    return this.studyLink
+      .findNodesForBlock(this.block.id)
+      .sort(
+        (a, b) =>
+          (a.styleJson?.sourceTimestampSec ?? 0) - (b.styleJson?.sourceTimestampSec ?? 0),
+      );
+  });
+
+  readonly visibleOverlayAnnotations = computed<TextAnnotation[]>(() => {
+    const now = this.currentTimeSec();
+    const showAll = this.showAllOverlaysAlways();
+    const selId = this.selectedAnnotationId();
+    const editId = this.editingAnnotationId();
+    return this.sortedAnnotations().filter((ann) => {
+      if (showAll || ann.id === selId || ann.id === editId) return true;
+      const start = ann.noteFormatJson?.videoStartSec ?? 0;
+      const end = ann.noteFormatJson?.videoEndSec ?? start + 10;
+      return now >= start && now <= Math.max(start, end);
+    });
+  });
+
+  readonly customGroups = computed<string[]>(() => {
+    const set = new Set<string>(this.savedEmptyGroups());
+    for (const a of this.annotations()) {
+      if (a.groupTitle?.trim()) set.add(a.groupTitle.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  });
+
+  readonly usedColors = computed<string[]>(() => {
+    const set = new Set<string>();
+    for (const a of this.annotations()) {
+      set.add((a.noteFormatJson?.bgColorHex || a.colorHex || '#FEF08A').toUpperCase());
+    }
+    return Array.from(set);
+  });
+
+  readonly filteredTrayAnnotations = computed<TextAnnotation[]>(() => {
+    const list = this.sortedAnnotations();
+    const filter = this.activeGroupFilter();
+    if (filter === '__all__') return list;
+    if (filter === 'type:note') {
+      return list.filter((a) => a.noteFormatJson?.kind !== 'free_text');
+    }
+    if (filter === 'type:free_text') {
+      return list.filter((a) => a.noteFormatJson?.kind === 'free_text');
+    }
+    if (filter.startsWith('color:')) {
+      const hex = filter.slice(6).toUpperCase();
+      return list.filter(
+        (a) => (a.noteFormatJson?.bgColorHex || a.colorHex || '#FEF08A').toUpperCase() === hex,
+      );
+    }
+    return list.filter((a) => (a.groupTitle ?? '').trim() === filter);
+  });
+
+  readonly subtitleSuggestionAtComposer = computed<string>(() => {
+    const sec = parseTimeStringToSeconds(this.composerStartText());
+    return this.getSubtitleAround(sec);
+  });
+
+  readonly watchUrl = computed(() => {
+    const content = this.videoContent();
+    const id =
+      content.youtubeVideoId || extractYoutubeVideoId(content.youtubeUrl || '') || '';
+    return id ? `https://www.youtube.com/watch?v=${id}` : content.youtubeUrl || 'https://www.youtube.com';
+  });
+
+  constructor() {
+    // Jump directly to a video timestamp when requested from PDF cross-link or Concept Map!
+    effect(
+      () => {
+        const req = this.studyLink.videoFocusRequest();
+        if (!req || req.token === this.lastHandledVideoFocusToken) return;
+        if (req.blockId && this.block && req.blockId !== this.block.id) return;
+        this.lastHandledVideoFocusToken = req.token;
+
+        if (req.annotationId) {
+          this.selectedAnnotationId.set(req.annotationId);
+          this.selectedTrayIds.set(new Set([req.annotationId]));
+          this.expandedNoteId.set(req.annotationId);
+        }
+        this.seekToSecond(req.timestampSec);
+        this.videoRootRef?.nativeElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      },
+      { allowSignalWrites: true },
+    );
+
+    // Keep annotations synced if edited from Concept Graph
+    effect(
+      () => {
+        const synced = this.studyLink.annotationSynced();
+        if (!synced || synced.token === this.lastHandledAnnSyncToken) return;
+        if (!this.block || synced.annotation.blockId !== this.block.id) return;
+        this.lastHandledAnnSyncToken = synced.token;
+        this.setAnnotationsAndBroadcast(
+          this.annotations().map((a) => (a.id === synced.annotation.id ? synced.annotation : a)),
+        );
+      },
+      { allowSignalWrites: true },
+    );
+
+    effect(
+      () => {
+        const del = this.studyLink.annotationDeleted();
+        if (!del || del.token === this.lastHandledAnnDeleteToken) return;
+        this.lastHandledAnnDeleteToken = del.token;
+        if (this.annotations().some((a) => a.id === del.annotationId)) {
+          this.setAnnotationsAndBroadcast(
+            this.annotations().filter((a) => a.id !== del.annotationId),
+          );
+        }
+      },
+      { allowSignalWrites: true },
+    );
+  }
 
   videoContent(): VideoInteractiveContent {
     return this.block.contentJson as VideoInteractiveContent;
   }
 
-  watchUrl(): string {
-    const content = this.videoContent();
-    const id =
-      content.youtubeVideoId || extractYoutubeVideoId(content.youtubeUrl || '') || '';
-    return id ? `https://www.youtube.com/watch?v=${id}` : content.youtubeUrl;
+  formatTime(sec: number): string {
+    return formatTimestamp(sec);
   }
 
-  ngAfterViewInit(): void {
-    this.viewReady = true;
-    void this.initPlayerIfNeeded();
-  }
-
-  ngOnChanges(changes: SimpleChanges): void {
-    if (changes['block'] && this.block) {
-      this.checkpoints.set(this.block.checkpoints ?? []);
-      if (this.viewReady) {
-        void this.initPlayerIfNeeded();
-      }
+  formatAnnRange(ann: TextAnnotation): string {
+    const start = ann.noteFormatJson?.videoStartSec ?? 0;
+    const end = ann.noteFormatJson?.videoEndSec;
+    if (typeof end === 'number' && end > start) {
+      return `${formatTimestamp(start)}–${formatTimestamp(end)}`;
     }
-  }
-
-  ngOnDestroy(): void {
-    this.stopPolling();
-    this.destroyPlayer();
+    return formatTimestamp(start);
   }
 
   isResolved(checkpointId: string): boolean {
@@ -349,41 +1609,1068 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     return this.resolvedCheckpointIds.has(checkpointId);
   }
 
-  formatTime(sec: number): string {
-    return formatTimestamp(sec);
+  hasLinkedNode(annId: string): boolean {
+    return this.studyLink.findNodesForAnnotation(annId).length > 0;
   }
 
-  captureCurrentSecond(): void {
-    if (!this.player) {
+  isAnnotationRelated(annId: string): boolean {
+    return this.studyLink.relatedAnnotationIds().has(annId);
+  }
+
+  getPdfCrossLinksForAnnotation(annId: string): CrossLinkTarget[] {
+    return this.studyLink.getCrossTargetsForAnnotation(annId, 'pdf');
+  }
+
+  getPdfCrossLinksForNode(nodeId: string): CrossLinkTarget[] {
+    return this.studyLink.getCrossTargetsForNode(nodeId, 'pdf');
+  }
+
+  jumpToPdfCrossLink(link: CrossLinkTarget, event: Event): void {
+    event.stopPropagation();
+    if (link.pageNumber === null) return;
+    this.studyLink.requestJumpToPdfAnnotation(
+      link.blockId,
+      link.pageNumber,
+      link.annotationId,
+      link.nodeId,
+      link.label,
+      link.sourceRectsJson ?? null,
+    );
+  }
+
+  formatNoteHtml(raw: string | null | undefined): SafeHtml {
+    const key = raw ?? '';
+    const cached = this.safeHtmlCache.get(key);
+    if (cached) return cached;
+    const safe = this.sanitizer.bypassSecurityTrustHtml(renderFormattedNoteHtml(key));
+    this.safeHtmlCache.set(key, safe);
+    return safe;
+  }
+
+  plainPreview(raw: string | null | undefined, max = 54): string {
+    const plain = stripNoteFormatting(raw).trim();
+    return plain.length > max ? `${plain.slice(0, max - 1)}…` : plain;
+  }
+
+  hasPlainContent(raw: string): boolean {
+    return stripNoteFormatting(raw).trim().length > 0;
+  }
+
+  colorName(hex: string): string {
+    const map: Record<string, string> = {
+      '#FEF08A': 'Amarillo',
+      '#BFDBFE': 'Azul',
+      '#BBF7D0': 'Verde',
+      '#FBCFE8': 'Rosa',
+      '#FED7AA': 'Naranja',
+      '#DDD6FE': 'Violeta',
+      '#FECACA': 'Rojo',
+      '#FFFCF5': 'Claro',
+    };
+    return map[hex.toUpperCase()] ?? hex;
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['block'] && this.block) {
+      this.checkpoints.set(this.block.checkpoints ?? []);
+      const anns = this.block.annotations ?? [];
+      this.annotations.set(anns);
+      this.studyLink.setBlockAnnotations(this.block.id, anns);
+
+      if (this.loadedBlockId !== this.block.id) {
+        this.loadedBlockId = this.block.id;
+        this.loadVideoTrayPrefs();
+      }
+      if (this.ytContainerRef) {
+        void this.initPlayerIfNeeded();
+      }
+    }
+  }
+
+  ngAfterViewInit(): void {
+    void this.initPlayerIfNeeded();
+  }
+
+  ngOnDestroy(): void {
+    this.stopPolling();
+    this.destroyPlayer();
+  }
+
+  // --- Global Listeners (Drag/Resize Overlays, Tray Height, Marquee, Shortcuts) ---
+  @HostListener('document:click')
+  onDocumentClick(): void {
+    if (this.contextMenu()) {
+      this.contextMenu.set(null);
+    }
+  }
+
+  @HostListener('window:keydown', ['$event'])
+  onWindowKeyDown(event: KeyboardEvent): void {
+    const target = event.target as HTMLElement | null;
+    const isTyping =
+      !!target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable);
+
+    if (event.key === 'Escape') {
+      this.contextMenu.set(null);
+      if (this.editingAnnotationId()) {
+        this.cancelEditAnnotation();
+      }
       return;
     }
-    const sec = Math.max(0, Math.floor(this.player.getCurrentTime()));
-    this.newTimestampSec.set(sec);
+
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'z' &&
+      !isTyping &&
+      this.undoStack().length > 0 &&
+      this.studyLink.peekUndoOwner() === 'video'
+    ) {
+      event.preventDefault();
+      void this.undoLastVideoAction();
+      return;
+    }
+
+    if ((event.key === 'Delete' || event.key === 'Backspace') && !isTyping) {
+      if (this.selectedTrayIds().size > 1) {
+        event.preventDefault();
+        void this.deleteSelectedTrayItems();
+        return;
+      }
+      const selId = this.selectedAnnotationId();
+      if (selId) {
+        const ann = this.annotations().find((a) => a.id === selId);
+        if (ann) {
+          event.preventDefault();
+          void this.requestDeleteAnnotation(ann);
+        }
+      }
+    }
   }
 
+  @HostListener('window:mousemove', ['$event'])
+  onWindowMouseMove(event: MouseEvent): void {
+    if (this.trayMarqueeState) {
+      const mq = this.trayMarqueeState;
+      const dx = event.clientX - mq.startX;
+      const dy = event.clientY - mq.startY;
+      if (!mq.active && Math.hypot(dx, dy) > 5) {
+        mq.active = true;
+      }
+      if (!mq.active) return;
+      window.getSelection()?.removeAllRanges();
+      const left = Math.min(mq.startX, event.clientX);
+      const top = Math.min(mq.startY, event.clientY);
+      const width = Math.abs(dx);
+      const height = Math.abs(dy);
+      this.trayMarqueeRect.set({ left, top, width, height });
+      this.applyTrayMarqueeSelection(left, top, left + width, top + height, mq.additive, mq.baseIds);
+      return;
+    }
+
+    if (this.trayHeightResizeState) {
+      const rz = this.trayHeightResizeState;
+      const dy = event.clientY - rz.startY;
+      if (Math.abs(dy) > 2) rz.moved = true;
+      if (!rz.moved) return;
+      this.trayBodyHeightPx.set(Math.round(Math.max(120, Math.min(1200, rz.origH + dy))));
+      return;
+    }
+
+    if (this.overlayDragState) {
+      const drag = this.overlayDragState;
+      const stage = this.videoStageRef?.nativeElement;
+      if (!stage) return;
+      const rect = stage.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (Math.hypot(dx, dy) > 3) drag.moved = true;
+      if (!drag.moved) return;
+
+      const nx = Number(Math.max(0.01, Math.min(0.88, drag.origPos.x + dx / rect.width)).toFixed(4));
+      const ny = Number(Math.max(0.01, Math.min(0.86, drag.origPos.y + dy / rect.height)).toFixed(4));
+      this.annotations.set(
+        this.annotations().map((item) => {
+          if (item.id !== drag.ann.id) return item;
+          return {
+            ...item,
+            noteFormatJson: {
+              ...(item.noteFormatJson ?? {}),
+              notePos: { x: nx, y: ny },
+            },
+          };
+        }),
+      );
+      return;
+    }
+
+    if (this.overlayResizeState) {
+      const rz = this.overlayResizeState;
+      const stage = this.videoStageRef?.nativeElement;
+      if (!stage) return;
+      const rect = stage.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const dx = event.clientX - rz.startX;
+      const dy = event.clientY - rz.startY;
+      if (Math.hypot(dx, dy) > 2) rz.moved = true;
+      if (!rz.moved) return;
+
+      const nextW = Number(Math.max(0.12, Math.min(0.92, rz.origW + dx / rect.width)).toFixed(4));
+      const nextH = Number(Math.max(0.07, Math.min(0.85, rz.origH + dy / rect.height)).toFixed(4));
+      this.annotations.set(
+        this.annotations().map((item) => {
+          if (item.id !== rz.ann.id) return item;
+          return {
+            ...item,
+            noteFormatJson: {
+              ...(item.noteFormatJson ?? {}),
+              boxWidth: nextW,
+              boxHeight: nextH,
+            },
+          };
+        }),
+      );
+    }
+  }
+
+  @HostListener('window:mouseup')
+  onWindowMouseUp(): void {
+    if (this.trayMarqueeState) {
+      const wasActive = this.trayMarqueeState.active;
+      this.trayMarqueeState = null;
+      this.trayMarqueeRect.set(null);
+      if (wasActive) {
+        this.suppressNextTrayClear = true;
+        setTimeout(() => (this.suppressNextTrayClear = false), 80);
+      }
+      return;
+    }
+
+    if (this.trayHeightResizeState) {
+      const moved = this.trayHeightResizeState.moved;
+      this.trayHeightResizeState = null;
+      if (moved) this.saveVideoTrayPrefs();
+      return;
+    }
+
+    if (this.overlayDragState) {
+      const drag = this.overlayDragState;
+      this.overlayDragState = null;
+      if (!drag.moved) return;
+      const updated = this.annotations().find((a) => a.id === drag.ann.id);
+      if (!updated) return;
+      this.persistAnnotationPatch(drag.ann, { noteFormatJson: updated.noteFormatJson ?? null }, 'mover sobre el video');
+      return;
+    }
+
+    if (this.overlayResizeState) {
+      const rz = this.overlayResizeState;
+      this.overlayResizeState = null;
+      if (!rz.moved) return;
+      const updated = this.annotations().find((a) => a.id === rz.ann.id);
+      if (!updated) return;
+      this.persistAnnotationPatch(rz.ann, { noteFormatJson: updated.noteFormatJson ?? null }, 'cambiar tamaño sobre el video');
+    }
+  }
+
+  // --- Subtitles Helper ---
+  private loadTranscript(videoId: string): void {
+    this.lessonApi.getYoutubeTranscript(videoId).subscribe((res) => {
+      this.transcriptSegments.set(res.available ? res.segments : []);
+    });
+  }
+
+  getSubtitleAround(sec: number): string {
+    const segs = this.transcriptSegments();
+    if (segs.length === 0) return '';
+    const matching = segs.filter(
+      (s) => s.endSec >= Math.max(0, sec - 3) && s.startSec <= sec + 5,
+    );
+    if (matching.length === 0) return '';
+    const joined = matching
+      .map((s) => s.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return joined.length > 160 ? `${joined.slice(0, 157)}…` : joined;
+  }
+
+  // --- Video Concept Nodes & Cross-Links ---
+  createNodeAtCurrentTime(): void {
+    const sec = this.getLiveCurrentSec();
+    try {
+      this.player?.pauseVideo();
+    } catch {
+      // Ignore
+    }
+    const sub = this.getSubtitleAround(sec);
+    const label = sub
+      ? sub.slice(0, 68)
+      : `${this.videoContent().title || 'Video'} (${formatTimestamp(sec)})`;
+
+    this.createNodeRequested.emit({
+      sourceBlockId: this.block.id,
+      sourceAnnotationId: null,
+      sourceTimestampSec: sec,
+      suggestedLabel: label,
+      suggestedSummary: sub || `Momento ${formatTimestamp(sec)} del video`,
+    });
+  }
+
+  emitNodeFromAnnotation(ann: TextAnnotation): void {
+    const startSec = ann.noteFormatJson?.videoStartSec ?? this.getLiveCurrentSec();
+    const endSec = ann.noteFormatJson?.videoEndSec ?? null;
+    const plain = stripNoteFormatting(ann.noteText).trim();
+    this.createNodeRequested.emit({
+      sourceBlockId: this.block.id,
+      sourceAnnotationId: ann.id,
+      sourceTimestampSec: startSec,
+      sourceEndSec: endSec,
+      suggestedLabel: plain.slice(0, 72) || `Video ${formatTimestamp(startSec)}`,
+      suggestedSummary: plain,
+    });
+  }
+
+  relateCurrentTimeToPdf(): void {
+    const sec = this.getLiveCurrentSec();
+    const sub = this.getSubtitleAround(sec);
+    this.studyLink.openCrossLinkDialog({
+      sourceKind: 'video',
+      sourceBlockId: this.block.id,
+      sourceAnnotationId: null,
+      sourceTimestampSec: sec,
+      suggestedLabel: sub ? sub.slice(0, 72) : `Video ${formatTimestamp(sec)}`,
+      suggestedSummary: sub,
+    });
+  }
+
+  relateAnnotationToPdf(ann: TextAnnotation): void {
+    const startSec = ann.noteFormatJson?.videoStartSec ?? 0;
+    const endSec = ann.noteFormatJson?.videoEndSec ?? null;
+    const plain = stripNoteFormatting(ann.noteText).trim();
+    this.studyLink.openCrossLinkDialog({
+      sourceKind: 'video',
+      sourceBlockId: this.block.id,
+      sourceAnnotationId: ann.id,
+      sourceTimestampSec: startSec,
+      sourceEndSec: endSec,
+      suggestedLabel: plain.slice(0, 72) || `Video ${formatTimestamp(startSec)}`,
+      suggestedSummary: plain,
+    });
+  }
+
+  relateCheckpointToPdf(cp: VideoCheckpoint): void {
+    this.studyLink.openCrossLinkDialog({
+      sourceKind: 'video',
+      sourceBlockId: this.block.id,
+      sourceAnnotationId: null,
+      sourceTimestampSec: cp.timestampSec,
+      suggestedLabel: cp.prompt.slice(0, 72),
+      suggestedSummary: cp.prompt,
+    });
+  }
+
+  relateVideoNodeToPdf(node: ConceptNode): void {
+    this.studyLink.openCrossLinkDialog({
+      sourceKind: 'video',
+      sourceBlockId: this.block.id,
+      sourceAnnotationId: node.sourceAnnotationId,
+      sourceTimestampSec: node.styleJson?.sourceTimestampSec ?? 0,
+      suggestedLabel: node.label,
+      suggestedSummary: node.summary ?? '',
+    });
+  }
+
+  // --- Video Notes & Free Texts Composer / Editor ---
+  openOverlayComposer(kind: 'note' | 'free_text'): void {
+    const sec = this.getLiveCurrentSec();
+    try {
+      this.player?.pauseVideo();
+    } catch {
+      // Ignore
+    }
+    this.composerKind.set(kind);
+    this.composerStartText.set(formatTimestamp(sec));
+    this.composerEndText.set(formatTimestamp(sec + 10));
+    const sub = this.getSubtitleAround(sec);
+    this.composerText.set(sub || '');
+  }
+
+  applySuggestedDuration(seconds: number): void {
+    const start = parseTimeStringToSeconds(this.composerStartText());
+    this.composerEndText.set(formatTimestamp(start + seconds));
+  }
+
+  applySubtitleSuggestionToComposer(): void {
+    const sub = this.subtitleSuggestionAtComposer();
+    if (sub) {
+      this.composerText.set(sub);
+    }
+  }
+
+  saveComposerAnnotation(andCreateNode: boolean): void {
+    const kind = this.composerKind();
+    const raw = this.composerText().trim();
+    if (!kind || !this.hasPlainContent(raw)) return;
+
+    const startSec = parseTimeStringToSeconds(this.composerStartText());
+    const rawEnd = parseTimeStringToSeconds(this.composerEndText());
+    const endSec = rawEnd >= startSec ? rawEnd : startSec + 10;
+
+    const countOffset = (this.annotations().length % 5) * 0.05;
+    const noteFormatJson: NoteFormatConfig = {
+      kind,
+      isFreeNote: true,
+      fontSize: this.composerFontSize(),
+      ...(kind === 'free_text' ? { bgColorHex: this.composerFreeTextBg() } : {}),
+      notePos: { x: Number((0.06 + countOffset).toFixed(3)), y: Number((0.1 + countOffset).toFixed(3)) },
+      videoStartSec: startSec,
+      videoEndSec: endSec,
+    };
+
+    this.savingAnnotation.set(true);
+    this.annotationApi
+      .createAnnotation(this.block.id, {
+        annotationType: 'note',
+        colorHex: kind === 'free_text' ? (this.composerFreeTextBg() ?? '#FEF08A') : this.composerColorHex(),
+        noteText: raw,
+        groupTitle: this.composerGroupTitle().trim() || null,
+        noteFormatJson,
+      })
+      .subscribe({
+        next: (created) => {
+          this.pushVideoUndo({
+            kind: 'create_annotation',
+            annotation: this.cloneObj(created),
+            label: kind === 'free_text' ? 'crear texto libre en video' : 'crear nota en video',
+          });
+          this.setAnnotationsAndBroadcast([...this.annotations(), created]);
+          this.selectedAnnotationId.set(created.id);
+          this.selectedTrayIds.set(new Set([created.id]));
+          this.expandedNoteId.set(created.id);
+          this.composerKind.set(null);
+          this.composerText.set('');
+          this.savingAnnotation.set(false);
+          if (andCreateNode) {
+            this.emitNodeFromAnnotation(created);
+          }
+        },
+        error: () => {
+          this.savingAnnotation.set(false);
+          this.creatorError.set('No se pudo guardar la anotación del video.');
+        },
+      });
+  }
+
+  getOverlayPos(ann: TextAnnotation): { x: number; y: number } {
+    if (ann.noteFormatJson?.notePos) {
+      return ann.noteFormatJson.notePos;
+    }
+    const r = ann.rectsJson?.[0];
+    return { x: r?.x ?? 0.08, y: r?.y ?? 0.14 };
+  }
+
+  startDraggingOverlay(event: MouseEvent, ann: TextAnnotation): void {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    this.overlayDragState = {
+      ann: this.cloneObj(ann),
+      startX: event.clientX,
+      startY: event.clientY,
+      origPos: { ...this.getOverlayPos(ann) },
+      moved: false,
+    };
+  }
+
+  startResizingOverlay(event: MouseEvent, ann: TextAnnotation): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const el = (event.currentTarget as HTMLElement).closest('.yt-free-text-box, .yt-floating-note') as HTMLElement | null;
+    const stage = this.videoStageRef?.nativeElement;
+    if (!el || !stage) return;
+    const sr = stage.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    if (sr.width <= 0 || sr.height <= 0) return;
+
+    this.expandedNoteId.set(ann.id);
+    this.overlayResizeState = {
+      ann: this.cloneObj(ann),
+      startX: event.clientX,
+      startY: event.clientY,
+      origW: ann.noteFormatJson?.boxWidth ?? er.width / sr.width,
+      origH: ann.noteFormatJson?.boxHeight ?? er.height / sr.height,
+      moved: false,
+    };
+  }
+
+  onOverlayClick(event: MouseEvent, ann: TextAnnotation): void {
+    event.stopPropagation();
+    this.selectedAnnotationId.set(ann.id);
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.studyLink.focusAnnotation(ann.id);
+  }
+
+  onOverlayDblClick(event: MouseEvent, ann: TextAnnotation): void {
+    event.stopPropagation();
+    window.getSelection()?.removeAllRanges();
+    if (this.hasLinkedNode(ann.id)) {
+      this.jumpToLinkedNode(ann);
+    } else {
+      this.startEditAnnotation(ann);
+    }
+  }
+
+  toggleNoteExpanded(ann: TextAnnotation, event: Event): void {
+    event.stopPropagation();
+    this.expandedNoteId.set(this.expandedNoteId() === ann.id ? null : ann.id);
+  }
+
+  startEditAnnotation(ann: TextAnnotation): void {
+    this.editingAnnotationId.set(ann.id);
+    this.expandedNoteId.set(ann.id);
+    this.selectedAnnotationId.set(ann.id);
+    this.editingNoteText.set(ann.noteText ?? '');
+    const startSec = ann.noteFormatJson?.videoStartSec ?? 0;
+    const endSec = ann.noteFormatJson?.videoEndSec ?? startSec + 10;
+    this.editingStartText.set(formatTimestamp(startSec));
+    this.editingEndText.set(formatTimestamp(endSec));
+    this.editingColorHex.set(ann.colorHex || '#FEF08A');
+    this.editingFreeTextBg.set(ann.noteFormatJson?.bgColorHex ?? null);
+    this.editingFontSize.set(ann.noteFormatJson?.fontSize ?? 'md');
+    this.seekToSecond(startSec);
+  }
+
+  cancelEditAnnotation(): void {
+    this.editingAnnotationId.set(null);
+  }
+
+  setEditingEndFromCurrent(): void {
+    this.editingEndText.set(formatTimestamp(this.getLiveCurrentSec()));
+  }
+
+  saveEditedAnnotation(ann: TextAnnotation): void {
+    const nextText = this.editingNoteText().trim();
+    if (!this.hasPlainContent(nextText)) return;
+    const startSec = parseTimeStringToSeconds(this.editingStartText());
+    const rawEnd = parseTimeStringToSeconds(this.editingEndText());
+    const endSec = rawEnd >= startSec ? rawEnd : startSec + 10;
+    const isFreeText = ann.noteFormatJson?.kind === 'free_text';
+
+    const nextFormat: NoteFormatConfig = {
+      ...(ann.noteFormatJson ?? {}),
+      fontSize: this.editingFontSize(),
+      ...(isFreeText ? { bgColorHex: this.editingFreeTextBg() } : {}),
+      videoStartSec: startSec,
+      videoEndSec: endSec,
+    };
+
+    this.persistAnnotationPatch(
+      ann,
+      {
+        noteText: nextText,
+        colorHex: isFreeText ? (this.editingFreeTextBg() ?? ann.colorHex) : this.editingColorHex(),
+        noteFormatJson: nextFormat,
+      },
+      'editar anotación del video',
+      true,
+    );
+    this.editingAnnotationId.set(null);
+  }
+
+  adjustFontSize(ann: TextAnnotation, delta: number): void {
+    const cur = ann.noteFormatJson?.fontSizePx ?? 14;
+    const nextPx = Math.max(10, Math.min(36, cur + delta));
+    const nextFormat: NoteFormatConfig = {
+      ...(ann.noteFormatJson ?? {}),
+      fontSizePx: nextPx,
+    };
+    this.persistAnnotationPatch(ann, { noteFormatJson: nextFormat }, 'tamaño de letra en video');
+  }
+
+  toggleNoteVsFreeText(ann: TextAnnotation): void {
+    const nextKind: 'note' | 'free_text' =
+      ann.noteFormatJson?.kind === 'free_text' ? 'note' : 'free_text';
+    const nextFormat: NoteFormatConfig = {
+      ...(ann.noteFormatJson ?? {}),
+      kind: nextKind,
+    };
+    this.persistAnnotationPatch(ann, { noteFormatJson: nextFormat }, 'cambiar tipo de anotación');
+  }
+
+  assignAnnotationGroup(ann: TextAnnotation, group: string): void {
+    this.persistAnnotationPatch(ann, { groupTitle: group.trim() || null }, 'asignar subgrupo');
+  }
+
+  private persistAnnotationPatch(
+    beforeAnn: TextAnnotation,
+    patch: Parameters<AnnotationApiService['updateAnnotation']>[1],
+    undoLabel: string,
+    syncLinkedNodes = false,
+  ): void {
+    const before = this.cloneObj(beforeAnn);
+    this.annotationApi.updateAnnotation(beforeAnn.id, patch).subscribe({
+      next: (saved) => {
+        this.pushVideoUndo({ kind: 'update_annotation', before, label: undoLabel });
+        this.setAnnotationsAndBroadcast(
+          this.annotations().map((a) => (a.id === saved.id ? saved : a)),
+        );
+        if (syncLinkedNodes && saved.noteText) {
+          const linkedNodes = this.studyLink.findNodesForAnnotation(saved.id);
+          const plain = stripNoteFormatting(saved.noteText).trim();
+          for (const node of linkedNodes) {
+            this.graphApi
+              .updateNode(node.id, {
+                summary: plain,
+                styleJson: {
+                  ...(node.styleJson ?? {}),
+                  sourceKind: 'video',
+                  sourceTimestampSec: saved.noteFormatJson?.videoStartSec ?? node.styleJson?.sourceTimestampSec ?? 0,
+                  sourceEndSec: saved.noteFormatJson?.videoEndSec ?? null,
+                },
+              })
+              .subscribe({
+                next: (updatedNode) => this.studyLink.notifyNodeUpdated(updatedNode),
+              });
+          }
+        }
+      },
+      error: () => {
+        this.creatorError.set('No se pudo actualizar la anotación.');
+      },
+    });
+  }
+
+  async requestDeleteAnnotation(ann: TextAnnotation): Promise<void> {
+    const linked = this.studyLink.findNodesForAnnotation(ann.id);
+    let nodeIdsToDelete: string[] = [];
+    if (linked.length > 0) {
+      const res = await this.dialog.checklist({
+        title: 'Esta anotación tiene conceptos vinculados',
+        message: `Hay ${linked.length} concepto(s) en el mapa vinculados a esta anotación del video. Elige qué deseas eliminar:`,
+        items: linked.map((n) => ({
+          id: n.id,
+          label: `Concepto «${n.label}»`,
+          subtitle: 'En el mapa de conceptos',
+          checked: false,
+        })),
+        confirmLabel: 'Eliminar selección',
+        onlyPrimaryLabel: 'Solo esta anotación',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+      if (!res.confirmed) return;
+      nodeIdsToDelete = res.selectedIds;
+    }
+
+    for (const nodeId of nodeIdsToDelete) {
+      this.graphApi.deleteNode(nodeId).subscribe({
+        next: () => this.studyLink.notifyNodeDeleted(nodeId),
+      });
+    }
+
+    const snapshot = this.cloneObj(ann);
+    this.annotationApi.deleteAnnotation(ann.id).subscribe({
+      next: () => {
+        this.pushVideoUndo({
+          kind: 'delete_annotations',
+          deleted: [snapshot],
+          label: 'eliminar anotación del video',
+        });
+        this.setAnnotationsAndBroadcast(this.annotations().filter((a) => a.id !== ann.id));
+        if (this.selectedAnnotationId() === ann.id) {
+          this.selectedAnnotationId.set(null);
+        }
+        const nextSel = new Set(this.selectedTrayIds());
+        nextSel.delete(ann.id);
+        this.selectedTrayIds.set(nextSel);
+      },
+    });
+  }
+
+  // --- Video Tray Interaction (Same as PDF!) ---
+  setTrayGroupBy(mode: VideoTrayGroupBy): void {
+    this.trayGroupBy.set(mode);
+    this.activeGroupFilter.set('__all__');
+  }
+
+  onTrayItemClick(event: MouseEvent, ann: TextAnnotation): void {
+    event.stopPropagation();
+    const list = this.filteredTrayAnnotations();
+    if (event.shiftKey && this.lastTrayAnchorId()) {
+      const a = list.findIndex((x) => x.id === this.lastTrayAnchorId());
+      const b = list.findIndex((x) => x.id === ann.id);
+      if (a >= 0 && b >= 0) {
+        const [start, end] = a < b ? [a, b] : [b, a];
+        const next = new Set(this.selectedTrayIds());
+        for (let i = start; i <= end; i += 1) next.add(list[i].id);
+        this.selectedTrayIds.set(next);
+        this.selectedAnnotationId.set(ann.id);
+        this.studyLink.focusAnnotation(ann.id);
+        return;
+      }
+    }
+    if (event.ctrlKey || event.metaKey) {
+      const next = new Set(this.selectedTrayIds());
+      if (next.has(ann.id)) next.delete(ann.id);
+      else next.add(ann.id);
+      this.selectedTrayIds.set(next);
+      this.lastTrayAnchorId.set(ann.id);
+      this.selectedAnnotationId.set(next.has(ann.id) ? ann.id : null);
+      this.studyLink.focusAnnotation(next.has(ann.id) ? ann.id : null);
+      return;
+    }
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.lastTrayAnchorId.set(ann.id);
+    this.selectedAnnotationId.set(ann.id);
+    this.studyLink.focusAnnotation(ann.id);
+  }
+
+  onTrayItemDblClick(event: MouseEvent, ann: TextAnnotation): void {
+    event.stopPropagation();
+    this.jumpToVideoAnnotation(ann);
+  }
+
+  jumpToVideoAnnotation(ann: TextAnnotation): void {
+    const startSec = ann.noteFormatJson?.videoStartSec ?? 0;
+    this.selectedAnnotationId.set(ann.id);
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.expandedNoteId.set(ann.id);
+    this.studyLink.focusAnnotation(ann.id);
+    this.seekToSecond(startSec);
+    this.videoStageRef?.nativeElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  jumpToLinkedNode(ann: TextAnnotation): void {
+    const linked = this.studyLink.findNodesForAnnotation(ann.id);
+    if (linked.length > 0) {
+      this.studyLink.requestJumpToGraphNode(linked[0].id, ann.id);
+    }
+  }
+
+  onVideoNodeClick(event: MouseEvent, node: ConceptNode): void {
+    event.stopPropagation();
+    this.studyLink.focusNode(node);
+  }
+
+  onVideoNodeDblClick(event: MouseEvent, node: ConceptNode): void {
+    event.stopPropagation();
+    this.studyLink.focusNode(node);
+    this.seekToSecond(node.styleJson?.sourceTimestampSec ?? 0);
+  }
+
+  onVideoNodeContextMenu(event: MouseEvent, node: ConceptNode): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.studyLink.focusNode(node);
+    this.contextMenu.set({
+      x: event.clientX,
+      y: event.clientY,
+      annotations: [],
+      node,
+    });
+  }
+
+  onAnnotationContextMenu(event: MouseEvent, ann: TextAnnotation): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const curSel = this.selectedTrayIds();
+    if (curSel.size > 1 && curSel.has(ann.id)) {
+      const bulk = this.annotations().filter((a) => curSel.has(a.id));
+      this.contextMenu.set({
+        x: event.clientX,
+        y: event.clientY,
+        annotations: bulk,
+        bulkSelection: true,
+      });
+      return;
+    }
+    this.selectedAnnotationId.set(ann.id);
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.studyLink.focusAnnotation(ann.id);
+    this.contextMenu.set({
+      x: event.clientX,
+      y: event.clientY,
+      annotations: [ann],
+    });
+  }
+
+  closeContextMenu(): void {
+    this.contextMenu.set(null);
+  }
+
+  clearTraySelection(): void {
+    if (this.suppressNextTrayClear) return;
+    this.selectedTrayIds.set(new Set());
+    this.selectedAnnotationId.set(null);
+    this.lastTrayAnchorId.set(null);
+  }
+
+  onTrayMarqueeMouseDown(event: MouseEvent): void {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      !target ||
+      target.closest(
+        '.video-ann-card, .video-summary-row, .video-node-pill, button, input, select, textarea, a',
+      )
+    ) {
+      return;
+    }
+    this.trayMarqueeState = {
+      startX: event.clientX,
+      startY: event.clientY,
+      additive: event.ctrlKey || event.metaKey || event.shiftKey,
+      baseIds: new Set(this.selectedTrayIds()),
+      active: false,
+    };
+  }
+
+  private applyTrayMarqueeSelection(
+    left: number,
+    top: number,
+    right: number,
+    bottom: number,
+    additive: boolean,
+    baseIds: Set<string>,
+  ): void {
+    const bodyEl = this.trayScrollBodyRef?.nativeElement;
+    if (!bodyEl) return;
+    const nextIds = additive ? new Set<string>(baseIds) : new Set<string>();
+    let lastHit: string | null = null;
+    bodyEl.querySelectorAll<HTMLElement>('[data-video-ann-id]').forEach((el) => {
+      const id = el.dataset['videoAnnId'];
+      if (!id) return;
+      const r = el.getBoundingClientRect();
+      if (r.left <= right && r.right >= left && r.top <= bottom && r.bottom >= top) {
+        nextIds.add(id);
+        lastHit = id;
+      }
+    });
+    this.selectedTrayIds.set(nextIds);
+    this.selectedAnnotationId.set(lastHit);
+    this.lastTrayAnchorId.set(lastHit);
+  }
+
+  async promptNewSubgroup(): Promise<void> {
+    const name = await this.dialog.prompt({
+      title: 'Nuevo subgrupo',
+      message: 'Escribe un título para este subgrupo de anotaciones del video:',
+      placeholder: 'Ej. Conceptos clave, Ejemplos, Dudas…',
+      confirmLabel: 'Crear',
+    });
+    if (!name) return;
+    if (!this.customGroups().includes(name)) {
+      this.savedEmptyGroups.set([...this.savedEmptyGroups(), name]);
+      this.saveVideoTrayPrefs();
+    }
+    this.activeGroupFilter.set(name);
+  }
+
+  async createSubgroupFromSelection(): Promise<void> {
+    const ids = this.selectedTrayIds();
+    const selected = this.annotations().filter((a) => ids.has(a.id));
+    if (selected.length === 0) return;
+    const name = await this.dialog.prompt({
+      title: 'Crear subgrupo con seleccionadas',
+      message: `Nombre para el nuevo subgrupo con ${selected.length} anotación(es):`,
+      placeholder: 'Ej. Resumen, Ejemplos…',
+      confirmLabel: 'Crear y agregar',
+    });
+    if (!name) return;
+    if (!this.customGroups().includes(name)) {
+      this.savedEmptyGroups.set([...this.savedEmptyGroups(), name]);
+    }
+    this.pushVideoUndo({
+      kind: 'batch_update_annotations',
+      beforeList: selected.map((a) => this.cloneObj(a)),
+      label: `crear subgrupo "${name}"`,
+    });
+    for (const ann of selected) {
+      this.annotationApi.updateAnnotation(ann.id, { groupTitle: name }).subscribe({
+        next: (saved) => {
+          this.setAnnotationsAndBroadcast(
+            this.annotations().map((a) => (a.id === saved.id ? saved : a)),
+          );
+        },
+      });
+    }
+    this.trayGroupBy.set('custom');
+    this.activeGroupFilter.set(name);
+    this.clearTraySelection();
+    this.saveVideoTrayPrefs();
+  }
+
+  async deleteSelectedTrayItems(): Promise<void> {
+    const ids = this.selectedTrayIds();
+    const selected = this.annotations().filter((a) => ids.has(a.id));
+    if (selected.length === 0) return;
+    if (selected.length === 1) {
+      await this.requestDeleteAnnotation(selected[0]);
+      return;
+    }
+    const ok = await this.dialog.confirm({
+      title: 'Eliminar anotaciones seleccionadas',
+      message: `¿Seguro que quieres eliminar ${selected.length} anotaciones de este video?`,
+      confirmLabel: 'Eliminar todas',
+      danger: true,
+    });
+    if (!ok) return;
+
+    this.pushVideoUndo({
+      kind: 'delete_annotations',
+      deleted: selected.map((a) => this.cloneObj(a)),
+      label: `eliminar ${selected.length} anotaciones`,
+    });
+    for (const ann of selected) {
+      this.annotationApi.deleteAnnotation(ann.id).subscribe({
+        next: () => {
+          this.setAnnotationsAndBroadcast(this.annotations().filter((a) => a.id !== ann.id));
+        },
+      });
+    }
+    this.clearTraySelection();
+  }
+
+  hasResizedCards(): boolean {
+    return Object.keys(this.cardSizes()).length > 0;
+  }
+
+  captureCardResize(event: MouseEvent, annId: string): void {
+    const el = event.currentTarget as HTMLElement | null;
+    if (!el || (!el.style.width && !el.style.height)) return;
+    const w = Math.round(el.offsetWidth);
+    const h = Math.round(el.offsetHeight);
+    this.cardSizes.set({ ...this.cardSizes(), [annId]: { w, h } });
+    this.saveVideoTrayPrefs();
+  }
+
+  startResizingTrayHeight(event: MouseEvent): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const bodyEl = this.trayScrollBodyRef?.nativeElement;
+    this.trayHeightResizeState = {
+      startY: event.clientY,
+      origH: this.trayBodyHeightPx() ?? Math.max(160, Math.round(bodyEl?.offsetHeight ?? 260)),
+      moved: false,
+    };
+  }
+
+  fitAllTraySizes(): void {
+    this.trayBodyHeightPx.set(null);
+    this.cardSizes.set({});
+    this.trayScrollBodyRef?.nativeElement
+      .querySelectorAll<HTMLElement>('.video-ann-card')
+      .forEach((c) => {
+        c.style.width = '';
+        c.style.height = '';
+      });
+    this.saveVideoTrayPrefs();
+  }
+
+  private loadVideoTrayPrefs(): void {
+    try {
+      const raw = localStorage.getItem(`nodaria_video_prefs_${this.block.id}`);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (typeof p.trayBodyHeightPx === 'number') this.trayBodyHeightPx.set(p.trayBodyHeightPx);
+      if (p.cardSizes && typeof p.cardSizes === 'object') this.cardSizes.set(p.cardSizes);
+      if (Array.isArray(p.savedEmptyGroups)) this.savedEmptyGroups.set(p.savedEmptyGroups);
+    } catch {
+      // Ignore
+    }
+  }
+
+  private saveVideoTrayPrefs(): void {
+    try {
+      localStorage.setItem(
+        `nodaria_video_prefs_${this.block.id}`,
+        JSON.stringify({
+          trayBodyHeightPx: this.trayBodyHeightPx(),
+          cardSizes: this.cardSizes(),
+          savedEmptyGroups: this.savedEmptyGroups(),
+        }),
+      );
+    } catch {
+      // Ignore
+    }
+  }
+
+  // --- Checkpoints Create, Edit & Delete ---
   toggleCreator(): void {
-    this.showCreator.set(!this.showCreator());
+    if (this.showCreator()) {
+      this.cancelCheckpointForm();
+    } else {
+      this.editingCheckpointId.set(null);
+      this.newTimestampText.set(formatTimestamp(this.getLiveCurrentSec()));
+      this.newQuestionType.set('multiple_choice');
+      this.newPrompt.set('');
+      this.newOptions.set(['', '']);
+      this.newCorrectIndex.set(0);
+      this.newReferenceAnswer.set('');
+      this.newExplanation.set('');
+      this.creatorError.set(null);
+      this.showCreator.set(true);
+    }
+  }
+
+  startEditCheckpoint(cp: VideoCheckpoint): void {
+    this.editingCheckpointId.set(cp.id);
+    this.newTimestampText.set(formatTimestamp(cp.timestampSec));
+    this.newQuestionType.set(cp.questionType);
+    this.newPrompt.set(cp.prompt);
+    this.newOptions.set(cp.options && cp.options.length >= 2 ? [...cp.options] : ['', '']);
+    this.newCorrectIndex.set(cp.correctOptionIndex ?? 0);
+    this.newReferenceAnswer.set(cp.referenceAnswer ?? '');
+    this.newExplanation.set(cp.explanation ?? '');
+    this.creatorError.set(null);
+    this.showCreator.set(true);
+  }
+
+  cancelCheckpointForm(): void {
+    this.showCreator.set(false);
+    this.editingCheckpointId.set(null);
     this.creatorError.set(null);
   }
 
-  updateOption(index: number, value: string): void {
-    const next = [...this.newOptions()];
-    next[index] = value;
-    this.newOptions.set(next);
+  captureCurrentSecond(): void {
+    this.newTimestampText.set(formatTimestamp(this.getLiveCurrentSec()));
   }
 
-  addOptionRow(): void {
+  addOption(): void {
     this.newOptions.set([...this.newOptions(), '']);
   }
 
-  createCheckpoint(): void {
+  removeOption(idx: number): void {
+    const next = this.newOptions().filter((_, i) => i !== idx);
+    this.newOptions.set(next);
+    if (this.newCorrectIndex() >= next.length) {
+      this.newCorrectIndex.set(0);
+    }
+  }
+
+  updateOptionText(idx: number, value: string): void {
+    const next = [...this.newOptions()];
+    next[idx] = value;
+    this.newOptions.set(next);
+  }
+
+  saveCheckpointForm(): void {
     const prompt = this.newPrompt().trim();
-    const timestampSec = Math.max(0, Math.floor(Number(this.newTimestampSec())));
-    if (!prompt || !Number.isFinite(timestampSec)) {
-      this.creatorError.set('Completa el segundo y la pregunta.');
+    if (!prompt) {
+      this.creatorError.set('Escribe una pregunta antes de guardar.');
       return;
     }
 
+    const timestampSec = parseTimeStringToSeconds(this.newTimestampText());
     const questionType = this.newQuestionType();
     let options: string[] | undefined;
     let correctOptionIndex: number | undefined;
@@ -393,53 +2680,75 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
         .map((o) => o.trim())
         .filter((o) => o.length > 0);
       if (options.length < 2) {
-        this.creatorError.set('Ingresa al menos 2 opciones válidas.');
+        this.creatorError.set('Agrega al menos 2 opciones válidas.');
         return;
       }
       correctOptionIndex = Math.min(this.newCorrectIndex(), options.length - 1);
     }
 
+    const payload = {
+      timestampSec,
+      questionType,
+      prompt,
+      ...(questionType === 'multiple_choice' ? { options, correctOptionIndex } : {}),
+      ...(questionType === 'text_input'
+        ? { referenceAnswer: this.newReferenceAnswer().trim() || null }
+        : {}),
+      explanation: this.newExplanation().trim() || null,
+    };
+
     this.savingCheckpoint.set(true);
     this.creatorError.set(null);
 
-    this.lessonApi
-      .createCheckpoint(this.block.id, {
-        timestampSec,
-        questionType,
-        prompt,
-        ...(questionType === 'multiple_choice' ? { options, correctOptionIndex } : {}),
-        ...(questionType === 'text_input'
-          ? { referenceAnswer: this.newReferenceAnswer().trim() || null }
-          : {}),
-        explanation: this.newExplanation().trim() || null,
-      })
-      .subscribe({
-        next: (created) => {
-          const nextList = [...this.checkpoints(), created];
+    const editId = this.editingCheckpointId();
+    if (editId) {
+      const existing = this.checkpoints().find((c) => c.id === editId);
+      const before = existing ? this.cloneObj(existing) : null;
+      this.lessonApi.updateCheckpoint(editId, payload).subscribe({
+        next: (updated) => {
+          if (before) {
+            this.pushVideoUndo({
+              kind: 'update_checkpoint',
+              before,
+              label: 'editar pausa interactiva',
+            });
+          }
+          const nextList = this.checkpoints().map((c) => (c.id === updated.id ? updated : c));
           this.checkpoints.set(nextList);
           this.checkpointsChanged.emit(nextList);
-          this.pushVideoUndo({
-            kind: 'create_checkpoint',
-            checkpoint: JSON.parse(JSON.stringify(created)) as VideoCheckpoint,
-            label: 'agregar pausa interactiva',
-          });
-          this.newPrompt.set('');
-          this.newOptions.set(['', '']);
-          this.newCorrectIndex.set(0);
-          this.newReferenceAnswer.set('');
-          this.newExplanation.set('');
-          this.showCreator.set(false);
           this.savingCheckpoint.set(false);
+          this.cancelCheckpointForm();
         },
         error: () => {
-          this.creatorError.set('No se pudo guardar la pausa interactiva.');
+          this.creatorError.set('No se pudo actualizar la pausa interactiva.');
           this.savingCheckpoint.set(false);
         },
       });
+      return;
+    }
+
+    this.lessonApi.createCheckpoint(this.block.id, payload).subscribe({
+      next: (created) => {
+        const nextList = [...this.checkpoints(), created];
+        this.checkpoints.set(nextList);
+        this.checkpointsChanged.emit(nextList);
+        this.pushVideoUndo({
+          kind: 'create_checkpoint',
+          checkpoint: this.cloneObj(created),
+          label: 'agregar pausa interactiva',
+        });
+        this.savingCheckpoint.set(false);
+        this.cancelCheckpointForm();
+      },
+      error: () => {
+        this.creatorError.set('No se pudo guardar la pausa interactiva.');
+        this.savingCheckpoint.set(false);
+      },
+    });
   }
 
   deleteCheckpoint(cp: VideoCheckpoint): void {
-    const snapshot = JSON.parse(JSON.stringify(cp)) as VideoCheckpoint;
+    const snapshot = this.cloneObj(cp);
     this.lessonApi.deleteCheckpoint(cp.id).subscribe({
       next: () => {
         this.resolvedCheckpointIds.delete(cp.id);
@@ -459,10 +2768,34 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     });
   }
 
+  // --- Undo History (1-by-1, Pick Specific Action, or Undo All!) ---
+  private formatUndoDetail(a: VideoUndoAction): string | undefined {
+    if (a.kind === 'create_checkpoint' || a.kind === 'delete_checkpoint') {
+      return `${formatTimestamp(a.checkpoint.timestampSec)} · ${a.checkpoint.prompt.slice(0, 30)}`;
+    }
+    if (a.kind === 'update_checkpoint') {
+      return `${formatTimestamp(a.before.timestampSec)} · ${a.before.prompt.slice(0, 30)}`;
+    }
+    if (a.kind === 'create_annotation') {
+      return `${this.formatAnnRange(a.annotation)} · ${this.plainPreview(a.annotation.noteText, 26)}`;
+    }
+    if (a.kind === 'update_annotation') {
+      return `${this.formatAnnRange(a.before)} · ${this.plainPreview(a.before.noteText, 26)}`;
+    }
+    if (a.kind === 'batch_update_annotations') {
+      return `${a.beforeList.length} anotaciones`;
+    }
+    if (a.kind === 'delete_annotations') {
+      return `${a.deleted.length} anotación(es)`;
+    }
+    return undefined;
+  }
+
   private pushVideoUndo(action: VideoUndoAction): void {
     const next = [...this.undoStack(), action];
     if (next.length > 50) next.shift();
     this.undoStack.set(next);
+    this.studyLink.pushUndoOwner('video');
   }
 
   async undoLastVideoAction(): Promise<void> {
@@ -480,10 +2813,11 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
         const stack = this.undoStack();
         const action = stack[stack.length - 1];
         this.undoStack.set(stack.slice(0, -1));
+        this.studyLink.popUndoOwner('video');
         await this.executeVideoUndo(action);
       }
     } catch {
-      this.creatorError.set('No se pudieron deshacer todos los cambios de las pausas.');
+      this.creatorError.set('No se pudieron deshacer todos los cambios del video.');
     } finally {
       this.undoBusy.set(false);
     }
@@ -494,6 +2828,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     if (this.undoBusy() || index < 0 || index >= stack.length) return;
     const action = stack[index];
     this.undoStack.set(stack.filter((_, i) => i !== index));
+    this.studyLink.popUndoOwner('video');
     this.undoBusy.set(true);
     this.creatorError.set(null);
     try {
@@ -510,11 +2845,33 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       try {
         await firstValueFrom(this.lessonApi.deleteCheckpoint(action.checkpoint.id));
       } catch {
-        // Already deleted
+        // Ignore if already deleted
       }
       this.resolvedCheckpointIds.delete(action.checkpoint.id);
       this.resolvedVersion.update((v) => v + 1);
       const nextList = this.checkpoints().filter((c) => c.id !== action.checkpoint.id);
+      this.checkpoints.set(nextList);
+      this.checkpointsChanged.emit(nextList);
+      return;
+    }
+
+    if (action.kind === 'update_checkpoint') {
+      const cp = action.before;
+      const restored = await firstValueFrom(
+        this.lessonApi.updateCheckpoint(cp.id, {
+          timestampSec: cp.timestampSec,
+          questionType: cp.questionType,
+          prompt: cp.prompt,
+          ...(cp.questionType === 'multiple_choice' && cp.options
+            ? { options: cp.options, correctOptionIndex: cp.correctOptionIndex ?? 0 }
+            : {}),
+          ...(cp.questionType === 'text_input'
+            ? { referenceAnswer: cp.referenceAnswer ?? null }
+            : {}),
+          explanation: cp.explanation ?? null,
+        }),
+      );
+      const nextList = this.checkpoints().map((c) => (c.id === restored.id ? restored : c));
       this.checkpoints.set(nextList);
       this.checkpointsChanged.emit(nextList);
       return;
@@ -539,15 +2896,65 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       const nextList = [...this.checkpoints(), recreated];
       this.checkpoints.set(nextList);
       this.checkpointsChanged.emit(nextList);
+      return;
+    }
+
+    if (action.kind === 'create_annotation') {
+      try {
+        await firstValueFrom(this.annotationApi.deleteAnnotation(action.annotation.id));
+      } catch {
+        // Ignore
+      }
+      this.setAnnotationsAndBroadcast(
+        this.annotations().filter((a) => a.id !== action.annotation.id),
+      );
+      return;
+    }
+
+    if (action.kind === 'update_annotation' || action.kind === 'batch_update_annotations') {
+      const items = action.kind === 'update_annotation' ? [action.before] : action.beforeList;
+      let list = [...this.annotations()];
+      for (const b of items) {
+        if (!list.some((a) => a.id === b.id)) continue;
+        const restored = await firstValueFrom(
+          this.annotationApi.updateAnnotation(b.id, {
+            colorHex: b.colorHex,
+            noteText: b.noteText,
+            groupTitle: b.groupTitle ?? null,
+            noteFormatJson: b.noteFormatJson ?? null,
+          }),
+        );
+        list = list.map((a) => (a.id === restored.id ? restored : a));
+      }
+      this.setAnnotationsAndBroadcast(list);
+      return;
+    }
+
+    if (action.kind === 'delete_annotations') {
+      let list = [...this.annotations()];
+      for (const old of action.deleted) {
+        const recreated = await firstValueFrom(
+          this.annotationApi.createAnnotation(this.block.id, {
+            annotationType: old.annotationType,
+            colorHex: old.colorHex,
+            noteText: old.noteText,
+            groupTitle: old.groupTitle ?? null,
+            noteFormatJson: old.noteFormatJson ?? null,
+          }),
+        );
+        list = [...list, recreated];
+      }
+      this.setAnnotationsAndBroadcast(list);
     }
   }
 
+  // --- Playback & YouTube IFrame API ---
   openReviewModal(cp: VideoCheckpoint): void {
     this.stopPolling();
     try {
       this.player?.pauseVideo();
     } catch {
-      // Ignore if player not ready
+      // Ignore
     }
     this.isReviewModal.set(true);
     this.activeCheckpoint.set(cp);
@@ -558,7 +2965,6 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     this.resolvedVersion.update((v) => v + 1);
     this.activeCheckpoint.set(null);
     this.isReviewModal.set(false);
-
     try {
       this.player?.playVideo();
     } catch {
@@ -569,6 +2975,43 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   onCloseReview(): void {
     this.activeCheckpoint.set(null);
     this.isReviewModal.set(false);
+  }
+
+  seekToSecond(seconds: number): void {
+    const safe = Math.max(0, Math.floor(seconds));
+    this.currentTimeSec.set(safe);
+    this.studyLink.reportVideoTime(this.block.id, safe);
+    try {
+      this.player?.seekTo(safe, true);
+    } catch {
+      // Player may not be ready yet
+    }
+  }
+
+  private getLiveCurrentSec(): number {
+    try {
+      if (this.player) {
+        const sec = Math.max(0, Math.floor(this.player.getCurrentTime()));
+        this.currentTimeSec.set(sec);
+        this.studyLink.reportVideoTime(this.block.id, sec);
+        return sec;
+      }
+    } catch {
+      // Ignore
+    }
+    return this.currentTimeSec();
+  }
+
+  private setAnnotationsAndBroadcast(nextList: TextAnnotation[]): void {
+    this.annotations.set(nextList);
+    if (this.block) {
+      this.studyLink.setBlockAnnotations(this.block.id, nextList);
+    }
+    this.annotationsChanged.emit(nextList);
+  }
+
+  private cloneObj<T>(obj: T): T {
+    return JSON.parse(JSON.stringify(obj)) as T;
   }
 
   private async initPlayerIfNeeded(): Promise<void> {
@@ -585,19 +3028,15 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       return;
     }
 
-    this.stopPolling();
     this.destroyPlayer();
-    this.resolvedCheckpointIds.clear();
-    this.resolvedVersion.update((v) => v + 1);
     this.playerError.set(null);
     this.playerReady.set(false);
+    this.loadTranscript(videoId);
 
     try {
       const YT = await loadYouTubeIframeApi();
       const host = this.ytContainerRef?.nativeElement;
-      if (!host) {
-        return;
-      }
+      if (!host) return;
 
       host.innerHTML = '';
       const targetDiv = document.createElement('div');
@@ -620,6 +3059,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
           },
           onStateChange: (event) => {
             this.ngZone.run(() => {
+              this.getLiveCurrentSec();
               if (event.data === YT.PlayerState.PLAYING) {
                 this.startPolling();
               } else {
@@ -643,16 +3083,18 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   }
 
   private startPolling(): void {
-    if (this.pollTimer) {
-      return;
-    }
+    if (this.pollTimer) return;
 
     this.pollTimer = setInterval(() => {
-      if (!this.player || this.activeCheckpoint()) {
-        return;
+      if (!this.player) return;
+      const currentSec = Math.max(0, Math.floor(this.player.getCurrentTime()));
+      if (currentSec !== this.currentTimeSec()) {
+        this.currentTimeSec.set(currentSec);
+        this.studyLink.reportVideoTime(this.block.id, currentSec);
       }
 
-      const currentSec = Math.floor(this.player.getCurrentTime());
+      if (this.activeCheckpoint()) return;
+
       const due = this.sortedCheckpoints().find(
         (cp) =>
           cp.timestampSec <= currentSec &&

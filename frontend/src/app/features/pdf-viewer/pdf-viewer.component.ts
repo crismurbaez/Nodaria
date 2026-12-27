@@ -49,7 +49,11 @@ import {
   PdfStorageService,
 } from '../../core/services/pdf-storage.service';
 import { PdfViewPrefsService, SummaryItemPos } from '../../core/services/pdf-view-prefs.service';
-import { StudyLinkService } from '../../core/services/study-link.service';
+import {
+  CrossLinkTarget,
+  StudyLinkService,
+} from '../../core/services/study-link.service';
+import { formatTimestamp } from '../interactive-video/youtube.util';
 import {
   renderFormattedNoteHtml,
   stripNoteFormatting,
@@ -1172,10 +1176,13 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       [class.is-selected]="selectedAnnotationId() === note.id || selectedTrayIds().has(note.id)"
                       [class.is-related]="isAnnotationRelated(note.id)"
                       [class.is-dragging]="draggingNoteId() === note.id"
+                      [class.has-custom-size]="!!(note.noteFormatJson?.boxWidth || note.noteFormatJson?.boxHeight)"
                       [class.font-sm]="note.noteFormatJson?.fontSize === 'sm'"
                       [class.font-lg]="note.noteFormatJson?.fontSize === 'lg'"
                       [style.left.%]="nPos.x * 100"
                       [style.top.%]="nPos.y * 100"
+                      [style.width.%]="note.noteFormatJson?.boxWidth ? note.noteFormatJson!.boxWidth! * 100 : null"
+                      [style.height.%]="note.noteFormatJson?.boxHeight ? note.noteFormatJson!.boxHeight! * 100 : null"
                       [style.--note-bg]="note.colorHex"
                       (mousedown)="$event.stopPropagation()"
                       (click)="onFloatingNoteClick($event, note)"
@@ -1253,6 +1260,14 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                         <div class="pdf-note-preview">
                           {{ plainPreview(note.noteText, 48) }}
                         </div>
+                      }
+                      @if (editingAnnotationId() !== note.id) {
+                        <div
+                          class="note-resize-handle no-print"
+                          title="Arrastra para cambiar el tamaño de esta nota"
+                          (mousedown)="startResizingNoteCard($event, note, slot.pageNumber)"
+                          (click)="$event.stopPropagation()"
+                        ></div>
                       }
                     </div>
                   }
@@ -1388,6 +1403,15 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                         (click)="saveAndCreateNode()"
                       >
                         + Nodo conceptual
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        [disabled]="savingAnnotation()"
+                        (click)="saveAndRelateToVideo()"
+                        title="Relacionar este fragmento del PDF con un momento o nota de un video"
+                      >
+                        🔗 Relacionar con video
                       </button>
                       <button
                         type="button"
@@ -1688,6 +1712,14 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 + Crear concepto en el mapa
               </button>
             }
+
+            <button
+              type="button"
+              class="ctx-item"
+              (click)="relateAnnotationToVideo(target); closeContextMenu()"
+            >
+              🔗 Relacionar con video…
+            </button>
 
             @if (menu.fromTray && target.pageNumber !== null) {
               <button type="button" class="ctx-item" (click)="jumpToAnnotationInPdf(target); closeContextMenu()">
@@ -2533,6 +2565,16 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                           <span class="badge badge-emerald" title="Vinculada al mapa de conceptos">
                             Concepto
                           </span>
+                        }
+                        @for (vLink of getVideoCrossLinks(ann.id); track vLink.nodeId) {
+                          <button
+                            type="button"
+                            class="badge badge-primary cross-jump-chip"
+                            (click)="jumpToVideoCrossLink(vLink, $event)"
+                            [title]="'Ir al video en ' + formatVideoSec(vLink.timestampSec ?? 0) + (vLink.relationLabel ? ' (' + vLink.relationLabel + ')' : '')"
+                          >
+                            🎬 {{ formatVideoSec(vLink.timestampSec ?? 0) }}
+                          </button>
                         }
                         <span class="ann-page">p. {{ ann.pageNumber }}</span>
                         <button
@@ -3653,15 +3695,19 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.annotations.set(
         this.annotations().map((item) => {
           if (item.id !== rz.ann.id) return item;
+          const isFreeText = item.noteFormatJson?.kind === 'free_text';
           const nextFormat: NoteFormatConfig = {
             ...(item.noteFormatJson ?? {}),
-            kind: 'free_text',
+            ...(isFreeText ? { kind: 'free_text' } : {}),
             boxWidth: nextW,
             boxHeight: nextH,
           };
-          const nextRects = (item.rectsJson ?? []).map((r, idx) =>
-            idx === 0 ? { ...r, width: nextW, height: nextH } : r,
-          );
+          const keepAnchorRects = !isFreeText && this.hasAnchoredHighlight(item);
+          const nextRects = keepAnchorRects
+            ? item.rectsJson
+            : (item.rectsJson ?? []).map((r, idx) =>
+                idx === 0 ? { ...r, width: nextW, height: nextH } : r,
+              );
           return { ...item, noteFormatJson: nextFormat, rectsJson: nextRects };
         }),
       );
@@ -3982,7 +4028,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const content = this.pdfContent();
       const incomingAnns = this.block.annotations ?? [];
       this.annotations.set(incomingAnns);
-      this.studyLink.setAnnotationsSnapshot(incomingAnns);
+      this.studyLink.setBlockAnnotations(this.block.id, incomingAnns);
+      this.studyLink.reportPdfPage(this.block.id, this.currentPage());
       this.totalPages.set(content.totalPages || 1);
 
       if (this.loadedBlockId !== this.block.id) {
@@ -5931,6 +5978,32 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.saveCurrentViewPrefs();
   }
 
+  startResizingNoteCard(event: MouseEvent, ann: TextAnnotation, pageNumber: number): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const cardEl = (event.currentTarget as HTMLElement).closest('.pdf-floating-note') as HTMLElement | null;
+    const stageEl = this.findStageElement(pageNumber);
+    if (!cardEl || !stageEl) return;
+
+    const stageRect = stageEl.getBoundingClientRect();
+    const cardRect = cardEl.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+    this.expandedNoteId.set(ann.id);
+    this.draggingNoteId.set(ann.id);
+    this.freeTextResizeState = {
+      ann,
+      pageNumber,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origWidthNorm: ann.noteFormatJson?.boxWidth ?? cardRect.width / stageRect.width,
+      origHeightNorm: ann.noteFormatJson?.boxHeight ?? cardRect.height / stageRect.height,
+      moved: false,
+    };
+  }
+
   startResizingFreeText(event: MouseEvent, ann: TextAnnotation, pageNumber: number): void {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -7564,6 +7637,99 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       });
   }
 
+  formatVideoSec(sec: number): string {
+    return formatTimestamp(sec);
+  }
+
+  getVideoCrossLinks(annId: string): CrossLinkTarget[] {
+    return this.studyLink.getCrossTargetsForAnnotation(annId, 'video');
+  }
+
+  jumpToVideoCrossLink(link: CrossLinkTarget, event: Event): void {
+    event.stopPropagation();
+    this.studyLink.requestJumpToVideoMoment(
+      link.blockId,
+      link.timestampSec ?? 0,
+      link.annotationId,
+      link.nodeId,
+    );
+  }
+
+  relateAnnotationToVideo(ann: TextAnnotation): void {
+    const rawText = ann.noteText ? stripNoteFormatting(ann.noteText) : (ann.selectedText ?? '');
+    const suggested = rawText.trim().slice(0, 80) || `PDF pág. ${ann.pageNumber ?? this.currentPage()}`;
+    this.studyLink.openCrossLinkDialog({
+      sourceKind: 'pdf',
+      sourceBlockId: this.block.id,
+      sourceAnnotationId: ann.id.startsWith('local-') ? null : ann.id,
+      sourcePageNumber: ann.pageNumber ?? this.currentPage(),
+      sourceRectsJson: ann.rectsJson ?? null,
+      suggestedLabel: suggested,
+      suggestedSummary: rawText.trim(),
+    });
+  }
+
+  saveAndRelateToVideo(): void {
+    const pending = this.pendingSelection();
+    if (!pending) return;
+
+    const kind = this.pendingKind();
+    const rawNote = this.pendingNoteText().trim();
+    const hasNote = this.hasPlainContent(rawNote);
+    const annotationType: AnnotationType = hasNote || kind !== 'selection' ? 'note' : 'highlight';
+    const groupTitle = this.pendingGroupTitle().trim() || null;
+    const noteFormatJson = this.buildPendingNoteFormat(annotationType, kind, pending.rects);
+
+    if (this.pdfSettings.settings().storagePolicy === 'pdf_priority') {
+      const localAnn = this.createLocalOnlyAnnotation(
+        annotationType,
+        pending.pageNumber,
+        pending.rects,
+        pending.selectedText,
+        hasNote ? rawNote : null,
+        null,
+        groupTitle,
+        noteFormatJson,
+      );
+      this.setAnnotationsAndBroadcast([...this.annotations(), localAnn]);
+      this.selectedAnnotationId.set(localAnn.id);
+      this.unsavedPdfChanges.update((c) => c + 1);
+      this.clearPendingSelection();
+      this.relateAnnotationToVideo(localAnn);
+      return;
+    }
+
+    this.savingAnnotation.set(true);
+    this.errorMessage.set(null);
+
+    this.annotationApi
+      .createAnnotation(this.block.id, {
+        annotationType,
+        colorHex: this.activeColor(),
+        pageNumber: pending.pageNumber,
+        rectsJson: pending.rects,
+        selectedText: pending.selectedText,
+        noteText: hasNote ? rawNote : null,
+        groupTitle,
+        noteFormatJson,
+      })
+      .subscribe({
+        next: (created) => {
+          this.pushPdfUndo({ kind: 'create', annotation: this.cloneAnn(created), label: 'resaltado vinculado a video' });
+          this.setAnnotationsAndBroadcast([...this.annotations(), created]);
+          this.selectedAnnotationId.set(created.id);
+          this.unsavedPdfChanges.update((c) => c + 1);
+          this.savingAnnotation.set(false);
+          this.clearPendingSelection();
+          this.relateAnnotationToVideo(created);
+        },
+        error: () => {
+          this.savingAnnotation.set(false);
+          this.errorMessage.set('No se pudo guardar la selección para relacionarla con el video.');
+        },
+      });
+  }
+
   saveAndCreateNode(): void {
     const pending = this.pendingSelection();
     if (!pending) return;
@@ -8029,7 +8195,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   // --- Geometry & Private Utilities ---
   private setAnnotationsAndBroadcast(nextList: TextAnnotation[]): void {
     this.annotations.set(nextList);
-    this.studyLink.setAnnotationsSnapshot(nextList);
+    if (this.block) {
+      this.studyLink.setBlockAnnotations(this.block.id, nextList);
+    }
     this.annotationsChanged.emit(nextList);
   }
 

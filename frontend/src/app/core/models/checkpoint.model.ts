@@ -23,6 +23,21 @@ export interface CreateCheckpointPayload {
   explanation?: string | null;
 }
 
+export type UpdateCheckpointPayload = Partial<CreateCheckpointPayload>;
+
+export interface YoutubeTranscriptSegment {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface YoutubeTranscriptResponse {
+  videoId: string;
+  available: boolean;
+  language: string | null;
+  segments: YoutubeTranscriptSegment[];
+}
+
 export interface CheckpointAttemptPayload {
   selectedOptionIndex?: number;
   answerText?: string;

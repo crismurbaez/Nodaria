@@ -19,6 +19,7 @@ import {
 import { healthRouter } from './modules/health/health.routes';
 import { lessonsRouter } from './modules/lessons/lessons.routes';
 import { preferencesRouter } from './modules/preferences/preferences.routes';
+import { youtubeRouter } from './modules/youtube/youtube.routes';
 
 export const app = express();
 
@@ -41,6 +42,7 @@ app.use('/api/checkpoints', checkpointsRouter);
 app.use('/api/annotations', annotationsRouter);
 app.use('/api/nodes', nodesRouter);
 app.use('/api/edges', edgesRouter);
+app.use('/api/youtube', youtubeRouter);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ error: 'Not Found' });

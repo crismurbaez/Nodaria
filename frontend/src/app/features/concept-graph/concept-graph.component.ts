@@ -43,7 +43,11 @@ import {
   UndoHistoryDisplayItem,
   UndoSplitButtonComponent,
 } from '../../shared/undo-split-button/undo-split-button.component';
+import { NodeFromVideoRequest } from '../interactive-video/youtube-player.component';
+import { formatTimestamp } from '../interactive-video/youtube.util';
 import { NodeFromPdfRequest } from '../pdf-viewer/pdf-viewer.component';
+
+export type PendingConceptDraft = NodeFromPdfRequest | NodeFromVideoRequest;
 
 interface RenderEdge {
   edge: ConceptEdge;
@@ -98,7 +102,7 @@ interface InlineNodeEditorState {
   editingNodeId: string | null;
   worldX: number;
   worldY: number;
-  draft: NodeFromPdfRequest | null;
+  draft: PendingConceptDraft | null;
   labelHtml: string;
   summary: string;
   colorHex: string;
@@ -394,7 +398,7 @@ type GraphUndoAction =
                 class="node-group"
                 [class.is-selected]="selectedNodeId() === node.id"
                 [class.is-related]="isNodeRelated(node.id)"
-                [class.has-pdf-link]="node.sourcePageNumber !== null"
+                [class.has-pdf-link]="node.sourcePageNumber !== null || isVideoNode(node)"
                 [class.is-connect-target]="
                   pendingConnection()?.hoverTargetId === node.id ||
                   endpointDrag()?.hoverNodeId === node.id ||
@@ -484,7 +488,11 @@ type GraphUndoAction =
                       class="node-rich-title"
                       [innerHTML]="formatNodeLabelHtml(node)"
                     ></div>
-                    @if (showNodeOrigins() && node.sourcePageNumber !== null) {
+                    @if (showNodeOrigins() && isVideoNode(node)) {
+                      <div class="node-page-badge">
+                        Video · {{ formatVideoTimestamp(node.styleJson?.sourceTimestampSec ?? 0) }}
+                      </div>
+                    } @else if (showNodeOrigins() && node.sourcePageNumber !== null) {
                       <div class="node-page-badge">PDF · pág. {{ node.sourcePageNumber }}</div>
                     }
                   </div>
@@ -752,7 +760,9 @@ type GraphUndoAction =
                 {{
                   editor.mode === 'create'
                     ? editor.draft
-                      ? 'Nuevo concepto (pág. ' + editor.draft.sourcePageNumber + ')'
+                      ? isVideoDraft(editor.draft)
+                        ? 'Nuevo concepto (video ' + formatVideoTimestamp(editor.draft.sourceTimestampSec) + ')'
+                        : 'Nuevo concepto (pág. ' + editor.draft.sourcePageNumber + ')'
                       : 'Nuevo concepto en el mapa'
                     : 'Editar concepto'
                 }}
@@ -961,7 +971,11 @@ type GraphUndoAction =
             <button type="button" class="ctx-item" (click)="openInlineEditNode(n); closeContextMenu()">
               Editar concepto, color y forma
             </button>
-            @if (n.sourcePageNumber !== null) {
+            @if (isVideoNode(n)) {
+              <button type="button" class="ctx-item" (click)="emitJumpToVideo(n); closeContextMenu()">
+                Ir al momento del video ({{ formatVideoTimestamp(n.styleJson?.sourceTimestampSec ?? 0) }})
+              </button>
+            } @else if (n.sourcePageNumber !== null) {
               <button type="button" class="ctx-item" (click)="emitJumpToPage(n); closeContextMenu()">
                 Ir al origen en el PDF (p. {{ n.sourcePageNumber }})
               </button>
@@ -1025,7 +1039,7 @@ export class ConceptGraphComponent implements OnChanges {
 
   @Input({ required: true }) lessonId!: string;
   @Input() sectionTitle = 'Mapa de conceptos';
-  @Input() pendingNodeDraft: NodeFromPdfRequest | null = null;
+  @Input() pendingNodeDraft: PendingConceptDraft | null = null;
   @Input() refreshToken = 0;
 
   @Output() draftConsumed = new EventEmitter<void>();
@@ -1690,7 +1704,7 @@ export class ConceptGraphComponent implements OnChanges {
     });
   }
 
-  openInlineCreateNodeFromDraft(draft: NodeFromPdfRequest): void {
+  openInlineCreateNodeFromDraft(draft: PendingConceptDraft): void {
     const count = this.nodes().length;
     const wx = 160 + (count % 4) * 220;
     const wy = 120 + Math.floor(count / 4) * 140;
@@ -1760,6 +1774,13 @@ export class ConceptGraphComponent implements OnChanges {
       shape: ed.shape,
       fontSize: ed.fontSize,
       labelHtml: ed.labelHtml,
+      ...(ed.draft && this.isVideoDraft(ed.draft)
+        ? {
+            sourceKind: 'video',
+            sourceTimestampSec: ed.draft.sourceTimestampSec,
+            sourceEndSec: ed.draft.sourceEndSec ?? null,
+          }
+        : {}),
     };
 
     if (ed.mode === 'create') {
@@ -1772,6 +1793,7 @@ export class ConceptGraphComponent implements OnChanges {
         }
       }
 
+      const isVideo = Boolean(ed.draft && this.isVideoDraft(ed.draft));
       this.saving.set(true);
       this.errorMessage.set(null);
       this.graphApi
@@ -1780,8 +1802,8 @@ export class ConceptGraphComponent implements OnChanges {
           summary: ed.summary.trim() || null,
           sourceBlockId: ed.draft?.sourceBlockId ?? null,
           sourceAnnotationId: ed.draft?.sourceAnnotationId ?? null,
-          sourcePageNumber: ed.draft?.sourcePageNumber ?? null,
-          sourceRectsJson: ed.draft?.sourceRectsJson ?? null,
+          sourcePageNumber: !isVideo && ed.draft && !this.isVideoDraft(ed.draft) ? ed.draft.sourcePageNumber : null,
+          sourceRectsJson: !isVideo && ed.draft && !this.isVideoDraft(ed.draft) ? (ed.draft.sourceRectsJson ?? null) : null,
           styleJson,
           posX: ed.worldX,
           posY: ed.worldY,
@@ -1815,6 +1837,13 @@ export class ConceptGraphComponent implements OnChanges {
     const mergedEditStyle: ConceptNodeStyle = {
       ...(existingNode.styleJson?.width ? { width: existingNode.styleJson.width } : {}),
       ...(existingNode.styleJson?.height ? { height: existingNode.styleJson.height } : {}),
+      ...(existingNode.styleJson?.sourceKind ? { sourceKind: existingNode.styleJson.sourceKind } : {}),
+      ...(existingNode.styleJson?.sourceTimestampSec !== undefined
+        ? { sourceTimestampSec: existingNode.styleJson.sourceTimestampSec }
+        : {}),
+      ...(existingNode.styleJson?.sourceEndSec !== undefined
+        ? { sourceEndSec: existingNode.styleJson.sourceEndSec }
+        : {}),
       ...styleJson,
     };
 
@@ -2450,7 +2479,9 @@ export class ConceptGraphComponent implements OnChanges {
   onNodeDblClick(event: MouseEvent, node: ConceptNode): void {
     event.stopPropagation();
     this.selectNode(node, true);
-    if (node.sourcePageNumber !== null) {
+    if (this.isVideoNode(node)) {
+      this.emitJumpToVideo(node);
+    } else if (node.sourcePageNumber !== null) {
       this.emitJumpToPage(node);
     } else {
       this.openInlineEditNode(node);
@@ -2528,6 +2559,31 @@ export class ConceptGraphComponent implements OnChanges {
   startClickConnectMode(node: ConceptNode): void {
     this.connectFromNodeId.set(node.id);
     this.selectNode(node, true);
+  }
+
+  isVideoNode(node: ConceptNode): boolean {
+    return (
+      node.styleJson?.sourceKind === 'video' ||
+      typeof node.styleJson?.sourceTimestampSec === 'number'
+    );
+  }
+
+  isVideoDraft(draft: PendingConceptDraft): draft is NodeFromVideoRequest {
+    return 'sourceTimestampSec' in draft;
+  }
+
+  formatVideoTimestamp(sec: number): string {
+    return formatTimestamp(sec);
+  }
+
+  emitJumpToVideo(node: ConceptNode): void {
+    const sec = node.styleJson?.sourceTimestampSec ?? 0;
+    this.studyLink.requestJumpToVideoMoment(
+      node.sourceBlockId,
+      sec,
+      node.sourceAnnotationId,
+      node.id,
+    );
   }
 
   emitJumpToPage(node: ConceptNode): void {
