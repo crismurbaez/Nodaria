@@ -2,6 +2,14 @@ import { Injectable } from '@angular/core';
 
 import { PdfBookmarkItem } from './pdf-annotation-interop.service';
 
+export interface SummaryItemPos {
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  manual?: boolean;
+}
+
 export interface SavedPdfViewPrefs {
   lastPage: number;
   scale: number;
@@ -18,7 +26,8 @@ export interface SavedPdfViewPrefs {
   showTrayMetadata?: boolean;
   summaryFontSize?: 'sm' | 'md' | 'lg';
   summaryFreeLayout?: boolean;
-  summaryPositions?: Record<string, { x: number; y: number; w?: number; h?: number }>;
+  summaryPositions?: Record<string, SummaryItemPos>;
+  summaryManualByScope?: Record<string, Record<string, SummaryItemPos>>;
   cardSizes?: Record<string, { w: number; h: number }>;
   showBookmarksPanel?: boolean;
   bookmarksDock?: 'left' | 'right' | 'top' | 'bottom';
