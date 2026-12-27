@@ -10,6 +10,7 @@ import {
   AddBlockMode,
   WorkspaceStateService,
 } from './core/services/workspace-state.service';
+import { KeepInViewportDirective } from './shared/directives/keep-in-viewport.directive';
 import { MascotWidgetComponent } from './shared/mascot-widget/mascot-widget.component';
 import { NodariaDialogComponent } from './shared/nodaria-dialog/nodaria-dialog.component';
 import { PdfSettingsModalComponent } from './shared/pdf-settings-modal/pdf-settings-modal.component';
@@ -20,6 +21,7 @@ import { PdfSettingsModalComponent } from './shared/pdf-settings-modal/pdf-setti
   imports: [
     CommonModule,
     RouterOutlet,
+    KeepInViewportDirective,
     MascotWidgetComponent,
     PdfSettingsModalComponent,
     NodariaDialogComponent,

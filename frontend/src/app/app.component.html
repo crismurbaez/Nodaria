@@ -42,7 +42,7 @@
           </button>
 
           @if (showLessonsMenu()) {
-            <div class="lessons-popover card">
+            <div class="lessons-popover card" [appKeepInViewport]="workspace.lessons().length">
               @if (workspace.loadingList()) {
                 <p class="popover-empty">Cargando lecciones…</p>
               } @else if (workspace.lessons().length === 0) {

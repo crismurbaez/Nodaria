@@ -11,8 +11,8 @@
 
 .settings-card {
   width: 100%;
-  max-width: 720px;
-  max-height: 90vh;
+  max-width: min(720px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
   overflow-y: auto;
   padding: 1.35rem 1.45rem;
   display: flex;

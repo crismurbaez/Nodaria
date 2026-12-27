@@ -37,6 +37,7 @@ import {
   renderFormattedNoteHtml,
   stripNoteFormatting,
 } from '../../core/utils/note-format.util';
+import { KeepInViewportDirective } from '../../shared/directives/keep-in-viewport.directive';
 import { RichNoteEditorComponent } from '../../shared/rich-note-editor/rich-note-editor.component';
 import { NodeFromPdfRequest } from '../pdf-viewer/pdf-viewer.component';
 
@@ -119,7 +120,7 @@ type GraphUndoAction =
 @Component({
   selector: 'app-concept-graph',
   standalone: true,
-  imports: [CommonModule, FormsModule, RichNoteEditorComponent],
+  imports: [CommonModule, FormsModule, KeepInViewportDirective, RichNoteEditorComponent],
   template: `
     <section #graphSection class="graph-panel card">
       <header class="graph-header no-print">
@@ -580,6 +581,7 @@ type GraphUndoAction =
           @let popPos = worldToViewportPos(selItem.bendX, selItem.bendY - 75, 350, 210);
           <div
             class="inline-edge-style-popover card no-print"
+            [appKeepInViewport]="popPos.x + ',' + popPos.y + ',' + selEdge.id"
             [style.left.px]="popPos.x"
             [style.top.px]="popPos.y"
             (pointerdown)="$event.stopPropagation()"
@@ -732,6 +734,7 @@ type GraphUndoAction =
           @let pos = worldToViewportPos(editor.worldX, editor.worldY, 340, 480);
           <div
             class="inline-canvas-editor card no-print"
+            [appKeepInViewport]="pos.x + ',' + pos.y + ',' + editor.mode + ',' + !!duplicateConflict()"
             [style.left.px]="pos.x"
             [style.top.px]="pos.y"
             (pointerdown)="$event.stopPropagation()"
@@ -885,6 +888,7 @@ type GraphUndoAction =
           @let pos = worldToViewportPos(edgeEd.worldX, edgeEd.worldY, 280, 175);
           <div
             class="inline-edge-editor card no-print"
+            [appKeepInViewport]="pos.x + ',' + pos.y + ',' + edgeEd.edgeId"
             [style.left.px]="pos.x"
             [style.top.px]="pos.y"
             (pointerdown)="$event.stopPropagation()"
@@ -937,6 +941,7 @@ type GraphUndoAction =
       @if (contextMenu(); as menu) {
         <div
           class="graph-context-menu no-print"
+          [appKeepInViewport]="menu.x + ',' + menu.y + ',' + (menu.node?.id || menu.edge?.id || 'canvas')"
           [style.left.px]="menu.x"
           [style.top.px]="menu.y"
           (click)="$event.stopPropagation()"

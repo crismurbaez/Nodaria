@@ -8,6 +8,7 @@ export interface SummaryItemPos {
   w?: number;
   h?: number;
   manual?: boolean;
+  resized?: boolean;
 }
 
 export interface SavedPdfViewPrefs {
@@ -17,6 +18,7 @@ export interface SavedPdfViewPrefs {
   pageLayout: 'single' | 'double';
   deletedExternalUids?: string[];
   showAnnotationsTray?: boolean;
+  trayBodyHeightPx?: number | null;
   trayScope?: 'visible' | 'all' | 'range';
   rangeStartPage?: number;
   rangeEndPage?: number;

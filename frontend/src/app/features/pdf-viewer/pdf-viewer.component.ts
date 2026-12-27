@@ -54,6 +54,7 @@ import {
   renderFormattedNoteHtml,
   stripNoteFormatting,
 } from '../../core/utils/note-format.util';
+import { KeepInViewportDirective } from '../../shared/directives/keep-in-viewport.directive';
 import { RichNoteEditorComponent } from '../../shared/rich-note-editor/rich-note-editor.component';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdfjs/pdf.worker.min.mjs';
@@ -164,7 +165,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
 @Component({
   selector: 'app-pdf-viewer',
   standalone: true,
-  imports: [CommonModule, FormsModule, RichNoteEditorComponent],
+  imports: [CommonModule, FormsModule, KeepInViewportDirective, RichNoteEditorComponent],
   template: `
     <section class="pdf-viewer card">
       <header class="pdf-toolbar no-print">
@@ -1052,7 +1053,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       (contextmenu)="onFloatingNoteContextMenu($event, ft, slot.pageNumber)"
                     >
                       @if (editingAnnotationId() === ft.id) {
-                        <div class="inline-wysiwyg-card" (click)="$event.stopPropagation()" (mousedown)="$event.stopPropagation()">
+                        <div class="inline-wysiwyg-card" [appKeepInViewport]="ft.id" (click)="$event.stopPropagation()" (mousedown)="$event.stopPropagation()">
                           <div class="note-color-row">
                             <span class="ctx-sub-label">Fondo:</span>
                             <button
@@ -1185,7 +1186,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       </div>
 
                       @if (editingAnnotationId() === note.id) {
-                        <div class="pdf-note-editor" (click)="$event.stopPropagation()">
+                        <div class="pdf-note-editor" [appKeepInViewport]="note.id" (click)="$event.stopPropagation()">
                           <div class="note-color-row">
                             @for (color of notePalette; track color) {
                               <button
@@ -1255,6 +1256,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               @if (pendingSelection() && pendingSelection()!.pageNumber === slot.pageNumber) {
                 <div
                   class="floating-toolbar no-print"
+                  [appKeepInViewport]="pendingSelection()!.anchorXPercent + ',' + pendingSelection()!.anchorYPercent + ',' + showNoteComposer() + ',' + pendingKind()"
                   [style.left.%]="pendingSelection()!.anchorXPercent"
                   [style.top.%]="pendingSelection()!.anchorYPercent"
                   (mousedown)="$event.stopPropagation()"
@@ -1436,6 +1438,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
       @if (overlapPicker(); as picker) {
         <div
           class="overlap-picker no-print"
+          [appKeepInViewport]="picker.x + ',' + picker.y + ',' + picker.annotations.length"
           [style.left.px]="picker.x"
           [style.top.px]="picker.y"
           (click)="$event.stopPropagation()"
@@ -1463,6 +1466,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
       @if (contextMenu(); as menu) {
         <div
           class="pdf-context-menu no-print"
+          [appKeepInViewport]="menu.x + ',' + menu.y + ',' + menu.annotations.length + ',' + menu.externalTargets.length + ',' + !!menu.ghostTarget + ',' + menu.fromTray"
           [style.left.px]="menu.x"
           [style.top.px]="menu.y"
           (click)="$event.stopPropagation()"
@@ -1677,6 +1681,16 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 }
               </select>
             </div>
+
+            @if (hasCustomSizeForAnnotation(target.id)) {
+              <button
+                type="button"
+                class="ctx-item"
+                (click)="resetSingleAnnotationSize(target.id); closeContextMenu()"
+              >
+                ⇕ Ajustar tamaño para ver todo
+              </button>
+            }
 
             <div class="ctx-divider"></div>
             <button
@@ -1953,6 +1967,17 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 </div>
               }
 
+              @if (hasCustomAnnotationDimensions()) {
+                <button
+                  type="button"
+                  class="btn btn-sm btn-emerald"
+                  (click)="fitAllAnnotationsSize()"
+                  title="Ajusta automáticamente el alto y tamaño para mostrar todo el contenido completo"
+                >
+                  ⇕ Ver todo completo
+                </button>
+              }
+
               <button
                 type="button"
                 class="btn btn-sm"
@@ -2204,6 +2229,12 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               </div>
             }
 
+            <div
+              #trayScrollBody
+              class="tray-scroll-body"
+              [class.has-custom-height]="trayBodyHeightPx() !== null"
+              [style.height.px]="trayBodyHeightPx()"
+            >
             @if (
               filteredTrayAnnotations().length === 0 &&
               (trayScope() !== 'visible' || unimportedExternalOnVisiblePages().length === 0)
@@ -2236,10 +2267,11 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       [class.is-related]="isAnnotationRelated(ann.id)"
                       [class.is-dragging]="draggingSummaryId() === ann.id"
                       [class.is-editing]="editingAnnotationId() === ann.id"
+                      [class.is-custom-size]="!!sPos.resized"
                       [style.left.px]="sPos.x"
                       [style.top.px]="sPos.y"
-                      [style.width.px]="sPos.manual ? (sPos.w ?? null) : null"
-                      [style.minHeight.px]="sPos.manual ? (sPos.h ?? null) : null"
+                      [style.width.px]="sPos.resized ? (sPos.w ?? null) : null"
+                      [style.height.px]="sPos.resized ? (sPos.h ?? null) : null"
                       [style.--ann-color]="ann.colorHex"
                       [style.--underline-color]="resolveUnderlineColor(ann.colorHex)"
                       (mousedown)="editingAnnotationId() !== ann.id ? startDraggingSummaryItem($event, ann) : $event.stopPropagation()"
@@ -2552,6 +2584,15 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 </div>
               }
             }
+            </div>
+            <div
+              class="tray-resize-bar no-print"
+              title="Arrastra hacia arriba o abajo para cambiar el alto de las anotaciones (doble clic para ver todo completo)"
+              (mousedown)="startResizingTrayHeight($event)"
+              (dblclick)="fitAllAnnotationsSize()"
+            >
+              <span class="tray-resize-pill" aria-hidden="true"></span>
+            </div>
           }
         </section>
       }
@@ -2588,6 +2629,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   @ViewChild('fallbackFileInput') fallbackFileInputRef?: ElementRef<HTMLInputElement>;
   @ViewChild('summaryFlowSheet') summaryFlowSheetRef?: ElementRef<HTMLDivElement>;
   @ViewChild('summaryFreeBoard') summaryFreeBoardRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('trayScrollBody') trayScrollBodyRef?: ElementRef<HTMLDivElement>;
   @ViewChild('bookmarksList') bookmarksListRef?: ElementRef<HTMLDivElement>;
   @ViewChild('pdfSearchInput') pdfSearchInputRef?: ElementRef<HTMLInputElement>;
 
@@ -2627,6 +2669,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly spacePanning = signal(false);
   readonly isPanDragging = signal(false);
   readonly showAnnotationsTray = signal(true);
+  readonly trayBodyHeightPx = signal<number | null>(null);
 
   // Full-Document PDF Text Search (Ctrl+F)
   readonly showSearchBar = signal(false);
@@ -3044,6 +3087,14 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     return Math.max(180, Math.round(maxY));
   });
 
+  readonly hasCustomAnnotationDimensions = computed<boolean>(() => {
+    if (this.trayBodyHeightPx() !== null) return true;
+    if (Object.keys(this.cardSizes()).length > 0) return true;
+    const scopeKey = this.currentSummaryScopeKey();
+    const scopeManual = this.summaryManualByScope()[scopeKey] ?? {};
+    return Object.values(scopeManual).some((p) => !!p.resized);
+  });
+
   readonly remainingTrayCount = computed<number>(() =>
     Math.max(0, this.filteredTrayAnnotations().length - this.trayRenderLimit()),
   );
@@ -3125,6 +3176,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     origW: number;
     origH: number;
     prevManualSnapshot: Record<string, SummaryItemPos>;
+    moved: boolean;
+  } | null = null;
+  private trayHeightResizeState: {
+    startClientY: number;
+    origH: number;
     moved: boolean;
   } | null = null;
   private suppressNextSummaryClick = false;
@@ -3400,6 +3456,19 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
 
+    // -1. Resizing the overall Annotations & Highlights Tray height
+    if (this.trayHeightResizeState) {
+      const rz = this.trayHeightResizeState;
+      const dy = event.clientY - rz.startClientY;
+      if (Math.abs(dy) > 2) {
+        rz.moved = true;
+      }
+      if (!rz.moved) return;
+      const nextH = Math.round(Math.max(120, Math.min(1400, rz.origH + dy)));
+      this.trayBodyHeightPx.set(nextH);
+      return;
+    }
+
     // 0. Dragging or Resizing a text block anywhere on the Free Summary Board
     if (this.summaryDragState) {
       const drag = this.summaryDragState;
@@ -3444,14 +3513,15 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
       const boardW = this.summaryFreeBoardRef?.nativeElement.clientWidth ?? 900;
       const existing = this.summaryPositions()[rz.id] ?? { x: 16, y: 16 };
-      const maxW = Math.max(160, boardW - existing.x - 12);
-      const nextW = Math.round(Math.max(120, Math.min(maxW, rz.origW + dx)));
-      const nextH = Math.round(Math.max(34, Math.min(900, rz.origH + dy)));
+      const maxW = Math.max(120, boardW - existing.x - 12);
+      const nextW = Math.round(Math.max(90, Math.min(maxW, rz.origW + dx)));
+      const nextH = Math.round(Math.max(32, Math.min(900, rz.origH + dy)));
       const updated: SummaryItemPos = {
         ...existing,
         w: nextW,
         h: nextH,
         manual: true,
+        resized: true,
       };
       const allManual = { ...this.summaryManualByScope() };
       allManual[rz.scopeKey] = {
@@ -3587,6 +3657,15 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     if (this.bookmarksResizeState) {
       this.bookmarksResizeState = null;
       this.saveCurrentViewPrefs();
+      return;
+    }
+
+    if (this.trayHeightResizeState) {
+      const rz = this.trayHeightResizeState;
+      this.trayHeightResizeState = null;
+      if (rz.moved) {
+        this.saveCurrentViewPrefs();
+      }
       return;
     }
 
@@ -3829,6 +3908,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           }
           if (typeof savedPrefs.showAnnotationsTray === 'boolean') {
             this.showAnnotationsTray.set(savedPrefs.showAnnotationsTray);
+          }
+          if (typeof savedPrefs.trayBodyHeightPx === 'number' && savedPrefs.trayBodyHeightPx >= 100) {
+            this.trayBodyHeightPx.set(Math.round(savedPrefs.trayBodyHeightPx));
+          } else {
+            this.trayBodyHeightPx.set(null);
           }
           if (savedPrefs.trayScope) {
             this.trayScope.set(savedPrefs.trayScope);
@@ -5537,6 +5621,82 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       ),
       moved: false,
     };
+  }
+
+  startResizingTrayHeight(event: MouseEvent): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const bodyEl = this.trayScrollBodyRef?.nativeElement;
+    const origH = this.trayBodyHeightPx() ?? Math.max(160, Math.round(bodyEl?.offsetHeight ?? 320));
+    this.trayHeightResizeState = {
+      startClientY: event.clientY,
+      origH,
+      moved: false,
+    };
+  }
+
+  fitAllAnnotationsSize(): void {
+    this.trayBodyHeightPx.set(null);
+    if (Object.keys(this.cardSizes()).length > 0) {
+      this.cardSizes.set({});
+    }
+    const bodyEl = this.trayScrollBodyRef?.nativeElement;
+    if (bodyEl) {
+      bodyEl.querySelectorAll<HTMLElement>('.annotation-item').forEach((card) => {
+        card.style.width = '';
+        card.style.height = '';
+      });
+    }
+    const scopeKey = this.currentSummaryScopeKey();
+    const allManual = { ...this.summaryManualByScope() };
+    const scopeManual = allManual[scopeKey];
+    if (scopeManual) {
+      let changed = false;
+      const cleaned: Record<string, SummaryItemPos> = {};
+      for (const [id, pos] of Object.entries(scopeManual)) {
+        if (pos.resized) {
+          changed = true;
+          cleaned[id] = { x: pos.x, y: pos.y, manual: pos.manual, resized: false };
+        } else {
+          cleaned[id] = pos;
+        }
+      }
+      if (changed) {
+        allManual[scopeKey] = cleaned;
+        this.summaryManualByScope.set(allManual);
+        this.seedSummaryFreePositionsFromFlow(false);
+        this.scheduleSummaryDomPack(0);
+      }
+    }
+    this.saveCurrentViewPrefs();
+  }
+
+  hasCustomSizeForAnnotation(annId: string): boolean {
+    if (this.cardSizes()[annId]) return true;
+    const scopeKey = this.currentSummaryScopeKey();
+    return !!this.summaryManualByScope()[scopeKey]?.[annId]?.resized;
+  }
+
+  resetSingleAnnotationSize(annId: string): void {
+    if (this.cardSizes()[annId]) {
+      const next = { ...this.cardSizes() };
+      delete next[annId];
+      this.cardSizes.set(next);
+    }
+    const scopeKey = this.currentSummaryScopeKey();
+    const allManual = { ...this.summaryManualByScope() };
+    const scopeManual = allManual[scopeKey];
+    if (scopeManual?.[annId]?.resized) {
+      allManual[scopeKey] = {
+        ...scopeManual,
+        [annId]: { x: scopeManual[annId].x, y: scopeManual[annId].y, manual: true, resized: false },
+      };
+      this.summaryManualByScope.set(allManual);
+      this.seedSummaryFreePositionsFromFlow(false);
+      this.scheduleSummaryDomPack(0);
+    }
+    this.saveCurrentViewPrefs();
   }
 
   loadMoreTrayItems(): void {
@@ -7598,6 +7758,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       pageLayout: this.pageLayout(),
       deletedExternalUids: this.deletedExternalUids(),
       showAnnotationsTray: this.showAnnotationsTray(),
+      trayBodyHeightPx: this.trayBodyHeightPx(),
       trayScope: this.trayScope(),
       rangeStartPage: this.rangeStartPage(),
       rangeEndPage: this.rangeEndPage(),

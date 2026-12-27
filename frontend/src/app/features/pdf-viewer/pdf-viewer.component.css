@@ -1626,6 +1626,16 @@
   z-index: 3;
 }
 
+.summary-free-item.is-custom-size {
+  overflow: auto;
+  max-width: none;
+}
+
+.summary-free-item.is-custom-size .summary-free-resize-handle {
+  right: 2px;
+  bottom: 2px;
+}
+
 .summary-free-item.is-selected {
   outline: 2px solid var(--accent-primary);
   outline-offset: 1px;
@@ -1807,7 +1817,8 @@
 
 .annotation-item {
   width: 280px;
-  min-width: 200px;
+  min-width: 140px;
+  min-height: 48px;
   max-width: 100%;
   padding: 0.65rem;
   border-radius: var(--radius-sm);
@@ -1818,6 +1829,48 @@
   gap: 0.4rem;
   cursor: pointer;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.tray-scroll-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-height: 0;
+}
+
+.tray-scroll-body.has-custom-height {
+  overflow: auto;
+  padding-right: 0.25rem;
+  border-radius: var(--radius-sm);
+}
+
+.tray-resize-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 14px;
+  margin-top: -0.2rem;
+  cursor: ns-resize;
+  border-radius: var(--radius-sm);
+  user-select: none;
+  transition: background-color 0.14s ease;
+}
+
+.tray-resize-bar:hover {
+  background-color: var(--bg-subtle);
+}
+
+.tray-resize-pill {
+  width: 48px;
+  height: 4px;
+  border-radius: 999px;
+  background-color: var(--border-strong);
+  transition: background-color 0.14s ease, width 0.14s ease;
+}
+
+.tray-resize-bar:hover .tray-resize-pill {
+  width: 68px;
+  background-color: var(--accent-primary);
 }
 
 .annotation-item.is-resizable-card {

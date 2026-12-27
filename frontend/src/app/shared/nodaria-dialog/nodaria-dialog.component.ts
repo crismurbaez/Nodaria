@@ -173,13 +173,19 @@ import { NodariaDialogService } from '../../core/services/nodaria-dialog.service
       }
 
       .nodaria-dialog-card {
-        width: min(480px, 100%);
+        width: min(480px, calc(100vw - 24px));
+        max-height: calc(100vh - 24px);
         background-color: var(--bg-surface);
         border: 1px solid var(--border-strong);
         box-shadow: var(--shadow-lg);
         display: flex;
         flex-direction: column;
         overflow: hidden;
+      }
+
+      .nodaria-dialog-body {
+        overflow-y: auto;
+        min-height: 0;
       }
 
       .nodaria-dialog-header {
