@@ -1609,6 +1609,10 @@
 .summary-free-item.is-note-span {
   background-color: var(--bg-subtle);
   border-left: 3px solid var(--accent-primary);
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.45;
+  overflow: visible;
 }
 
 .summary-free-item.is-selected {
@@ -1663,26 +1667,26 @@
 }
 
 .summary-flow-sheet {
-  padding: 1rem 1.15rem;
+  padding: 0.75rem 0.95rem;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-color);
   background-color: var(--bg-page);
   color: var(--text-primary);
   font-size: 0.94rem;
-  line-height: 1.7;
+  line-height: 1.55;
   display: flex;
   flex-direction: column;
-  gap: 0.8rem;
+  gap: 0.22rem;
 }
 
 .summary-flow-sheet.font-sm {
   font-size: 0.84rem;
-  line-height: 1.58;
+  line-height: 1.46;
 }
 
 .summary-flow-sheet.font-lg {
   font-size: 1.08rem;
-  line-height: 1.8;
+  line-height: 1.66;
 }
 
 .summary-paragraph {
@@ -1693,9 +1697,9 @@
 .summary-span {
   display: inline;
   cursor: pointer;
-  padding: 0.08rem 0.22rem;
-  border-radius: 4px;
-  margin-right: 0.28rem;
+  padding: 0.04rem 0.14rem;
+  border-radius: 3px;
+  margin-right: 0.14rem;
   transition: outline 0.12s ease, background-color 0.12s ease;
 }
 
@@ -1708,14 +1712,17 @@
 }
 
 .summary-span.is-note-span {
-  display: inline-block;
-  padding: 0.28rem 0.55rem;
+  display: block;
+  width: 100%;
+  margin: 0.14rem 0;
+  padding: 0.32rem 0.58rem;
   border-radius: var(--radius-sm);
   border-left: 3px solid var(--accent-emerald);
   background-color: var(--bg-surface);
-  resize: both;
-  overflow: auto;
-  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
+  overflow: visible;
+  line-height: 1.48;
 }
 
 .summary-span.is-selected {

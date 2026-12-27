@@ -3154,10 +3154,14 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         if (existingAnn) {
           this.ghostOrigin.set(null);
           this.selectedAnnotationId.set(existingAnn.id);
+          this.selectedTrayIds.set(new Set([existingAnn.id]));
+          this.lastTrayAnchorId.set(existingAnn.id);
           this.studyLink.focusedAnnotationId.set(existingAnn.id);
           this.pendingScrollToAnnId = existingAnn.id;
         } else if (req.nodeId) {
           this.selectedAnnotationId.set(null);
+          this.selectedTrayIds.set(new Set());
+          this.lastTrayAnchorId.set(null);
           this.ghostOrigin.set({
             nodeId: req.nodeId,
             nodeLabel: req.nodeLabel || 'Concepto',
@@ -3168,6 +3172,36 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         }
 
         this.goToPage(req.pageNumber, true);
+      },
+      { allowSignalWrites: true },
+    );
+
+    // Keep tray & PDF single selection strictly synced to the last clicked Node/Annotation across the workspace!
+    effect(
+      () => {
+        const focusedNodeId = this.studyLink.focusedNodeId();
+        const focusedAnnId = this.studyLink.focusedAnnotationId();
+        if (!focusedNodeId) return;
+        if (this.selectedTrayIds().size > 1) return;
+
+        if (focusedAnnId && this.annotations().some((a) => a.id === focusedAnnId)) {
+          if (this.selectedAnnotationId() !== focusedAnnId) {
+            this.selectedAnnotationId.set(focusedAnnId);
+          }
+          const curSel = this.selectedTrayIds();
+          if (curSel.size !== 1 || !curSel.has(focusedAnnId)) {
+            this.selectedTrayIds.set(new Set([focusedAnnId]));
+            this.lastTrayAnchorId.set(focusedAnnId);
+          }
+        } else {
+          if (this.selectedAnnotationId() !== null) {
+            this.selectedAnnotationId.set(null);
+          }
+          if (this.selectedTrayIds().size > 0) {
+            this.selectedTrayIds.set(new Set());
+            this.lastTrayAnchorId.set(null);
+          }
+        }
       },
       { allowSignalWrites: true },
     );
@@ -4136,6 +4170,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   clearSelectionAndFocus(): void {
     this.selectedAnnotationId.set(null);
+    this.selectedTrayIds.set(new Set());
+    this.lastTrayAnchorId.set(null);
     this.ghostOrigin.set(null);
     this.studyLink.clearFocus();
     this.overlapPicker.set(null);
@@ -4275,6 +4311,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.closeContextMenu();
     this.overlapPicker.set(null);
     this.selectedAnnotationId.set(note.id);
+    this.selectedTrayIds.set(new Set([note.id]));
+    this.lastTrayAnchorId.set(note.id);
     this.studyLink.focusAnnotation(note.id);
   }
 
@@ -4575,12 +4613,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const linked = this.studyLink.findNodesForAnnotation(ann.id);
     if (linked.length === 0) return;
     this.selectedAnnotationId.set(ann.id);
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.lastTrayAnchorId.set(ann.id);
     this.studyLink.requestJumpToGraphNode(linked[0].id, ann.id);
   }
 
   jumpToAnnotationInPdf(ann: TextAnnotation): void {
     this.ghostOrigin.set(null);
     this.selectedAnnotationId.set(ann.id);
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.lastTrayAnchorId.set(ann.id);
     this.studyLink.focusAnnotation(ann.id);
     if (ann.pageNumber !== null) {
       this.pendingScrollToAnnId = ann.id;
@@ -4913,6 +4955,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.selectedTrayIds.set(new Set());
     }
     this.lastTrayAnchorId.set(null);
+    this.selectedAnnotationId.set(null);
+    this.studyLink.clearFocus();
   }
 
   assignSelectionToGroup(groupValue: string): void {
@@ -5069,8 +5113,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   private defaultSummaryPos(index: number): { x: number; y: number; w?: number; h?: number } {
     return {
-      x: 16,
-      y: 16 + index * 64,
+      x: 12,
+      y: 12 + index * 46,
     };
   }
 
@@ -5089,31 +5133,60 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           existing[ann.id] = {
             x: Math.max(8, Math.round(r.left - flowRect.left)),
             y: Math.max(8, Math.round(r.top - flowRect.top)),
-            w: Math.max(150, Math.min(Math.round(flowRect.width - 24), Math.round(r.width + 26))),
+            w: Math.max(150, Math.min(Math.round(flowRect.width - 20), Math.round(r.width + 24))),
+            h: Math.max(34, Math.round(r.height + 6)),
           };
         }
       }
     }
 
-    // Fallback/reset layout mirroring PDF paragraph flow cleanly
-    let curY = 16;
+    // Tight, non-overlapping packing mirroring PDF paragraph flow with zero wasted space
+    const boardW = this.summaryFreeBoardRef?.nativeElement.clientWidth || 860;
+    const padX = 12;
+    const gapX = 8;
+    const gapY = 8;
+    let curY = 12;
+
     const paragraphs = this.summaryParagraphs();
     for (const para of paragraphs) {
-      let curX = 16;
+      let curX = padX;
+      let rowMaxH = 36;
+
       for (const ann of para.items) {
         if (!existing[ann.id]) {
-          const textLen = (ann.selectedText ?? stripNoteFormatting(ann.noteText)).length;
-          const estW = Math.max(170, Math.min(560, Math.round(textLen * 7.2 + 52)));
-          const boardW = this.summaryFreeBoardRef?.nativeElement.clientWidth || 860;
-          if (curX + estW > boardW - 16 && curX > 16) {
-            curX = 16;
-            curY += 56;
+          const plain = (ann.noteText ? stripNoteFormatting(ann.noteText) : (ann.selectedText ?? '')).trim();
+          const isNoteOrFree = ann.annotationType === 'note';
+          const estW = isNoteOrFree
+            ? Math.max(220, Math.min(boardW - padX * 2, Math.round(plain.length * 7.6 + 60)))
+            : Math.max(150, Math.min(Math.min(540, boardW - padX * 2), Math.round(plain.length * 7.2 + 52)));
+
+          const charsPerLine = Math.max(18, Math.floor((estW - 36) / 7.4));
+          const lineCount = Math.max(
+            1,
+            plain.split(/\r?\n/).reduce((sum, ln) => sum + Math.max(1, Math.ceil(ln.length / charsPerLine)), 0),
+          );
+          const estH = Math.max(36, lineCount * 22 + 16);
+
+          if ((isNoteOrFree && curX > padX) || (curX + estW > boardW - padX && curX > padX)) {
+            curX = padX;
+            curY += rowMaxH + gapY;
+            rowMaxH = 36;
           }
-          existing[ann.id] = { x: curX, y: curY, w: estW };
-          curX += estW + 12;
+
+          existing[ann.id] = { x: curX, y: curY, w: estW, h: estH };
+          rowMaxH = Math.max(rowMaxH, estH);
+          curX += estW + gapX;
+
+          if (isNoteOrFree) {
+            curX = padX;
+            curY += rowMaxH + gapY;
+            rowMaxH = 36;
+          }
         }
       }
-      curY += 62;
+      if (curX > padX) {
+        curY += rowMaxH + gapY;
+      }
     }
 
     this.summaryPositions.set(existing);
@@ -6869,6 +6942,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   selectAnnotation(ann: TextAnnotation, openTray = false): void {
     this.ghostOrigin.set(null);
     this.selectedAnnotationId.set(ann.id);
+    this.selectedTrayIds.set(new Set([ann.id]));
+    this.lastTrayAnchorId.set(ann.id);
     this.studyLink.focusAnnotation(ann.id);
     if (openTray) {
       this.showAnnotationsTray.set(true);
