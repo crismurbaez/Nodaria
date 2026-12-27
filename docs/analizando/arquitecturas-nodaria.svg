@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 680" width="980" height="680" role="img" aria-label="Comparativa visual de las 5 arquitecturas de almacenamiento para Nodaria">
+  <defs>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3B82F6"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B"/>
+    </marker>
+    <marker id="arrowGray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+
+  <style>
+    .bg { fill: #141923; }
+    .title { font-family: "Segoe UI", system-ui, sans-serif; font-size: 18px; font-weight: 700; fill: #F8FAFC; }
+    .subtitle { font-family: "Segoe UI", system-ui, sans-serif; font-size: 12px; fill: #94A3B8; }
+    .lane { fill: #1D2432; stroke: #2D3748; stroke-width: 1.5; rx: 12; }
+    .lane-highlight { fill: #1A2636; stroke: #10B981; stroke-width: 2; rx: 12; }
+    .lane-title { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; font-weight: 700; fill: #E2E8F0; }
+    .lane-title-green { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; font-weight: 700; fill: #34D399; }
+    .box { fill: #252F42; stroke: #475569; stroke-width: 1.3; rx: 8; }
+    .box-local { fill: #1E3A5F; stroke: #3B82F6; stroke-width: 1.5; rx: 8; }
+    .box-drive { fill: #133A2E; stroke: #10B981; stroke-width: 1.5; rx: 8; }
+    .box-cloud { fill: #3B2F1E; stroke: #F59E0B; stroke-width: 1.5; rx: 8; }
+    .box-text { font-family: "Segoe UI", system-ui, sans-serif; font-size: 12px; font-weight: 600; fill: #F1F5F9; text-anchor: middle; }
+    .box-sub { font-family: "Segoe UI", system-ui, sans-serif; font-size: 10.5px; fill: #CBD5E1; text-anchor: middle; }
+    .edge-label { font-family: "Segoe UI", system-ui, sans-serif; font-size: 10.5px; fill: #CBD5E1; text-anchor: middle; }
+    .badge-free { fill: #065F46; rx: 6; }
+    .badge-paid { fill: #78350F; rx: 6; }
+    .badge-text { font-family: "Segoe UI", system-ui, sans-serif; font-size: 10.5px; font-weight: 700; fill: #ECFDF5; text-anchor: middle; }
+  </style>
+
+  <rect class="bg" x="0" y="0" width="980" height="680" rx="16"/>
+  <text class="title" x="28" y="36">Comparativa Visual de Arquitecturas para Nodaria</text>
+  <text class="subtitle" x="28" y="55">Flujo de datos, archivos PDF/videos y costo de infraestructura en cada alternativa</text>
+
+  <!-- Opción 1 -->
+  <rect class="lane" x="24" y="72" width="932" height="106"/>
+  <text class="lane-title" x="42" y="95">Opción 1 · Actual (PostgreSQL Remoto)</text>
+  <rect class="box-local" x="42" y="112" width="190" height="48"/>
+  <text class="box-text" x="137" y="133">Navegador</text>
+  <text class="box-sub" x="137" y="149">App Angular</text>
+
+  <!-- Branch 1a: Backend -->
+  <path d="M 232 126 L 392 126" fill="none" stroke="#3B82F6" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <text class="edge-label" x="312" y="119">Cada edición (HTTP)</text>
+  <rect class="box-cloud" x="396" y="104" width="215" height="42"/>
+  <text class="box-text" x="503" y="122">Backend + PostgreSQL</text>
+  <text class="box-sub" x="503" y="137">Lecciones, nodos y anotaciones</text>
+
+  <!-- Branch 1b: Local disk routed cleanly underneath -->
+  <path d="M 232 148 L 264 148 L 264 166 L 664 166 L 664 134 L 682 134" fill="none" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#arrowGray)"/>
+  <text class="edge-label" x="464" y="162">PDFs solo locales (no sincronizan)</text>
+  <rect class="box" x="686" y="112" width="248" height="44"/>
+  <text class="box-text" x="810" y="131">Disco local de esa PC</text>
+  <text class="box-sub" x="810" y="147">No viaja a otros dispositivos</text>
+
+  <!-- Opción 2 -->
+  <rect class="lane" x="24" y="190" width="932" height="88"/>
+  <text class="lane-title" x="42" y="213">Opción 2 · 100 % Local-First + Google Drive del Usuario (BYOS)</text>
+  <rect class="badge-free" x="820" y="198" width="116" height="20"/>
+  <text class="badge-text" x="878" y="212">Costo servidor: $0</text>
+
+  <rect class="box-local" x="42" y="224" width="260" height="44"/>
+  <text class="box-text" x="172" y="243">Navegador (IndexedDB local)</text>
+  <text class="box-sub" x="172" y="259">Instantáneo · 0 ms · 100 % offline</text>
+
+  <path d="M 302 246 L 548 246" fill="none" stroke="#10B981" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+  <text class="edge-label" x="425" y="238">Sincronización por lotes (cada ~10 s)</text>
+
+  <rect class="box-drive" x="552" y="224" width="382" height="44"/>
+  <text class="box-text" x="743" y="243">Google Drive del Usuario (/Nodaria)</text>
+  <text class="box-sub" x="743" y="259">Lecciones JSON + PDFs + Videos · Multi-dispositivo</text>
+
+  <!-- Opción 3 -->
+  <rect class="lane" x="24" y="290" width="932" height="108"/>
+  <text class="lane-title" x="42" y="313">Opción 3 · Híbrida (Local-First + PostgreSQL Ligero + Drive para Archivos Pesados)</text>
+
+  <rect class="box-local" x="42" y="330" width="220" height="48"/>
+  <text class="box-text" x="152" y="351">Navegador (IndexedDB)</text>
+  <text class="box-sub" x="152" y="367">Caché local + modo offline</text>
+
+  <path d="M 262 344 L 418 344" fill="none" stroke="#F59E0B" stroke-width="2" marker-end="url(#arrowAmber)"/>
+  <text class="edge-label" x="340" y="337">Lotes livianos (KB)</text>
+  <rect class="box-cloud" x="422" y="322" width="215" height="44"/>
+  <text class="box-text" x="529" y="341">Backend + PostgreSQL</text>
+  <text class="box-sub" x="529" y="357">Datos estructurados y cuentas</text>
+
+  <path d="M 262 366 L 292 366 L 292 386 L 676 386 L 676 352 L 696 352" fill="none" stroke="#10B981" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arrowGreen)"/>
+  <text class="edge-label" x="485" y="381">PDFs y Videos pesados (sin costo de servidor)</text>
+  <rect class="box-drive" x="700" y="330" width="234" height="44"/>
+  <text class="box-text" x="817" y="349">Google Drive del Usuario</text>
+  <text class="box-sub" x="817" y="365">Almacenamiento propio gratis</text>
+
+  <!-- Opción 4 -->
+  <rect class="lane" x="24" y="410" width="932" height="72"/>
+  <text class="lane-title" x="42" y="432">Opción 4 · Carpeta Local ("Bóveda" estilo Obsidian)</text>
+  <rect class="box-local" x="42" y="440" width="220" height="32"/>
+  <text class="box-text" x="152" y="460">Navegador (Chrome / Edge)</text>
+  <path d="M 262 456 L 394 456" fill="none" stroke="#94A3B8" stroke-width="2" marker-end="url(#arrowGray)"/>
+  <text class="edge-label" x="328" y="449">Escritura directa</text>
+  <rect class="box" x="398" y="440" width="230" height="32"/>
+  <text class="box-text" x="513" y="460">Carpeta local en la PC</text>
+  <path d="M 628 456 L 720 456" fill="none" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#arrowGray)"/>
+  <rect class="box" x="724" y="440" width="210" height="32"/>
+  <text class="box-sub" x="829" y="460">Sync externo (solo escritorio)</text>
+
+  <!-- Opción 5 (Highlighted) -->
+  <rect class="lane-highlight" x="24" y="494" width="932" height="164"/>
+  <text class="lane-title-green" x="42" y="518">Opción 5 · Modelo Freemium Rentable (Free $0 BYOS + Nodaria Plus en Nube Gestionada)</text>
+  <rect class="badge-free" x="688" y="503" width="112" height="20"/>
+  <text class="badge-text" x="744" y="517">Free = $0 costo</text>
+  <rect class="badge-paid" x="808" y="503" width="128" height="20"/>
+  <text class="badge-text" x="872" y="517">Plus = Margen 65-80%</text>
+
+  <!-- Free row -->
+  <rect class="box-local" x="42" y="532" width="220" height="38"/>
+  <text class="box-text" x="152" y="549">Usuario Free (IndexedDB)</text>
+  <text class="box-sub" x="152" y="564">100 % funcional offline</text>
+  <path d="M 262 551 L 548 551" fill="none" stroke="#10B981" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <text class="edge-label" x="405" y="544">Costo $0 para Nodaria (no toca tu servidor)</text>
+  <rect class="box-drive" x="552" y="532" width="382" height="38"/>
+  <text class="box-text" x="743" y="549">Local o Google Drive del Usuario (BYOS)</text>
+  <text class="box-sub" x="743" y="564">El usuario usa su propio espacio gratis</text>
+
+  <!-- Plus row -->
+  <rect class="box-local" x="42" y="586" width="220" height="44"/>
+  <text class="box-text" x="152" y="605">Usuario Plus (IndexedDB)</text>
+  <text class="box-sub" x="152" y="621">Suscripción / cupo de uso</text>
+
+  <path d="M 262 598 L 418 598" fill="none" stroke="#F59E0B" stroke-width="2" marker-end="url(#arrowAmber)"/>
+  <text class="edge-label" x="340" y="591">Sync por lotes</text>
+  <rect class="box-cloud" x="422" y="580" width="205" height="42"/>
+  <text class="box-text" x="524" y="598">Backend + PostgreSQL</text>
+  <text class="box-sub" x="524" y="614">Datos, cuotas y pagos</text>
+
+  <path d="M 262 620 L 292 620 L 292 644 L 676 644 L 676 606 L 696 606" fill="none" stroke="#3B82F6" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <text class="edge-label" x="485" y="639">URL firmada directa (sin pasar archivos por backend)</text>
+  <rect class="box-cloud" x="700" y="586" width="234" height="44"/>
+  <text class="box-text" x="817" y="605">Cloudflare R2 (PDFs/Videos)</text>
+  <text class="box-sub" x="817" y="621">$0 descargas · ~$0.015/GB</text>
+</svg>
