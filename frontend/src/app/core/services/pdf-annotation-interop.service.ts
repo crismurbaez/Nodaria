@@ -5,7 +5,9 @@ import {
   PDFDocument,
   PDFHexString,
   PDFName,
+  PDFNull,
   PDFNumber,
+  PDFRef,
   PDFString,
 } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -53,6 +55,16 @@ const SUPPORTED_EXTERNAL_SUBTYPES = new Set([
   'FreeText',
   'Square',
 ]);
+
+export interface PdfBookmarkItem {
+  id: string;
+  title: string;
+  pageNumber: number;
+  destY?: number | null;
+  children: PdfBookmarkItem[];
+  expanded?: boolean;
+  isCustom?: boolean;
+}
 
 export interface ExportPdfResult {
   blob: Blob;
@@ -210,7 +222,125 @@ export class PdfAnnotationInteropService {
   }
 
   /**
-   * Embeds Nodaria annotations into a PDF using standard ISO 32000 dictionaries,
+   * Extracts the hierarchical PDF Outlines / Bookmarks tree (ISO 32000-1 §12.3.3)
+   * resolving each bookmark's target 1-based page number and optional vertical destination (0..1).
+   */
+  async extractDocumentBookmarks(pdfDoc: PDFDocumentProxy): Promise<PdfBookmarkItem[]> {
+    try {
+      const outline = await pdfDoc.getOutline();
+      if (!Array.isArray(outline) || outline.length === 0) {
+        return [];
+      }
+
+      const pageHeightCache = new Map<number, number>();
+      const getPageHeight = async (pageNum: number): Promise<number> => {
+        const cached = pageHeightCache.get(pageNum);
+        if (cached !== undefined) return cached;
+        try {
+          const page = await pdfDoc.getPage(pageNum);
+          const vp = page.getViewport({ scale: 1 });
+          pageHeightCache.set(pageNum, vp.height || 792);
+          return vp.height || 792;
+        } catch {
+          return 792;
+        }
+      };
+
+      const resolveDest = async (
+        dest: unknown,
+      ): Promise<{ pageNumber: number; destY: number | null }> => {
+        let destArray: unknown[] | null = null;
+        if (typeof dest === 'string') {
+          try {
+            const resolved = await pdfDoc.getDestination(dest);
+            if (Array.isArray(resolved)) {
+              destArray = resolved;
+            }
+          } catch {
+            destArray = null;
+          }
+        } else if (Array.isArray(dest)) {
+          destArray = dest;
+        }
+
+        if (!destArray || destArray.length === 0) {
+          return { pageNumber: 1, destY: null };
+        }
+
+        const pageRef = destArray[0];
+        let pageNumber = 1;
+        if (typeof pageRef === 'number') {
+          pageNumber = Math.max(1, Math.min(pdfDoc.numPages, pageRef + 1));
+        } else if (pageRef && typeof pageRef === 'object') {
+          try {
+            const idx = await pdfDoc.getPageIndex(pageRef as Parameters<PDFDocumentProxy['getPageIndex']>[0]);
+            pageNumber = Math.max(1, Math.min(pdfDoc.numPages, idx + 1));
+          } catch {
+            pageNumber = 1;
+          }
+        }
+
+        let destY: number | null = null;
+        const modeObj = destArray[1] as { name?: string } | undefined;
+        const modeName = modeObj?.name ?? '';
+        let pdfTop: number | null = null;
+        if (modeName === 'XYZ' && typeof destArray[3] === 'number') {
+          pdfTop = destArray[3];
+        } else if ((modeName === 'FitH' || modeName === 'FitBH') && typeof destArray[2] === 'number') {
+          pdfTop = destArray[2];
+        } else if (modeName === 'FitR' && typeof destArray[5] === 'number') {
+          pdfTop = destArray[5];
+        }
+
+        if (pdfTop !== null && Number.isFinite(pdfTop)) {
+          const pageH = await getPageHeight(pageNumber);
+          if (pageH > 0) {
+            destY = Number(this.clamp01(1 - pdfTop / pageH).toFixed(4));
+          }
+        }
+
+        return { pageNumber, destY };
+      };
+
+      const walk = async (
+        nodes: Array<{ title?: string; dest?: unknown; items?: unknown[] }>,
+        prefix: string,
+        depth: number,
+      ): Promise<PdfBookmarkItem[]> => {
+        const result: PdfBookmarkItem[] = [];
+        for (let i = 0; i < nodes.length; i += 1) {
+          const raw = nodes[i];
+          const title = (raw.title ?? '').trim() || `Sección ${i + 1}`;
+          const { pageNumber, destY } = await resolveDest(raw.dest);
+          const id = `${prefix}-${i}`;
+          const rawChildren = Array.isArray(raw.items)
+            ? (raw.items as Array<{ title?: string; dest?: unknown; items?: unknown[] }>)
+            : [];
+          const children = rawChildren.length > 0 ? await walk(rawChildren, id, depth + 1) : [];
+          result.push({
+            id,
+            title,
+            pageNumber,
+            destY,
+            children,
+            expanded: depth === 0 && nodes.length <= 16,
+          });
+        }
+        return result;
+      };
+
+      return await walk(
+        outline as Array<{ title?: string; dest?: unknown; items?: unknown[] }>,
+        'bm',
+        0,
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Embeds Nodaria annotations (and optional ISO 32000 /Outlines bookmarks) into a PDF,
    * while also stripping any external annotations deleted by the user.
    */
   async exportPdfWithAnnotations(
@@ -218,9 +348,15 @@ export class PdfAnnotationInteropService {
     annotations: TextAnnotation[],
     touchedPages: number[] = [],
     deletedExternalUids: string[] = [],
+    bookmarksToWrite: PdfBookmarkItem[] | null = null,
   ): Promise<ExportPdfResult> {
     try {
-      const blob = await this.exportWithPdfLib(sourceBlob, annotations, deletedExternalUids);
+      const blob = await this.exportWithPdfLib(
+        sourceBlob,
+        annotations,
+        deletedExternalUids,
+        bookmarksToWrite,
+      );
       return { blob, usedFallback: false };
     } catch (pdfLibErr) {
       console.warn(
@@ -241,6 +377,7 @@ export class PdfAnnotationInteropService {
     sourceBlob: Blob,
     annotations: TextAnnotation[],
     deletedExternalUids: string[] = [],
+    bookmarksToWrite: PdfBookmarkItem[] | null = null,
   ): Promise<Blob> {
     const buffer = await sourceBlob.arrayBuffer();
     const pdfDoc = await PDFDocument.load(buffer, {
@@ -337,18 +474,28 @@ export class PdfAnnotationInteropService {
             {
               x: ann.noteFormatJson?.notePos?.x ?? rects[0].x,
               y: ann.noteFormatJson?.notePos?.y ?? rects[0].y,
-              width: Math.max(0.18, rects[0].width),
-              height: Math.max(0.05, rects[0].height),
+              width: ann.noteFormatJson?.boxWidth ?? Math.max(0.18, rects[0].width),
+              height: ann.noteFormatJson?.boxHeight ?? Math.max(0.05, rects[0].height),
             },
             box,
             rotation,
           );
-          const fontSize =
-            ann.noteFormatJson?.fontSize === 'lg'
+          const fontSize = ann.noteFormatJson?.fontSizePx
+            ? Math.max(8, Math.min(36, Math.round(ann.noteFormatJson.fontSizePx * 0.78)))
+            : ann.noteFormatJson?.fontSize === 'lg'
               ? 13
               : ann.noteFormatJson?.fontSize === 'sm'
                 ? 9
                 : 11;
+
+          // ISO 32000-1 §12.5.6.6:
+          // - Border [0 0 0] + BS << /W 0 /S /S >> removes the rectangle outline in ALL external PDF readers!
+          // - C [] (empty array) = transparent background; C [r g b] = background color ONLY (no border).
+          const bgHex = ann.noteFormatJson?.bgColorHex;
+          const colorArray = bgHex
+            ? this.hexToRgbUnit(bgHex).map((v) => PDFNumber.of(v))
+            : [];
+
           const freeTextDict = pdfDoc.context.obj({
             Type: PDFName.of('Annot'),
             Subtype: PDFName.of('FreeText'),
@@ -359,6 +506,13 @@ export class PdfAnnotationInteropService {
               PDFNumber.of(freeRect[2]),
               PDFNumber.of(freeRect[3]),
             ],
+            Border: [PDFNumber.of(0), PDFNumber.of(0), PDFNumber.of(0)],
+            BS: pdfDoc.context.obj({
+              Type: PDFName.of('Border'),
+              W: PDFNumber.of(0),
+              S: PDFName.of('S'),
+            }),
+            C: colorArray,
             DA: PDFString.of(`/Helv ${fontSize} Tf 0.12 0.16 0.22 rg`),
             F: PDFNumber.of(4),
             T: PDFString.of('Nodaria'),
@@ -442,8 +596,89 @@ export class PdfAnnotationInteropService {
       page.node.set(PDFName.of('Annots'), newAnnotsArray);
     }
 
+    // Write ISO 32000-1 §12.3.3 /Outlines tree when bookmarks were modified/created in Nodaria
+    if (bookmarksToWrite !== null) {
+      this.writeOutlinesToPdfLibDoc(pdfDoc, pages, bookmarksToWrite);
+    }
+
     const savedBytes = await pdfDoc.save({ useObjectStreams: false });
     return new Blob([savedBytes], { type: 'application/pdf' });
+  }
+
+  private writeOutlinesToPdfLibDoc(
+    pdfDoc: PDFDocument,
+    pages: ReturnType<PDFDocument['getPages']>,
+    bookmarks: PdfBookmarkItem[],
+  ): void {
+    if (bookmarks.length === 0 || pages.length === 0) {
+      pdfDoc.catalog.delete(PDFName.of('Outlines'));
+      return;
+    }
+
+    const rootDict = pdfDoc.context.obj({
+      Type: PDFName.of('Outlines'),
+    });
+    const rootRef = pdfDoc.context.register(rootDict);
+
+    const buildLevel = (
+      items: PdfBookmarkItem[],
+      parentRef: PDFRef,
+    ): { firstRef: PDFRef; lastRef: PDFRef; totalVisible: number } => {
+      const refs: PDFRef[] = [];
+      const dicts: PDFDict[] = [];
+      let totalVisible = 0;
+
+      for (const item of items) {
+        const pageIdx = Math.max(0, Math.min(pages.length - 1, Math.floor(item.pageNumber) - 1));
+        const page = pages[pageIdx];
+        const crop = page.getCropBox();
+        const media = page.getMediaBox();
+        const box = crop && crop.width > 0 && crop.height > 0 ? crop : media;
+        const normY = typeof item.destY === 'number' && Number.isFinite(item.destY)
+          ? this.clamp01(item.destY)
+          : 0.04;
+        const pdfTopY = Number((box.y + box.height * (1 - normY)).toFixed(2));
+
+        const itemDict = pdfDoc.context.obj({
+          Title: PDFHexString.fromText(item.title),
+          Parent: parentRef,
+          Dest: [page.ref, PDFName.of('XYZ'), PDFNull, PDFNumber.of(pdfTopY), PDFNull],
+        });
+        const itemRef = pdfDoc.context.register(itemDict);
+        refs.push(itemRef);
+        dicts.push(itemDict);
+        totalVisible += 1;
+
+        if (item.children && item.children.length > 0) {
+          const childInfo = buildLevel(item.children, itemRef);
+          itemDict.set(PDFName.of('First'), childInfo.firstRef);
+          itemDict.set(PDFName.of('Last'), childInfo.lastRef);
+          itemDict.set(PDFName.of('Count'), PDFNumber.of(childInfo.totalVisible));
+          totalVisible += childInfo.totalVisible;
+        }
+      }
+
+      for (let i = 0; i < dicts.length; i += 1) {
+        if (i > 0) {
+          dicts[i].set(PDFName.of('Prev'), refs[i - 1]);
+        }
+        if (i < dicts.length - 1) {
+          dicts[i].set(PDFName.of('Next'), refs[i + 1]);
+        }
+      }
+
+      return {
+        firstRef: refs[0],
+        lastRef: refs[refs.length - 1],
+        totalVisible,
+      };
+    };
+
+    const top = buildLevel(bookmarks, rootRef);
+    rootDict.set(PDFName.of('First'), top.firstRef);
+    rootDict.set(PDFName.of('Last'), top.lastRef);
+    rootDict.set(PDFName.of('Count'), PDFNumber.of(top.totalVisible));
+    pdfDoc.catalog.set(PDFName.of('Outlines'), rootRef);
   }
 
   /**
@@ -563,35 +798,43 @@ export class PdfAnnotationInteropService {
             x1,
             y2,
           ]);
-          const rgb255 = this.hexToRgb255(ann.colorHex);
+          const isFreeText = ann.noteFormatJson?.kind === 'free_text';
+          const bgHex = ann.noteFormatJson?.bgColorHex;
 
-          storage.setValue(`${prefix}hl_${editorCounter++}`, {
-            annotationType: 9, // AnnotationEditorType.HIGHLIGHT
-            pageIndex,
-            color: rgb255,
-            opacity: ann.annotationType === 'underline' ? 0.9 : 0.42,
-            rect: bounds,
-            quadPoints,
-            outlines,
-            rotation: page.rotate || 0,
-            user: 'Nodaria',
-          });
+          // For borderless transparent FreeText, do NOT paint a highlight background unless user chose bgColorHex
+          if (!isFreeText || bgHex) {
+            const rgb255 = this.hexToRgb255(isFreeText && bgHex ? bgHex : ann.colorHex);
+            storage.setValue(`${prefix}hl_${editorCounter++}`, {
+              annotationType: 9, // AnnotationEditorType.HIGHLIGHT
+              pageIndex,
+              color: rgb255,
+              opacity: isFreeText ? 0.85 : ann.annotationType === 'underline' ? 0.9 : 0.42,
+              rect: bounds,
+              quadPoints,
+              outlines,
+              rotation: page.rotate || 0,
+              user: 'Nodaria',
+            });
+          }
 
           const plainNote = stripNoteFormatting(ann.noteText);
           if (ann.annotationType === 'note' && plainNote) {
             const first = pdfRects[0];
-            const noteWidth = Math.min(220, Math.max(120, first[2] - first[0]));
-            const noteHeight = 36;
+            const noteWidth = Math.min(360, Math.max(120, first[2] - first[0]));
+            const noteHeight = Math.max(28, first[3] - first[1]);
             const nx1 = first[0];
-            const ny1 = first[3] + 4;
+            const ny1 = isFreeText ? first[1] : first[3] + 4;
             const nx2 = nx1 + noteWidth;
             const ny2 = ny1 + noteHeight;
+            const fontSize = ann.noteFormatJson?.fontSizePx
+              ? Math.max(8, Math.min(36, Math.round(ann.noteFormatJson.fontSizePx * 0.78)))
+              : 10;
 
             storage.setValue(`${prefix}ft_${editorCounter++}`, {
               annotationType: 3, // AnnotationEditorType.FREETEXT
               pageIndex,
               color: [31, 41, 55],
-              fontSize: 10,
+              fontSize,
               value: plainNote,
               rect: [nx1, ny1, nx2, ny2],
               rotation: page.rotate || 0,

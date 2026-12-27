@@ -39,6 +39,7 @@ Una **lección** puede representar un capítulo de un libro, una clase o un tema
 ### Cambiar nombre, mover, redimensionar y colocar secciones lado a lado
 Cada sección dentro de tu lección (documentos PDF, videos de YouTube, textos de estudio y el propio **Mapa de conceptos**) se puede personalizar y acomodar libremente según cómo prefieras estudiar:
 - **Cambiar el nombre de cualquier sección:** haz **doble clic** sobre el nombre en la barra superior de la sección o pulsa el botón **`✎`**, escribe el nuevo nombre y pulsa **`Enter`** (o **`✓`**) para guardarlo.
+- **Ver cualquier sección en pantalla completa:** pulsa **`⛶ Pantalla completa`** en la barra de cualquier sección (PDF, video, texto o mapa de conceptos) para dedicarle toda la pantalla; pulsa **`✕ Salir`** (o la tecla **`Esc`**) para volver exactamente a su ubicación y tamaño anteriores.
 - **Mover cualquier sección donde quieras:** arrastra desde el ícono **`⋮⋮`** en la barra superior de una sección y suéltala sobre otra para cambiar su ubicación (también puedes usar los botones **`←`** y **`→`**).
 - **Colocar secciones lado a lado:** usa los botones rápidos de ancho en la cabecera de cada sección (**`100%`**, **`66%`**, **`50%`** o **`33%`**) para poner, por ejemplo, tu documento PDF a un lado (`50%` o `66%`) y el mapa de conceptos o un video al costado (`50%` o `33%`).
 - **Cambiar el tamaño con total libertad:** arrastra el borde derecho de una sección para ajustar su ancho exacto, o arrastra la pequeña barra en su borde inferior para definir la altura que necesites.
@@ -66,6 +67,13 @@ En la barra del visor de PDF dispones de los siguientes controles:
 - **Zoom editable (`−` / porcentaje / `+`) y `Ajustar ancho`:** acerca o aleja con los botones, **escribe directamente el porcentaje que prefieras** (por ejemplo `150` y pulsa `Enter`), o vuelve al ajuste automático al ancho disponible.
 - **Página completa en vertical y desplazamiento horizontal:** el documento se muestra completo a lo alto según el zoom elegido (sin barras de desplazamiento verticales internas), apareciendo desplazamiento horizontal únicamente cuando el ancho supera tu pantalla. Puedes activar **`✋ Mover`** (o mantener **`Espacio`** mientras arrastras) para desplazarte con la mano.
 - **Preferencias recordadas siempre:** Nodaria guarda automáticamente tu última página leída, el nivel de zoom y si prefieres ver 1 o 2 páginas, incluso si quitas la sección del PDF y vuelves a vincular el mismo libro más adelante.
+
+### Usar y crear marcadores (índice) del PDF
+Si tu documento PDF incluye un índice de marcadores, Nodaria los muestra automáticamente en un panel lateral a la **izquierda** del documento (también puedes abrirlo u ocultarlo en cualquier momento con **`📑 Marcadores`** en la barra del visor):
+- **Mover el panel, cambiar su ancho y tamaño de letra:** usa los botones **`◧` (izquierda)**, **`◨` (derecha)**, **`⬒` (arriba)** y **`⬓` (abajo)** para ubicarlo donde prefieras, **arrastra su borde interno** para ensancharlo o angostarlo (o ajustar su altura si está arriba/abajo) y pulsa **`A−` / `A+`** para achicar o agrandar el tamaño de la letra (todo queda guardado al recargar).
+- **Navegar y destacar destino:** haz clic sobre cualquier marcador para saltar directamente a su página y ver **destacado el punto exacto** al que apunta (también puedes buscar marcadores por nombre o plegar/desplegar capítulos).
+- **Crear marcadores (con texto seleccionado y ubicación automática en orden del PDF):** selecciona cualquier título o frase en el PDF y pulsa **`📑 Marcador`** en la barra flotante (o pulsa **`+ Nuevo`** en el panel, **`+`** sobre un marcador para agregar un submarcador, o **clic derecho en el PDF → `📑 Crear marcador aquí`**). Si seleccionaste texto, aparecerá ya escrito en el cuadro para que lo dejes igual o lo modifiques. Al crearlo, se coloca **automáticamente en el lugar que le corresponde según el orden del PDF** y hace un **suave parpadeo estilo respiración** durante unos segundos para que lo ubiques al instante.
+- **Arrastrar, renombrar o eliminar marcadores:** puedes **arrastrar cualquier marcador** desde el ícono `⋮⋮` hacia arriba o abajo para reordenarlo (o soltarlo justo sobre otro marcador para anidarlo como submarcador), renombrarlo con **`✎`** o eliminarlo con **`×`**. Al pulsar **`Guardar en PDF`** (`Ctrl + S`) o **`Exportar copia PDF`**, tus marcadores y su orden se guardan en el archivo para verlos también en otros lectores de PDF.
 
 ### Crear resaltados, subrayados de colores, notas y textos libres con formato visual
 Puedes elegir entre cinco herramientas en la barra del visor:
@@ -130,7 +138,7 @@ Nodaria está pensada para trabajar en armonía con otros lectores de PDF que ya
 
 ### Guardar tus anotaciones en el PDF para verlas en otros lectores
 En la barra del visor verás uno de estos dos botones según tu navegador y tus ajustes:
-- **`Guardar en PDF`** *(o atajo **`Ctrl + S`**)*: escribe tus anotaciones, resaltados y subrayados directamente sobre tu archivo PDF original sin crear copias repetidas. Si luego editas o borras una anotación en Nodaria y vuelves a guardar, el archivo se actualiza limpiamente sin duplicar anotaciones anteriores.
+- **`Guardar en PDF`** *(o atajo **`Ctrl + S`**)*: escribe tus anotaciones, resaltados, subrayados, textos libres (sin rectángulo de borde: fondo transparente o solo el color de fondo que elegiste) y marcadores directamente sobre tu archivo PDF original sin crear copias repetidas. Si luego editas o borras una anotación en Nodaria y vuelves a guardar, el archivo se actualiza limpiamente sin duplicar anotaciones anteriores.
 - **`Exportar copia PDF`**: descarga una copia actualizada (`<nombre>-nodaria.pdf`) con todas tus anotaciones y resaltados listos para abrirse en cualquier otro lector de PDF.
 
 ### Reparar documentos PDF antiguos o dañados (`Reparar copia`)
@@ -164,7 +172,10 @@ Debajo de tus documentos se encuentra el panel **`Mapa de conceptos`**, un **lie
 
 ### Crear, editar y cambiar el tamaño de los conceptos en el lugar
 Al pulsar **`+ Nuevo concepto`**, hacer clic derecho sobre el lienzo (**`+ Crear concepto aquí`**), crear un concepto desde el PDF o elegir **`Editar concepto, color y forma`**:
-- Aparece una pequeña ventana editora **directamente sobre el lienzo en la posición del concepto**, con una **vista previa real** de cómo se verá.
+- Aparece una pequeña ventana editora **siempre completamente visible en pantalla** (sin recortarse contra los bordes), con una **vista previa real** de cómo se verá.
+- Cuenta con dos áreas bien diferenciadas:
+  - **Texto del nodo (parte superior):** define únicamente lo que se muestra dentro del concepto en el mapa (modificarlo **no cambia** tus textos libres ni tus anotaciones del PDF).
+  - **Texto vinculado al PDF y anotaciones (parte inferior):** muestra y permite editar el texto de la nota o texto libre vinculado en el PDF (o una nota breve si el concepto es independiente).
 - Puedes elegir el **color de fondo**, elegir entre **6 formas** (*redondeado, rectángulo, cápsula, óvalo, rombo y hexágono*) y dar **formato visual al texto** (negrita, cursiva, subrayado, color y tamaño) sin ver códigos.
 - **Cambiar el tamaño de cualquier concepto:** pasa el mouse sobre un concepto (o selecciónalo) y arrastra el pequeño cuadrado azul en su **esquina inferior derecha** para agrandarlo o achicarlo libremente; sus conexiones se ajustan automáticamente y el tamaño queda guardado.
 - Si escribes un título que ya existe en tu mapa, Nodaria te avisa para que elijas entre **`Ir al existente`** o **`Crear duplicado`**.

@@ -175,6 +175,34 @@
   user-select: none;
 }
 
+.section-tile.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: 100vh !important;
+  flex-basis: 100% !important;
+  margin: 0;
+  padding: 0.65rem 0.9rem 1rem;
+  background-color: var(--bg-page);
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.section-tile.is-fullscreen .section-body-frame.is-graph-frame {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.section-tile.is-fullscreen .section-resize-x,
+.section-tile.is-fullscreen .section-resize-y {
+  display: none;
+}
+
 .block-bar {
   display: flex;
   flex-wrap: wrap;

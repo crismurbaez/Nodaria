@@ -1,5 +1,7 @@
 import { Injectable } from '@angular/core';
 
+import { PdfBookmarkItem } from './pdf-annotation-interop.service';
+
 export interface SavedPdfViewPrefs {
   lastPage: number;
   scale: number;
@@ -18,6 +20,13 @@ export interface SavedPdfViewPrefs {
   summaryFreeLayout?: boolean;
   summaryPositions?: Record<string, { x: number; y: number; w?: number; h?: number }>;
   cardSizes?: Record<string, { w: number; h: number }>;
+  showBookmarksPanel?: boolean;
+  bookmarksDock?: 'left' | 'right' | 'top' | 'bottom';
+  bookmarksPanelWidth?: number;
+  bookmarksPanelHeight?: number;
+  bookmarksFontSizePx?: number;
+  customBookmarks?: PdfBookmarkItem[];
+  bookmarksModified?: boolean;
   updatedAt: number;
 }
 

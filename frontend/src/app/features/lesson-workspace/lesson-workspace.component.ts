@@ -340,8 +340,21 @@ import {
                 [attr.id]="section.kind === 'graph' ? 'concept-graph-section' : null"
                 [class.is-drag-over]="dragOverSectionKey() === section.key"
                 [class.is-resizing]="resizingSectionKey() === section.key"
-                [style.flexBasis]="widthPct >= 99 ? '100%' : 'calc(' + widthPct + '% - 0.55rem)'"
-                [style.maxWidth]="widthPct >= 99 ? '100%' : 'calc(' + widthPct + '% - 0.55rem)'"
+                [class.is-fullscreen]="fullscreenSectionKey() === section.key"
+                [style.flexBasis]="
+                  fullscreenSectionKey() === section.key
+                    ? '100%'
+                    : widthPct >= 99
+                      ? '100%'
+                      : 'calc(' + widthPct + '% - 0.55rem)'
+                "
+                [style.maxWidth]="
+                  fullscreenSectionKey() === section.key
+                    ? '100%'
+                    : widthPct >= 99
+                      ? '100%'
+                      : 'calc(' + widthPct + '% - 0.55rem)'
+                "
                 (dragover)="onSectionDragOver($event, section.key)"
                 (dragleave)="onSectionDragLeave(section.key)"
                 (drop)="onSectionDrop($event, section.key)"
@@ -465,6 +478,20 @@ import {
                       →
                     </button>
 
+                    <button
+                      type="button"
+                      class="mini-size-btn"
+                      [class.active]="fullscreenSectionKey() === section.key"
+                      (click)="toggleSectionFullscreen(section.key)"
+                      [title]="
+                        fullscreenSectionKey() === section.key
+                          ? 'Volver al tamaño anterior (Esc)'
+                          : 'Ver esta sección en pantalla completa'
+                      "
+                    >
+                      {{ fullscreenSectionKey() === section.key ? '✕ Salir' : '⛶ Pantalla completa' }}
+                    </button>
+
                     @if (section.block) {
                       <button
                         type="button"
@@ -480,8 +507,14 @@ import {
                 <div
                   class="section-body-frame"
                   [class.is-graph-frame]="section.kind === 'graph'"
-                  [style.height.px]="section.kind === 'graph' && heightPx ? heightPx : null"
-                  [style.minHeight.px]="heightPx"
+                  [style.height.px]="
+                    fullscreenSectionKey() === section.key
+                      ? null
+                      : section.kind === 'graph' && heightPx
+                        ? heightPx
+                        : null
+                  "
+                  [style.minHeight.px]="fullscreenSectionKey() === section.key ? null : heightPx"
                 >
                   @if (section.kind === 'graph') {
                     <app-concept-graph
@@ -567,6 +600,7 @@ export class LessonWorkspaceComponent implements OnInit {
   readonly draggingSectionKey = signal<string | null>(null);
   readonly dragOverSectionKey = signal<string | null>(null);
   readonly resizingSectionKey = signal<string | null>(null);
+  readonly fullscreenSectionKey = signal<string | null>(null);
 
   readonly orderedSections = computed<
     Array<{ key: string; kind: 'block' | 'graph'; title: string; block?: LessonBlock }>
@@ -647,6 +681,17 @@ export class LessonWorkspaceComponent implements OnInit {
       },
       { allowSignalWrites: true },
     );
+  }
+
+  @HostListener('window:keydown.escape')
+  onEscapeFullscreen(): void {
+    if (this.fullscreenSectionKey()) {
+      this.fullscreenSectionKey.set(null);
+    }
+  }
+
+  toggleSectionFullscreen(key: string): void {
+    this.fullscreenSectionKey.set(this.fullscreenSectionKey() === key ? null : key);
   }
 
   @HostListener('window:mousemove', ['$event'])

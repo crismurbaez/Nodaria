@@ -197,7 +197,391 @@
 }
 
 /* Full vertical height PDF (NO internal vertical scroll — horizontal scroll only when zoomed wider!) */
+/* Dockable PDF Bookmarks Layout + Target Highlight */
+.pdf-reader-layout {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+
+.pdf-reader-layout.hidden-stage {
+  display: none;
+}
+
+.pdf-reader-layout.dock-left {
+  flex-direction: row;
+}
+
+.pdf-reader-layout.dock-right {
+  flex-direction: row-reverse;
+}
+
+.pdf-reader-layout.dock-top {
+  flex-direction: column;
+}
+
+.pdf-reader-layout.dock-bottom {
+  flex-direction: column-reverse;
+}
+
+.pdf-bookmarks-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  width: 270px;
+  min-width: 180px;
+  max-width: 620px;
+  flex-shrink: 0;
+  padding: 0.6rem;
+  background-color: var(--bg-surface);
+  border-right: 1px solid var(--border-color);
+  max-height: 82vh;
+  position: sticky;
+  top: 64px;
+  align-self: flex-start;
+  overflow: hidden;
+  --bm-font-px: 13px;
+}
+
+.bm-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 6;
+  transition: background-color 0.14s ease;
+}
+
+.bm-resize-handle:hover {
+  background-color: rgba(37, 99, 235, 0.35);
+}
+
+.pdf-reader-layout.dock-right .bm-resize-handle {
+  right: auto;
+  left: 0;
+}
+
+.pdf-reader-layout.dock-top .bm-resize-handle {
+  top: auto;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  height: 7px;
+  cursor: ns-resize;
+}
+
+.pdf-reader-layout.dock-bottom .bm-resize-handle {
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: auto;
+  width: auto;
+  height: 7px;
+  cursor: ns-resize;
+}
+
+.bm-font-btn {
+  width: auto;
+  min-width: 24px;
+  padding: 0 0.25rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.pdf-reader-layout.dock-right .pdf-bookmarks-panel {
+  border-right: none;
+  border-left: 1px solid var(--border-color);
+}
+
+.pdf-reader-layout.dock-top .pdf-bookmarks-panel,
+.pdf-reader-layout.dock-bottom .pdf-bookmarks-panel {
+  width: 100%;
+  max-width: 100%;
+  position: static;
+  max-height: 240px;
+  border-right: none;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.pdf-reader-layout.dock-bottom .pdf-bookmarks-panel {
+  border-bottom: none;
+  border-top: 1px solid var(--border-color);
+}
+
+.bm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+
+.bm-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+}
+
+.bm-header-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.bm-dock-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.bm-dock-btn {
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-page);
+  color: var(--text-secondary);
+  border-radius: 4px;
+  width: 22px;
+  height: 22px;
+  font-size: 0.78rem;
+  line-height: 1;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bm-dock-btn:hover,
+.bm-dock-btn.active {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary);
+  color: #ffffff;
+}
+
+.bm-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.bm-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.24rem 0.48rem;
+  font-size: 0.78rem;
+}
+
+.bm-empty {
+  margin: 0.35rem 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.bm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  padding-right: 0.15rem;
+}
+
+.bm-row {
+  display: flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.24rem 0.3rem;
+  border-radius: 6px;
+  border: 1.5px solid transparent;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  cursor: grab;
+}
+
+.bm-row:active {
+  cursor: grabbing;
+}
+
+.bm-row:hover {
+  background-color: var(--bg-subtle);
+}
+
+.bm-row.is-active {
+  background-color: var(--accent-primary-soft);
+}
+
+.bm-row.is-dragging {
+  opacity: 0.45;
+}
+
+.bm-row.is-drop-before {
+  border-top: 2.5px solid var(--accent-primary);
+}
+
+.bm-row.is-drop-after {
+  border-bottom: 2.5px solid var(--accent-primary);
+}
+
+.bm-row.is-drop-inside {
+  background-color: var(--accent-emerald-soft);
+  border-color: var(--accent-emerald);
+}
+
+.bm-row.is-newly-created {
+  background-color: color-mix(in srgb, var(--accent-emerald) 18%, var(--bg-surface));
+  border-color: var(--accent-emerald);
+  animation: bmBreathe 1.45s ease-in-out 3;
+}
+
+@keyframes bmBreathe {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.28);
+    background-color: color-mix(in srgb, var(--accent-emerald) 12%, var(--bg-surface));
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.42), 0 0 14px rgba(37, 99, 235, 0.24);
+    background-color: color-mix(in srgb, var(--accent-emerald) 28%, var(--bg-surface));
+  }
+}
+
+.bm-drag-grip {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  opacity: 0.35;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.bm-row:hover .bm-drag-grip {
+  opacity: 0.9;
+}
+
+.bm-expand-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  width: 16px;
+  height: 18px;
+  padding: 0;
+  font-size: 0.72rem;
+  flex-shrink: 0;
+}
+
+.bm-leaf-dot {
+  width: 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  flex-shrink: 0;
+}
+
+.bm-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  text-align: left;
+  padding: 0.1rem 0.15rem;
+  font-size: var(--bm-font-px, 13px);
+  line-height: 1.32;
+}
+
+.bm-link-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bm-page-num {
+  font-size: calc(var(--bm-font-px, 13px) * 0.85);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.bm-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.12rem;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  flex-shrink: 0;
+}
+
+.bm-row:hover .bm-row-actions,
+.bm-row.is-active .bm-row-actions {
+  opacity: 1;
+}
+
+.bm-mini-act {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  padding: 0.08rem 0.22rem;
+  border-radius: 3px;
+  line-height: 1;
+}
+
+.bm-mini-act:hover {
+  background-color: var(--bg-surface);
+  color: var(--accent-primary);
+}
+
+.bm-mini-act.is-del:hover {
+  color: var(--danger);
+}
+
+.pdf-bookmark-highlight {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 30px;
+  z-index: 11;
+  background: linear-gradient(
+    90deg,
+    rgba(37, 99, 235, 0.26) 0%,
+    rgba(16, 185, 129, 0.22) 60%,
+    rgba(37, 99, 235, 0.08) 100%
+  );
+  border-top: 2px solid var(--accent-primary);
+  border-bottom: 1px dashed var(--accent-emerald);
+  display: flex;
+  align-items: center;
+  padding-left: 0.5rem;
+  cursor: pointer;
+  animation: bmPulse 0.9s ease-in-out 2;
+}
+
+.bm-hl-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  background-color: var(--accent-primary);
+  color: #ffffff;
+  box-shadow: var(--shadow-sm);
+  max-width: 75%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes bmPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
 .pdf-canvas-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   overflow-x: auto;
   overflow-y: visible;

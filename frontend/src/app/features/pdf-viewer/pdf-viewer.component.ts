@@ -37,6 +37,7 @@ import { NodariaDialogService } from '../../core/services/nodaria-dialog.service
 import {
   ExternalPdfAnnotation,
   PdfAnnotationInteropService,
+  PdfBookmarkItem,
 } from '../../core/services/pdf-annotation-interop.service';
 import { PdfRepairService } from '../../core/services/pdf-repair.service';
 import { PdfSettingsService } from '../../core/services/pdf-settings.service';
@@ -67,6 +68,19 @@ type ViewerToolMode = 'text' | 'box' | 'free_note' | 'free_text' | 'pan';
 type TrayScopeMode = 'visible' | 'all' | 'range';
 type TrayGroupByMode = 'custom' | 'type_color' | 'color' | 'type' | 'page';
 type TrayViewMode = 'summary' | 'cards';
+type BookmarksDockPosition = 'left' | 'right' | 'top' | 'bottom';
+
+interface FlatBookmarkRow {
+  item: PdfBookmarkItem;
+  depth: number;
+  hasChildren: boolean;
+}
+
+interface BookmarkHighlightTarget {
+  pageNumber: number;
+  destY: number;
+  title: string;
+}
 
 type PdfUndoAction =
   | { kind: 'create'; annotation: TextAnnotation; label: string }
@@ -335,6 +349,16 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             <button
               type="button"
               class="btn btn-sm"
+              [class.btn-primary]="showBookmarksPanel()"
+              (click)="toggleBookmarksPanel()"
+              [disabled]="!pdfLoaded()"
+              title="Mostrar u ocultar el panel de marcadores (índice) del PDF"
+            >
+              📑 Marcadores{{ totalBookmarksCount() > 0 ? ' (' + totalBookmarksCount() + ')' : '' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
               (click)="relinkPdfFile()"
               [disabled]="loadingPdf() || interopBusy()"
               title="Cambiar o volver a seleccionar el archivo PDF sin borrar tus anotaciones ni nodos"
@@ -532,11 +556,218 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
         <div class="pdf-loading">Cargando documento PDF…</div>
       }
 
+      <!-- Dockable PDF Bookmarks + Full Vertical Height PDF Viewport -->
+      <div
+        class="pdf-reader-layout"
+        [class.hidden-stage]="!pdfLoaded()"
+        [class.dock-left]="showBookmarksPanel() && bookmarksDock() === 'left'"
+        [class.dock-right]="showBookmarksPanel() && bookmarksDock() === 'right'"
+        [class.dock-top]="showBookmarksPanel() && bookmarksDock() === 'top'"
+        [class.dock-bottom]="showBookmarksPanel() && bookmarksDock() === 'bottom'"
+      >
+        @if (showBookmarksPanel()) {
+          <aside
+            class="pdf-bookmarks-panel no-print"
+            aria-label="Marcadores del documento"
+            [style.width.px]="
+              bookmarksDock() === 'left' || bookmarksDock() === 'right'
+                ? bookmarksPanelWidth()
+                : null
+            "
+            [style.maxHeight.px]="
+              bookmarksDock() === 'top' || bookmarksDock() === 'bottom'
+                ? bookmarksPanelHeight()
+                : null
+            "
+            [style.--bm-font-px]="bookmarksFontSizePx() + 'px'"
+          >
+            <div class="bm-header">
+              <div class="bm-title-row">
+                <strong>📑 Marcadores</strong>
+                <span class="badge">{{ totalBookmarksCount() }}</span>
+              </div>
+              <div class="bm-header-controls">
+                <div class="bm-dock-group" role="group" aria-label="Tamaño de letra de marcadores">
+                  <button
+                    type="button"
+                    class="bm-dock-btn bm-font-btn"
+                    (click)="adjustBookmarksFontSize(-1)"
+                    title="Achicar letra de marcadores"
+                  >
+                    A−
+                  </button>
+                  <button
+                    type="button"
+                    class="bm-dock-btn bm-font-btn"
+                    (click)="adjustBookmarksFontSize(1)"
+                    title="Agrandar letra de marcadores"
+                  >
+                    A+
+                  </button>
+                </div>
+                <div class="bm-dock-group" role="group" aria-label="Posición del panel de marcadores">
+                  <button
+                    type="button"
+                    class="bm-dock-btn"
+                    [class.active]="bookmarksDock() === 'left'"
+                    (click)="setBookmarksDock('left')"
+                    title="Ubicar a la izquierda"
+                  >
+                    ◧
+                  </button>
+                  <button
+                    type="button"
+                    class="bm-dock-btn"
+                    [class.active]="bookmarksDock() === 'right'"
+                    (click)="setBookmarksDock('right')"
+                    title="Ubicar a la derecha"
+                  >
+                    ◨
+                  </button>
+                  <button
+                    type="button"
+                    class="bm-dock-btn"
+                    [class.active]="bookmarksDock() === 'top'"
+                    (click)="setBookmarksDock('top')"
+                    title="Ubicar arriba"
+                  >
+                    ⬒
+                  </button>
+                  <button
+                    type="button"
+                    class="bm-dock-btn"
+                    [class.active]="bookmarksDock() === 'bottom'"
+                    (click)="setBookmarksDock('bottom')"
+                    title="Ubicar abajo"
+                  >
+                    ⬓
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  class="bm-dock-btn"
+                  (click)="toggleBookmarksPanel()"
+                  title="Ocultar marcadores"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div class="bm-actions-row">
+              <input
+                type="text"
+                class="input bm-search-input"
+                placeholder="Buscar marcador…"
+                [ngModel]="bookmarkSearchQuery()"
+                (ngModelChange)="bookmarkSearchQuery.set($event)"
+              />
+              <button
+                type="button"
+                class="btn btn-sm btn-emerald"
+                (click)="createBookmarkWithCurrentSelection(null)"
+                title="Crear un nuevo marcador en la página actual (si tienes texto seleccionado, se usará como título)"
+              >
+                + Nuevo
+              </button>
+            </div>
+
+            @if (flattenedBookmarks().length === 0) {
+              <p class="bm-empty">
+                @if (bookmarkSearchQuery().trim()) {
+                  No hay marcadores que coincidan con tu búsqueda.
+                } @else {
+                  Este documento no tiene marcadores todavía. Selecciona texto o pulsa
+                  <strong>+ Nuevo</strong> (o clic derecho en el PDF) para crear uno.
+                }
+              </p>
+            } @else {
+              <div #bookmarksList class="bm-list">
+                @for (row of flattenedBookmarks(); track row.item.id) {
+                  <div
+                    class="bm-row"
+                    [attr.data-bm-id]="row.item.id"
+                    [class.is-active]="activeBookmarkId() === row.item.id"
+                    [class.is-newly-created]="newlyCreatedBookmarkId() === row.item.id"
+                    [class.is-dragging]="draggingBookmarkId() === row.item.id"
+                    [class.is-drop-before]="dragOverBookmarkId() === row.item.id && dragOverBookmarkPos() === 'before'"
+                    [class.is-drop-after]="dragOverBookmarkId() === row.item.id && dragOverBookmarkPos() === 'after'"
+                    [class.is-drop-inside]="dragOverBookmarkId() === row.item.id && dragOverBookmarkPos() === 'inside'"
+                    [style.paddingLeft.px]="6 + row.depth * 14"
+                    draggable="true"
+                    (dragstart)="onBookmarkDragStart($event, row.item.id)"
+                    (dragover)="onBookmarkDragOver($event, row.item.id)"
+                    (dragleave)="onBookmarkDragLeave(row.item.id)"
+                    (drop)="onBookmarkDrop($event, row.item.id)"
+                    (dragend)="onBookmarkDragEnd()"
+                  >
+                    <span class="bm-drag-grip" title="Arrastra para mover este marcador a otra posición">⋮⋮</span>
+                    @if (row.hasChildren) {
+                      <button
+                        type="button"
+                        class="bm-expand-btn"
+                        (click)="toggleBookmarkExpand(row.item.id, $event)"
+                        [title]="row.item.expanded ? 'Plegar submarcadores' : 'Desplegar submarcadores'"
+                      >
+                        {{ row.item.expanded ? '▾' : '▸' }}
+                      </button>
+                    } @else {
+                      <span class="bm-leaf-dot">•</span>
+                    }
+
+                    <button
+                      type="button"
+                      class="bm-link-btn"
+                      (click)="goToBookmark(row.item)"
+                      [title]="row.item.title + ' (pág. ' + row.item.pageNumber + ')'"
+                    >
+                      <span class="bm-link-title">{{ row.item.title }}</span>
+                      <span class="bm-page-num">p. {{ row.item.pageNumber }}</span>
+                    </button>
+
+                    <div class="bm-row-actions">
+                      <button
+                        type="button"
+                        class="bm-mini-act"
+                        title="Agregar submarcador aquí"
+                        (click)="createBookmarkWithCurrentSelection(row.item.id); $event.stopPropagation()"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        class="bm-mini-act"
+                        title="Cambiar nombre"
+                        (click)="renameBookmark(row.item); $event.stopPropagation()"
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        class="bm-mini-act is-del"
+                        title="Eliminar marcador"
+                        (click)="deleteBookmark(row.item); $event.stopPropagation()"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                }
+              </div>
+            }
+
+            <div
+              class="bm-resize-handle no-print"
+              title="Arrastra para cambiar el tamaño del panel de marcadores"
+              (mousedown)="startResizingBookmarksPanel($event)"
+            ></div>
+          </aside>
+        }
+
       <!-- Full vertical height PDF viewport (horizontal scroll only when zoomed wider than viewport!) -->
       <div
         #canvasScroll
         class="pdf-canvas-scroll"
-        [class.hidden-stage]="!pdfLoaded()"
         [class.pan-mode]="isPanActive()"
         [class.is-panning]="isPanDragging()"
         (mousedown)="onScrollContainerMouseDown($event)"
@@ -566,6 +797,20 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               (contextmenu)="onStageContextMenu($event, slot.pageNumber)"
             >
               <span class="page-corner-badge no-print">Pág. {{ slot.pageNumber }}</span>
+
+              @if (bookmarkHighlight(); as bmHl) {
+                @if (bmHl.pageNumber === slot.pageNumber) {
+                  <div
+                    class="pdf-bookmark-highlight no-print"
+                    [attr.data-bm-hl]="slot.pageNumber"
+                    [style.top.%]="bmHl.destY * 100"
+                    (click)="bookmarkHighlight.set(null); $event.stopPropagation()"
+                    title="Destino del marcador (haz clic para ocultar)"
+                  >
+                    <span class="bm-hl-pill">📑 {{ bmHl.title }}</span>
+                  </div>
+                }
+              }
 
               <canvas class="pdf-canvas"></canvas>
 
@@ -1019,6 +1264,15 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       <button
                         type="button"
                         class="btn btn-sm"
+                        [disabled]="savingAnnotation()"
+                        (click)="createBookmarkFromPendingSelection()"
+                        title="Crear un marcador del PDF usando el texto seleccionado"
+                      >
+                        📑 Marcador
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
                         (click)="clearPendingSelection()"
                         aria-label="Cancelar selección"
                       >
@@ -1076,6 +1330,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             </div>
           }
         </div>
+      </div>
       </div>
 
       <!-- Overlap Quick Picker -->
@@ -1174,6 +1429,13 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 (click)="openFreeItemAt(menu.pageNumber, menu.normX, menu.normY, 'free_note')"
               >
                 + Agregar nota aquí
+              </button>
+              <button
+                type="button"
+                class="ctx-item"
+                (click)="createBookmarkAt(menu.pageNumber, menu.normY, null); closeContextMenu()"
+              >
+                📑 Crear marcador aquí (p. {{ menu.pageNumber }})
               </button>
             }
             <button type="button" class="ctx-item" (click)="enableFitWidth(); closeContextMenu()">
@@ -2226,6 +2488,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   @ViewChild('fallbackFileInput') fallbackFileInputRef?: ElementRef<HTMLInputElement>;
   @ViewChild('summaryFlowSheet') summaryFlowSheetRef?: ElementRef<HTMLDivElement>;
   @ViewChild('summaryFreeBoard') summaryFreeBoardRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('bookmarksList') bookmarksListRef?: ElementRef<HTMLDivElement>;
 
   readonly palette = [
     '#FEF08A',
@@ -2263,6 +2526,32 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly spacePanning = signal(false);
   readonly isPanDragging = signal(false);
   readonly showAnnotationsTray = signal(true);
+
+  // Interactive Dockable Bookmarks (ISO 32000 /Outlines)
+  readonly bookmarks = signal<PdfBookmarkItem[]>([]);
+  readonly showBookmarksPanel = signal(false);
+  readonly bookmarksDock = signal<BookmarksDockPosition>('left');
+  readonly bookmarksPanelWidth = signal(270);
+  readonly bookmarksPanelHeight = signal(220);
+  readonly bookmarksFontSizePx = signal(13);
+  readonly bookmarkSearchQuery = signal('');
+  readonly activeBookmarkId = signal<string | null>(null);
+  readonly newlyCreatedBookmarkId = signal<string | null>(null);
+  readonly draggingBookmarkId = signal<string | null>(null);
+  readonly dragOverBookmarkId = signal<string | null>(null);
+  readonly dragOverBookmarkPos = signal<'before' | 'after' | 'inside'>('before');
+  readonly bookmarkHighlight = signal<BookmarkHighlightTarget | null>(null);
+  readonly bookmarksDirty = signal(false);
+  private hasExplicitBookmarksPanelPref = false;
+  private pendingScrollToBookmark = false;
+  private bookmarkHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private newlyCreatedBookmarkTimer: ReturnType<typeof setTimeout> | null = null;
+  private bookmarksResizeState: {
+    dock: BookmarksDockPosition;
+    startClientX: number;
+    startClientY: number;
+    origSize: number;
+  } | null = null;
 
   readonly visiblePageSlots = signal<PageSlot[]>([]);
   readonly annotations = signal<TextAnnotation[]>([]);
@@ -2330,6 +2619,38 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly draftBoxPage = signal<number | null>(null);
 
   readonly isPanActive = computed(() => this.toolMode() === 'pan' || this.spacePanning());
+
+  readonly totalBookmarksCount = computed<number>(() => {
+    const countItems = (items: PdfBookmarkItem[]): number =>
+      items.reduce((sum, item) => sum + 1 + countItems(item.children ?? []), 0);
+    return countItems(this.bookmarks());
+  });
+
+  readonly flattenedBookmarks = computed<FlatBookmarkRow[]>(() => {
+    const query = this.bookmarkSearchQuery().trim().toLowerCase();
+    const rows: FlatBookmarkRow[] = [];
+
+    const walk = (items: PdfBookmarkItem[], depth: number): void => {
+      for (const item of items) {
+        const children = item.children ?? [];
+        const matches = !query || item.title.toLowerCase().includes(query);
+        if (query) {
+          if (matches) {
+            rows.push({ item, depth: 0, hasChildren: false });
+          }
+          walk(children, depth + 1);
+        } else {
+          rows.push({ item, depth, hasChildren: children.length > 0 });
+          if (item.expanded && children.length > 0) {
+            walk(children, depth + 1);
+          }
+        }
+      }
+    };
+
+    walk(this.bookmarks(), 0);
+    return rows;
+  });
 
   readonly shouldWriteDirectToDisk = computed(
     () =>
@@ -2854,6 +3175,25 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   @HostListener('window:mousemove', ['$event'])
   onWindowMouseMove(event: MouseEvent): void {
+    // -1. Resizing the Bookmarks Panel width/height
+    if (this.bookmarksResizeState) {
+      const rz = this.bookmarksResizeState;
+      if (rz.dock === 'left') {
+        const nextW = Math.round(Math.max(180, Math.min(620, rz.origSize + (event.clientX - rz.startClientX))));
+        this.bookmarksPanelWidth.set(nextW);
+      } else if (rz.dock === 'right') {
+        const nextW = Math.round(Math.max(180, Math.min(620, rz.origSize - (event.clientX - rz.startClientX))));
+        this.bookmarksPanelWidth.set(nextW);
+      } else if (rz.dock === 'top') {
+        const nextH = Math.round(Math.max(120, Math.min(520, rz.origSize + (event.clientY - rz.startClientY))));
+        this.bookmarksPanelHeight.set(nextH);
+      } else {
+        const nextH = Math.round(Math.max(120, Math.min(520, rz.origSize - (event.clientY - rz.startClientY))));
+        this.bookmarksPanelHeight.set(nextH);
+      }
+      return;
+    }
+
     // 0. Dragging or Resizing a text block anywhere on the Free Summary Board
     if (this.summaryDragState) {
       const drag = this.summaryDragState;
@@ -3018,6 +3358,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   @HostListener('window:mouseup')
   onWindowMouseUp(): void {
+    if (this.bookmarksResizeState) {
+      this.bookmarksResizeState = null;
+      this.saveCurrentViewPrefs();
+      return;
+    }
+
     if (this.summaryDragState) {
       const drag = this.summaryDragState;
       this.summaryDragState = null;
@@ -3277,6 +3623,37 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           if (savedPrefs.cardSizes && typeof savedPrefs.cardSizes === 'object') {
             this.cardSizes.set(savedPrefs.cardSizes);
           }
+          if (typeof savedPrefs.showBookmarksPanel === 'boolean') {
+            this.showBookmarksPanel.set(savedPrefs.showBookmarksPanel);
+            this.hasExplicitBookmarksPanelPref = true;
+          } else {
+            this.hasExplicitBookmarksPanelPref = false;
+          }
+          if (savedPrefs.bookmarksDock) {
+            this.bookmarksDock.set(savedPrefs.bookmarksDock);
+          }
+          if (typeof savedPrefs.bookmarksPanelWidth === 'number') {
+            this.bookmarksPanelWidth.set(Math.max(180, Math.min(620, savedPrefs.bookmarksPanelWidth)));
+          }
+          if (typeof savedPrefs.bookmarksPanelHeight === 'number') {
+            this.bookmarksPanelHeight.set(Math.max(120, Math.min(520, savedPrefs.bookmarksPanelHeight)));
+          }
+          if (typeof savedPrefs.bookmarksFontSizePx === 'number') {
+            this.bookmarksFontSizePx.set(Math.max(10, Math.min(22, savedPrefs.bookmarksFontSizePx)));
+          }
+          if (savedPrefs.bookmarksModified && Array.isArray(savedPrefs.customBookmarks)) {
+            this.bookmarks.set(savedPrefs.customBookmarks);
+            this.bookmarksDirty.set(true);
+          } else {
+            this.bookmarks.set([]);
+            this.bookmarksDirty.set(false);
+          }
+        } else {
+          this.hasExplicitBookmarksPanelPref = false;
+          this.showBookmarksPanel.set(false);
+          this.bookmarksDock.set('left');
+          this.bookmarks.set([]);
+          this.bookmarksDirty.set(false);
         }
 
         this.rangeStartPage.set(savedPrefs?.rangeStartPage ?? 1);
@@ -3310,6 +3687,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
     if (this.resizeTimer) {
       clearTimeout(this.resizeTimer);
+    }
+    if (this.bookmarkHighlightTimer) {
+      clearTimeout(this.bookmarkHighlightTimer);
+    }
+    if (this.newlyCreatedBookmarkTimer) {
+      clearTimeout(this.newlyCreatedBookmarkTimer);
     }
     this.resizeObserver?.disconnect();
     this.cleanupPdfInstance();
@@ -4972,6 +5355,392 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
   }
 
+  // --- Interactive PDF Bookmarks Panel & ISO 32000 Outlines Management ---
+  toggleBookmarksPanel(): void {
+    this.hasExplicitBookmarksPanelPref = true;
+    this.showBookmarksPanel.set(!this.showBookmarksPanel());
+    this.saveCurrentViewPrefs();
+  }
+
+  setBookmarksDock(dock: BookmarksDockPosition): void {
+    this.bookmarksDock.set(dock);
+    this.saveCurrentViewPrefs();
+  }
+
+  adjustBookmarksFontSize(delta: number): void {
+    const next = Math.max(10, Math.min(22, this.bookmarksFontSizePx() + delta));
+    this.bookmarksFontSizePx.set(next);
+    this.saveCurrentViewPrefs();
+  }
+
+  startResizingBookmarksPanel(event: MouseEvent): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const dock = this.bookmarksDock();
+    this.bookmarksResizeState = {
+      dock,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origSize:
+        dock === 'left' || dock === 'right'
+          ? this.bookmarksPanelWidth()
+          : this.bookmarksPanelHeight(),
+    };
+  }
+
+  createBookmarkFromPendingSelection(): void {
+    const pending = this.pendingSelection();
+    if (!pending) return;
+    const text = (pending.selectedText ?? '').replace(/\s+/g, ' ').trim();
+    const destY = pending.rects[0]?.y ?? 0.04;
+    const pageNum = pending.pageNumber;
+    this.clearPendingSelection();
+    void this.createBookmarkAt(pageNum, destY, null, text);
+  }
+
+  createBookmarkWithCurrentSelection(parentId: string | null): void {
+    const pending = this.pendingSelection();
+    const rawBrowserSel = window.getSelection()?.toString().replace(/\s+/g, ' ').trim() ?? '';
+    const suggested = (pending?.selectedText ?? rawBrowserSel).trim();
+    const pageNum = pending?.pageNumber ?? this.currentPage();
+    const destY = pending?.rects[0]?.y ?? 0.04;
+    if (pending) {
+      this.clearPendingSelection();
+    }
+    void this.createBookmarkAt(pageNum, destY, parentId, suggested);
+  }
+
+  toggleBookmarkExpand(id: string, event: MouseEvent): void {
+    event.stopPropagation();
+    const toggleTree = (items: PdfBookmarkItem[]): PdfBookmarkItem[] =>
+      items.map((item) => ({
+        ...item,
+        expanded: item.id === id ? !item.expanded : item.expanded,
+        children: toggleTree(item.children ?? []),
+      }));
+    this.bookmarks.set(toggleTree(this.bookmarks()));
+  }
+
+  goToBookmark(bm: PdfBookmarkItem): void {
+    this.activeBookmarkId.set(bm.id);
+    const destY = typeof bm.destY === 'number' && Number.isFinite(bm.destY) ? bm.destY : 0.03;
+    this.bookmarkHighlight.set({
+      pageNumber: bm.pageNumber,
+      destY,
+      title: bm.title,
+    });
+    if (this.bookmarkHighlightTimer) {
+      clearTimeout(this.bookmarkHighlightTimer);
+    }
+    this.bookmarkHighlightTimer = setTimeout(() => {
+      this.bookmarkHighlight.set(null);
+    }, 5500);
+
+    const alreadyVisible = this.visiblePageSlots().some((s) => s.pageNumber === bm.pageNumber);
+    if (alreadyVisible) {
+      this.scrollBookmarkHighlightIntoView(bm.pageNumber);
+    } else {
+      this.pendingScrollToBookmark = true;
+      this.goToPage(bm.pageNumber, true);
+    }
+  }
+
+  async createBookmarkAt(
+    pageNumber: number,
+    destY: number,
+    parentId: string | null,
+    suggestedTitle = '',
+  ): Promise<void> {
+    const browserSel = suggestedTitle
+      ? suggestedTitle
+      : (window.getSelection()?.toString().replace(/\s+/g, ' ').trim() ?? '');
+    const cleanSuggested = browserSel.length > 140 ? `${browserSel.slice(0, 137)}…` : browserSel;
+
+    const title = await this.dialog.prompt({
+      title: parentId ? 'Nuevo submarcador' : 'Nuevo marcador del PDF',
+      message: `Escribe o ajusta el título del marcador para la página ${pageNumber}:`,
+      defaultValue: cleanSuggested,
+      placeholder: 'Ej. Capítulo 3, Algoritmo de búsqueda…',
+      confirmLabel: 'Crear marcador',
+    });
+    if (!title) return;
+
+    const newItem: PdfBookmarkItem = {
+      id: `bm-custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      pageNumber,
+      destY: Number(this.clamp01(destY).toFixed(4)),
+      children: [],
+      expanded: true,
+      isCustom: true,
+    };
+
+    const insertInPdfOrder = (list: PdfBookmarkItem[], item: PdfBookmarkItem): PdfBookmarkItem[] => {
+      const next = [...list];
+      const itemY = item.destY ?? 0;
+      const idx = next.findIndex((existing) => {
+        if (existing.pageNumber !== item.pageNumber) {
+          return existing.pageNumber > item.pageNumber;
+        }
+        return (existing.destY ?? 0) > itemY;
+      });
+      if (idx === -1) {
+        next.push(item);
+      } else {
+        next.splice(idx, 0, item);
+      }
+      return next;
+    };
+
+    if (!parentId) {
+      this.bookmarks.set(insertInPdfOrder(this.bookmarks(), newItem));
+    } else {
+      const insertChild = (items: PdfBookmarkItem[]): PdfBookmarkItem[] =>
+        items.map((item) => {
+          if (item.id === parentId) {
+            return {
+              ...item,
+              expanded: true,
+              children: insertInPdfOrder(item.children ?? [], newItem),
+            };
+          }
+          const updatedChildren = insertChild(item.children ?? []);
+          const containsParent = this.treeContainsId(updatedChildren, newItem.id);
+          return {
+            ...item,
+            ...(containsParent ? { expanded: true } : {}),
+            children: updatedChildren,
+          };
+        });
+      this.bookmarks.set(insertChild(this.bookmarks()));
+    }
+
+    this.bookmarksDirty.set(true);
+    this.showBookmarksPanel.set(true);
+    this.hasExplicitBookmarksPanelPref = true;
+    this.bookmarkSearchQuery.set('');
+    this.unsavedPdfChanges.update((c) => c + 1);
+    this.saveCurrentViewPrefs();
+
+    // Highlight & gently breathe the newly created bookmark in the list and scroll it into view!
+    this.newlyCreatedBookmarkId.set(newItem.id);
+    if (this.newlyCreatedBookmarkTimer) {
+      clearTimeout(this.newlyCreatedBookmarkTimer);
+    }
+    this.newlyCreatedBookmarkTimer = setTimeout(() => {
+      this.newlyCreatedBookmarkId.set(null);
+    }, 4500);
+
+    setTimeout(() => {
+      const rowEl = this.bookmarksListRef?.nativeElement.querySelector<HTMLElement>(
+        `[data-bm-id="${newItem.id}"]`,
+      );
+      rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+
+    this.goToBookmark(newItem);
+    this.infoMessage.set(
+      `Marcador “${title}” creado en su orden del PDF (pág. ${pageNumber}). Pulsa "Guardar en PDF" para incluirlo en el archivo.`,
+    );
+  }
+
+  // --- Drag & Drop Reordering / Nesting of Bookmarks ---
+  onBookmarkDragStart(event: DragEvent, bookmarkId: string): void {
+    this.draggingBookmarkId.set(bookmarkId);
+    event.dataTransfer?.setData('text/plain', bookmarkId);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+  }
+
+  onBookmarkDragOver(event: DragEvent, targetId: string): void {
+    const srcId = this.draggingBookmarkId();
+    if (!srcId || srcId === targetId) return;
+    event.preventDefault();
+
+    const rowEl = event.currentTarget as HTMLElement | null;
+    if (!rowEl) return;
+    const rect = rowEl.getBoundingClientRect();
+    const relY = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
+
+    let pos: 'before' | 'after' | 'inside' = 'before';
+    if (relY < 0.3) {
+      pos = 'before';
+    } else if (relY > 0.7) {
+      pos = 'after';
+    } else {
+      pos = 'inside';
+    }
+
+    this.dragOverBookmarkId.set(targetId);
+    this.dragOverBookmarkPos.set(pos);
+  }
+
+  onBookmarkDragLeave(targetId: string): void {
+    if (this.dragOverBookmarkId() === targetId) {
+      this.dragOverBookmarkId.set(null);
+    }
+  }
+
+  onBookmarkDrop(event: DragEvent, targetId: string): void {
+    event.preventDefault();
+    const srcId = this.draggingBookmarkId();
+    const dropPos = this.dragOverBookmarkPos();
+    this.draggingBookmarkId.set(null);
+    this.dragOverBookmarkId.set(null);
+    if (!srcId || srcId === targetId) return;
+
+    const extracted = this.extractBookmarkFromTree(this.bookmarks(), srcId);
+    if (!extracted.removed) return;
+
+    // Prevent dropping a parent bookmark inside one of its own descendants
+    if (this.treeContainsId(extracted.removed.children ?? [], targetId)) {
+      return;
+    }
+
+    const updatedTree = this.insertBookmarkRelative(
+      extracted.tree,
+      targetId,
+      extracted.removed,
+      dropPos,
+    );
+
+    this.bookmarks.set(updatedTree);
+    this.bookmarksDirty.set(true);
+    this.unsavedPdfChanges.update((c) => c + 1);
+    this.saveCurrentViewPrefs();
+  }
+
+  onBookmarkDragEnd(): void {
+    this.draggingBookmarkId.set(null);
+    this.dragOverBookmarkId.set(null);
+  }
+
+  private treeContainsId(items: PdfBookmarkItem[], id: string): boolean {
+    for (const item of items) {
+      if (item.id === id) return true;
+      if (item.children && this.treeContainsId(item.children, id)) return true;
+    }
+    return false;
+  }
+
+  private extractBookmarkFromTree(
+    items: PdfBookmarkItem[],
+    id: string,
+  ): { tree: PdfBookmarkItem[]; removed: PdfBookmarkItem | null } {
+    let removed: PdfBookmarkItem | null = null;
+    const walk = (list: PdfBookmarkItem[]): PdfBookmarkItem[] => {
+      const result: PdfBookmarkItem[] = [];
+      for (const item of list) {
+        if (item.id === id) {
+          removed = item;
+          continue;
+        }
+        const nextChildren = item.children && item.children.length > 0 ? walk(item.children) : [];
+        result.push({ ...item, children: nextChildren });
+      }
+      return result;
+    };
+    const tree = walk(items);
+    return { tree, removed };
+  }
+
+  private insertBookmarkRelative(
+    items: PdfBookmarkItem[],
+    targetId: string,
+    toInsert: PdfBookmarkItem,
+    position: 'before' | 'after' | 'inside',
+  ): PdfBookmarkItem[] {
+    const result: PdfBookmarkItem[] = [];
+    for (const item of items) {
+      if (item.id === targetId) {
+        if (position === 'before') {
+          result.push(toInsert);
+          result.push(item);
+        } else if (position === 'after') {
+          result.push(item);
+          result.push(toInsert);
+        } else {
+          result.push({
+            ...item,
+            expanded: true,
+            children: [...(item.children ?? []), toInsert],
+          });
+        }
+        continue;
+      }
+      result.push({
+        ...item,
+        children:
+          item.children && item.children.length > 0
+            ? this.insertBookmarkRelative(item.children, targetId, toInsert, position)
+            : [],
+      });
+    }
+    return result;
+  }
+
+  async renameBookmark(bm: PdfBookmarkItem): Promise<void> {
+    const nextTitle = await this.dialog.prompt({
+      title: 'Cambiar nombre del marcador',
+      message: 'Escribe el nuevo nombre para este marcador:',
+      defaultValue: bm.title,
+      placeholder: 'Título del marcador',
+      confirmLabel: 'Guardar',
+    });
+    if (!nextTitle || nextTitle === bm.title) return;
+
+    const renameTree = (items: PdfBookmarkItem[]): PdfBookmarkItem[] =>
+      items.map((item) => ({
+        ...item,
+        title: item.id === bm.id ? nextTitle : item.title,
+        children: renameTree(item.children ?? []),
+      }));
+    this.bookmarks.set(renameTree(this.bookmarks()));
+    this.bookmarksDirty.set(true);
+    this.unsavedPdfChanges.update((c) => c + 1);
+    this.saveCurrentViewPrefs();
+  }
+
+  async deleteBookmark(bm: PdfBookmarkItem): Promise<void> {
+    const ok = await this.dialog.confirm({
+      title: 'Eliminar marcador',
+      message: `¿Eliminar el marcador “${bm.title}”?`,
+      details:
+        bm.children && bm.children.length > 0
+          ? ['También se quitarán sus submarcadores asociados.']
+          : undefined,
+      confirmLabel: 'Eliminar',
+      cancelLabel: 'Cancelar',
+      danger: true,
+    });
+    if (!ok) return;
+
+    const removeTree = (items: PdfBookmarkItem[]): PdfBookmarkItem[] =>
+      items
+        .filter((item) => item.id !== bm.id)
+        .map((item) => ({ ...item, children: removeTree(item.children ?? []) }));
+
+    this.bookmarks.set(removeTree(this.bookmarks()));
+    if (this.activeBookmarkId() === bm.id) {
+      this.activeBookmarkId.set(null);
+      this.bookmarkHighlight.set(null);
+    }
+    this.bookmarksDirty.set(true);
+    this.unsavedPdfChanges.update((c) => c + 1);
+    this.saveCurrentViewPrefs();
+  }
+
+  private scrollBookmarkHighlightIntoView(pageNumber: number): void {
+    setTimeout(() => {
+      const el = this.pagesHostRef?.nativeElement.querySelector<HTMLElement>(
+        `[data-bm-hl="${pageNumber}"]`,
+      );
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    }, 80);
+  }
+
   // --- Formatting Helpers ---
   formatNoteHtml(raw: string | null | undefined): SafeHtml {
     return this.sanitizer.bypassSecurityTrustHtml(renderFormattedNoteHtml(raw));
@@ -5186,6 +5955,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           this.annotations(),
           Array.from(this.touchedPages),
           this.deletedExternalUids(),
+          this.bookmarksDirty() ? this.bookmarks() : null,
         );
 
       if (usedFallback) {
@@ -5196,12 +5966,14 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         await this.pdfStorage.writeBlobToHandle(this.activeFileHandle, updatedBlob);
         this.activeBlob = updatedBlob;
         this.unsavedPdfChanges.set(0);
+        this.bookmarksDirty.set(false);
+        this.saveCurrentViewPrefs();
         this.clearPdfUndoStack();
         this.touchedPages.clear();
         this.infoMessage.set(
-          `Cambios guardados directamente en "${this.pdfContent().fileName}". Al abrirlo en otros lectores de PDF verás tus anotaciones y resaltados actualizados.`,
+          `Cambios guardados directamente en "${this.pdfContent().fileName}". Al abrirlo en otros lectores de PDF verás tus anotaciones, resaltados y marcadores actualizados.`,
         );
-        this.mascot.showMessage('¡PDF actualizado con tus anotaciones y resaltados!', 'happy');
+        this.mascot.showMessage('¡PDF actualizado con tus anotaciones y marcadores!', 'happy');
         return;
       }
 
@@ -5216,6 +5988,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
 
       this.unsavedPdfChanges.set(0);
+      this.bookmarksDirty.set(false);
+      this.saveCurrentViewPrefs();
       this.clearPdfUndoStack();
       this.touchedPages.clear();
       this.infoMessage.set(
@@ -5303,6 +6077,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.annotations(),
         [],
         this.deletedExternalUids(),
+        this.bookmarksDirty() ? this.bookmarks() : null,
       );
 
       if (saveHandle) {
@@ -5389,7 +6164,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     // When jumping to a page that is ALREADY visible (e.g. double-clicking a node on p.51 while viewing 50-51),
     // preserve the exact current spread, zoom, and horizontal scroll!
     if (this.pdfDoc && alreadyVisible && preserveSelection) {
-      if (this.pendingScrollToAnnId) {
+      if (this.pendingScrollToBookmark && this.bookmarkHighlight()) {
+        const bmPage = this.bookmarkHighlight()!.pageNumber;
+        this.pendingScrollToBookmark = false;
+        this.scrollBookmarkHighlightIntoView(bmPage);
+      } else if (this.pendingScrollToAnnId) {
         this.scrollAnnotationIntoView(this.pendingScrollToAnnId);
         this.pendingScrollToAnnId = null;
       } else if (this.pendingScrollToGhostNodeId) {
@@ -6151,6 +6930,15 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       summaryFreeLayout: this.summaryFreeLayout(),
       summaryPositions: this.summaryPositions(),
       cardSizes: this.cardSizes(),
+      showBookmarksPanel: this.hasExplicitBookmarksPanelPref
+        ? this.showBookmarksPanel()
+        : undefined,
+      bookmarksDock: this.bookmarksDock(),
+      bookmarksPanelWidth: this.bookmarksPanelWidth(),
+      bookmarksPanelHeight: this.bookmarksPanelHeight(),
+      bookmarksFontSizePx: this.bookmarksFontSizePx(),
+      customBookmarks: this.bookmarksDirty() ? this.bookmarks() : undefined,
+      bookmarksModified: this.bookmarksDirty(),
     });
   }
 
@@ -6355,6 +7143,17 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.persistBlockMetadata(doc.numPages, clampedPage, detectedFingerprint);
     }
 
+    // Load embedded PDF bookmarks (ISO 32000 /Outlines) if user doesn't have unsaved modified bookmarks
+    if (!this.bookmarksDirty()) {
+      void this.interop.extractDocumentBookmarks(doc).then((extracted) => {
+        if (this.pdfDoc !== doc || this.bookmarksDirty()) return;
+        this.bookmarks.set(extracted);
+        if (extracted.length > 0 && !this.hasExplicitBookmarksPanelPref) {
+          this.showBookmarksPanel.set(true);
+        }
+      });
+    }
+
     setTimeout(() => {
       void this.renderVisiblePages();
       if (this.trayScope() === 'all') {
@@ -6515,7 +7314,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.canvasScrollRef.nativeElement.scrollLeft = preservedScrollLeft;
       }
 
-      if (this.pendingScrollToAnnId) {
+      if (this.pendingScrollToBookmark && this.bookmarkHighlight()) {
+        const bmPage = this.bookmarkHighlight()!.pageNumber;
+        this.pendingScrollToBookmark = false;
+        this.scrollBookmarkHighlightIntoView(bmPage);
+      } else if (this.pendingScrollToAnnId) {
         const annId = this.pendingScrollToAnnId;
         this.pendingScrollToAnnId = null;
         this.scrollAnnotationIntoView(annId);

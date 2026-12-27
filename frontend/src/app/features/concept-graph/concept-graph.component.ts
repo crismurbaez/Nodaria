@@ -573,11 +573,11 @@ type GraphUndoAction =
           </g>
         </svg>
 
-        <!-- Floating Edge Style Popover positioned RIGHT NEAR the Selected Connection! -->
+        <!-- Floating Edge Style Popover positioned RIGHT NEAR the Selected Connection (always visible in viewport!) -->
         @if (showEdgeStylePopover() && selectedRenderedEdge(); as selItem) {
           @let selEdge = selItem.edge;
           @let eStyle = getEdgeStyle(selEdge);
-          @let popPos = worldToCanvasPercentOrPx(selItem.bendX, selItem.bendY - 75, 340, 170);
+          @let popPos = worldToViewportPos(selItem.bendX, selItem.bendY - 75, 350, 210);
           <div
             class="inline-edge-style-popover card no-print"
             [style.left.px]="popPos.x"
@@ -727,9 +727,9 @@ type GraphUndoAction =
           </div>
         }
 
-        <!-- In-Place Floating WYSIWYG Node Creator / Editor right on the Canvas! -->
+        <!-- In-Place Floating WYSIWYG Node Creator / Editor (viewport-clamped so it is NEVER cut off!) -->
         @if (inlineNodeEditor(); as editor) {
-          @let pos = worldToCanvasPercentOrPx(editor.worldX, editor.worldY, 320, 290);
+          @let pos = worldToViewportPos(editor.worldX, editor.worldY, 340, 480);
           <div
             class="inline-canvas-editor card no-print"
             [style.left.px]="pos.x"
@@ -828,24 +828,38 @@ type GraphUndoAction =
               </div>
             </div>
 
-            <!-- WYSIWYG Rich Editor for the Node Title -->
+            <!-- WYSIWYG Rich Editor for the Node Title (ONLY shown on the node in the graph!) -->
+            <label class="inline-field-label">
+              Texto del nodo <span class="inline-field-hint">(solo visible en el mapa)</span>
+            </label>
             <app-rich-note-editor
               [value]="editor.labelHtml"
               [fontSize]="editor.fontSize"
               [showList]="false"
               [singleLine]="true"
               [compact]="true"
-              placeholder="Escribe el nombre del concepto…"
+              placeholder="Escribe el texto que mostrará el nodo…"
               (valueChange)="patchInlineNodeEditor({ labelHtml: $event }); duplicateConflict.set(null)"
               (fontSizeChange)="patchInlineNodeEditor({ fontSize: $event })"
               (commit)="saveInlineNodeEditor(false)"
               (cancel)="closeInlineNodeEditor()"
             />
 
+            <label class="inline-field-label">
+              @if (isEditorLinkedToPdf(editor)) {
+                Texto vinculado al PDF y anotaciones
+              } @else {
+                Nota o resumen breve (opcional)
+              }
+            </label>
             <textarea
               class="textarea inline-summary-input"
               rows="2"
-              placeholder="Nota o resumen breve (opcional)"
+              [placeholder]="
+                isEditorLinkedToPdf(editor)
+                  ? 'Texto de la nota o texto libre vinculado en el PDF…'
+                  : 'Nota o resumen breve (opcional)'
+              "
               [ngModel]="editor.summary"
               (ngModelChange)="patchInlineNodeEditor({ summary: $event })"
             ></textarea>
@@ -866,9 +880,9 @@ type GraphUndoAction =
           </div>
         }
 
-        <!-- In-Place Floating WYSIWYG Edge Label Editor right on the Connection! -->
+        <!-- In-Place Floating WYSIWYG Edge Label Editor (viewport-clamped!) -->
         @if (inlineEdgeEditor(); as edgeEd) {
-          @let pos = worldToCanvasPercentOrPx(edgeEd.worldX, edgeEd.worldY, 270, 145);
+          @let pos = worldToViewportPos(edgeEd.worldX, edgeEd.worldY, 280, 175);
           <div
             class="inline-edge-editor card no-print"
             [style.left.px]="pos.x"
@@ -1707,6 +1721,15 @@ export class ConceptGraphComponent implements OnChanges {
     this.draftConsumed.emit();
   }
 
+  isEditorLinkedToPdf(editor: InlineNodeEditorState): boolean {
+    if (editor.draft?.sourceAnnotationId) return true;
+    if (editor.editingNodeId) {
+      const node = this.nodes().find((n) => n.id === editor.editingNodeId);
+      return Boolean(node?.sourceAnnotationId);
+    }
+    return false;
+  }
+
   saveInlineNodeEditor(allowDuplicate: boolean): void {
     const ed = this.inlineNodeEditor();
     if (!ed) return;
@@ -1776,8 +1799,7 @@ export class ConceptGraphComponent implements OnChanges {
       ...styleJson,
     };
 
-    const prevLabel = existingNode.label;
-    const prevSummary = existingNode.summary;
+    const prevSummary = existingNode.summary ?? '';
     const beforeSnapshot = this.cloneObj(existingNode);
     const nextSummary = ed.summary.trim() || null;
 
@@ -1797,19 +1819,16 @@ export class ConceptGraphComponent implements OnChanges {
           this.inlineNodeEditor.set(null);
           this.saving.set(false);
 
+          // ONLY sync to the linked PDF note/free text when the bottom field (summary) was changed!
+          // Changing the top field (node title) NEVER modifies the PDF free text or annotations.
           if (
             updated.sourceAnnotationId &&
-            (updated.label !== prevLabel || updated.summary !== prevSummary)
+            (updated.summary ?? '') !== prevSummary &&
+            updated.summary
           ) {
-            const syncedNoteText = updated.summary
-              ? updated.label !== prevLabel && !updated.summary.includes(updated.label)
-                ? `${updated.label}\n${updated.summary}`
-                : updated.summary
-              : updated.label;
-
             this.annotationApi
               .updateAnnotation(updated.sourceAnnotationId, {
-                noteText: syncedNoteText,
+                noteText: updated.summary,
               })
               .subscribe({
                 next: (updatedAnn) => this.studyLink.notifyAnnotationUpdated(updatedAnn),
@@ -2964,6 +2983,29 @@ export class ConceptGraphComponent implements OnChanges {
       y1: fy + p1.y,
       x2: tx + p2.x,
       y2: ty + p2.y,
+    };
+  }
+
+  worldToViewportPos(
+    worldX: number,
+    worldY: number,
+    boxW: number,
+    boxH: number,
+  ): { x: number; y: number } {
+    const wrapper = this.wrapperRef?.nativeElement;
+    const rect = wrapper?.getBoundingClientRect();
+    const viewW = typeof window !== 'undefined' ? window.innerWidth : 1200;
+    const viewH = typeof window !== 'undefined' ? window.innerHeight : 800;
+
+    const originX = rect ? rect.left + worldX * this.zoom() + this.panX() : viewW / 2;
+    const originY = rect ? rect.top + worldY * this.zoom() + this.panY() : viewH / 2;
+
+    const clampedW = Math.min(boxW, viewW - 24);
+    const clampedH = Math.min(boxH, viewH - 24);
+
+    return {
+      x: Math.max(12, Math.min(viewW - clampedW - 12, Math.round(originX - clampedW / 2))),
+      y: Math.max(12, Math.min(viewH - clampedH - 12, Math.round(originY - clampedH / 2))),
     };
   }
 
