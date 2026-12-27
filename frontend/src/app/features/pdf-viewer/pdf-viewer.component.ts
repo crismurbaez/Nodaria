@@ -110,6 +110,8 @@ type PdfUndoAction =
       kind: 'summary_layout';
       scopeKey: string;
       prevManual: Record<string, SummaryItemPos>;
+      prevCustomOrder?: string[];
+      prevSortMode?: TraySortMode;
       label: string;
     };
 
@@ -5612,15 +5614,28 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const prevManual = JSON.parse(
       JSON.stringify(this.summaryManualByScope()[scopeKey] ?? {}),
     ) as Record<string, SummaryItemPos>;
+    const prevSortMode = this.traySortMode();
+    const prevCustomOrder = [...this.customTrayOrder()];
+
     this.pushPdfUndo({
       kind: 'summary_layout',
       scopeKey,
       prevManual,
+      prevCustomOrder,
+      prevSortMode,
       label: 'restablecer ubicación del resumen',
     });
+
     const allManual = { ...this.summaryManualByScope() };
     delete allManual[scopeKey];
     this.summaryManualByScope.set(allManual);
+
+    if (prevSortMode === 'custom') {
+      this.customTrayOrder.set([]);
+      this.persistCustomTrayOrderForBlock(this.block.id, []);
+      this.traySortMode.set('pdf');
+    }
+
     this.seedSummaryFreePositionsFromFlow(true);
     this.scheduleSummaryDomPack(0);
     this.saveCurrentViewPrefs();
@@ -8430,6 +8445,13 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         allManual[action.scopeKey] = action.prevManual;
       }
       this.summaryManualByScope.set(allManual);
+      if (action.prevCustomOrder) {
+        this.customTrayOrder.set(action.prevCustomOrder);
+        this.persistCustomTrayOrderForBlock(this.block.id, action.prevCustomOrder);
+      }
+      if (action.prevSortMode) {
+        this.traySortMode.set(action.prevSortMode);
+      }
       this.seedSummaryFreePositionsFromFlow(false);
       this.scheduleSummaryDomPack(0);
       this.saveCurrentViewPrefs();
