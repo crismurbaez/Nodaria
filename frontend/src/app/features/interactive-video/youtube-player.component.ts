@@ -1596,6 +1596,8 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   private readonly safeHtmlCache = new Map<string, SafeHtml>();
   private player: YTPlayerInstance | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pendingSeekTarget: { sec: number; prevSec: number; until: number } | null = null;
+  private pendingSeekOnReady: number | null = null;
   private mountedVideoId: string | null = null;
   private loadedBlockId: string | null = null;
   private lastHandledVideoFocusToken = 0;
@@ -3472,7 +3474,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   // --- Playback & YouTube IFrame API ---
   openReviewModal(cp: VideoCheckpoint): void {
-    this.stopPolling();
+    this.isPlaying.set(false);
     try {
       this.player?.pauseVideo();
     } catch {
@@ -3501,14 +3503,23 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   seekToSecond(seconds: number): void {
     const safe = Math.max(0, Math.floor(seconds));
+    const prevSec = this.currentTimeExact();
     this.currentTimeExact.set(safe);
     this.currentTimeSec.set(safe);
     this.studyLink.reportVideoTime(this.block.id, safe);
+
+    if (!this.player || !this.playerReady()) {
+      this.pendingSeekOnReady = safe;
+      return;
+    }
+
+    this.pendingSeekTarget = { sec: safe, prevSec, until: Date.now() + 1200 };
     try {
-      this.player?.seekTo(safe, true);
+      this.player.seekTo(safe, true);
     } catch {
       // Player may not be ready yet
     }
+    this.startPolling();
   }
 
   private getLiveCurrentSec(): number {
@@ -3580,18 +3591,23 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
           onReady: () => {
             this.ngZone.run(() => {
               this.playerReady.set(true);
+              if (this.pendingSeekOnReady !== null) {
+                const target = this.pendingSeekOnReady;
+                this.pendingSeekOnReady = null;
+                this.seekToSecond(target);
+              }
+              this.startPolling();
             });
           },
           onStateChange: (event) => {
             this.ngZone.run(() => {
-              this.getLiveCurrentSec();
-              if (event.data === YT.PlayerState.PLAYING) {
-                this.isPlaying.set(true);
-                this.startPolling();
-              } else {
-                this.isPlaying.set(false);
-                this.stopPolling();
+              const playing = event.data === YT.PlayerState.PLAYING;
+              this.isPlaying.set(playing);
+              if (playing) {
+                this.pendingSeekTarget = null;
               }
+              this.syncLiveTimeFromPlayer();
+              this.startPolling();
             });
           },
           onError: (event) => {
@@ -3609,20 +3625,46 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     }
   }
 
+  private syncLiveTimeFromPlayer(): number {
+    if (!this.player) return this.currentTimeSec();
+    let exact: number;
+    try {
+      exact = Math.max(0, this.player.getCurrentTime());
+    } catch {
+      return this.currentTimeSec();
+    }
+
+    // While YouTube is finishing a programmatic seek, avoid briefly snapping back to the pre-seek second
+    if (this.pendingSeekTarget) {
+      const { sec, prevSec, until } = this.pendingSeekTarget;
+      const reachedTarget = Math.abs(exact - sec) <= 1.5;
+      const movedAwayFromPrev = Math.abs(exact - prevSec) > 0.4;
+      if (reachedTarget || movedAwayFromPrev || Date.now() >= until) {
+        this.pendingSeekTarget = null;
+      } else {
+        return this.currentTimeSec();
+      }
+    }
+
+    if (Math.abs(exact - this.currentTimeExact()) > 0.05) {
+      this.currentTimeExact.set(exact);
+    }
+    const currentSec = Math.floor(exact);
+    if (currentSec !== this.currentTimeSec()) {
+      this.currentTimeSec.set(currentSec);
+      this.studyLink.reportVideoTime(this.block.id, currentSec);
+    }
+    return currentSec;
+  }
+
   private startPolling(): void {
     if (this.pollTimer) return;
 
     this.pollTimer = setInterval(() => {
       if (!this.player) return;
-      const exact = Math.max(0, this.player.getCurrentTime());
-      this.currentTimeExact.set(exact);
-      const currentSec = Math.floor(exact);
-      if (currentSec !== this.currentTimeSec()) {
-        this.currentTimeSec.set(currentSec);
-        this.studyLink.reportVideoTime(this.block.id, currentSec);
-      }
+      const currentSec = this.syncLiveTimeFromPlayer();
 
-      if (this.activeCheckpoint()) return;
+      if (!this.isPlaying() || this.activeCheckpoint()) return;
 
       const due = this.sortedCheckpoints().find(
         (cp) =>
@@ -3633,7 +3675,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
       if (due) {
         this.player.pauseVideo();
-        this.stopPolling();
+        this.isPlaying.set(false);
         this.isReviewModal.set(false);
         this.activeCheckpoint.set(due);
       }
@@ -3648,6 +3690,9 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   }
 
   private destroyPlayer(): void {
+    this.stopPolling();
+    this.pendingSeekTarget = null;
+    this.pendingSeekOnReady = null;
     if (this.player) {
       try {
         this.player.destroy();
