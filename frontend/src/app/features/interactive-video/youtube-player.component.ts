@@ -866,6 +866,48 @@ function parseTimeStringToSeconds(raw: string | number): number {
               </button>
             </div>
 
+            <div class="control-group" role="group" aria-label="Orden de anotaciones">
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="traySortMode() === 'time'"
+                (click)="setTraySortMode('time')"
+                title="Ordenar según el minuto y segundo en el video"
+              >
+                Orden del video
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="traySortMode() === 'alpha_asc' || traySortMode() === 'alpha_desc'"
+                (click)="toggleAlphabeticalSort()"
+                [title]="
+                  traySortMode() === 'alpha_asc'
+                    ? 'Orden alfabético A–Z (pulsa de nuevo para ordenar Z–A)'
+                    : traySortMode() === 'alpha_desc'
+                      ? 'Orden alfabético Z–A (pulsa de nuevo para ordenar A–Z)'
+                      : 'Ordenar alfabéticamente de la A a la Z'
+                "
+              >
+                {{
+                  traySortMode() === 'alpha_desc'
+                    ? 'Z–A ↓'
+                    : traySortMode() === 'alpha_asc'
+                      ? 'A–Z ↑'
+                      : 'A–Z'
+                }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="traySortMode() === 'custom'"
+                (click)="setTraySortMode('custom')"
+                title="Orden propio: arrastra cualquier nota o texto libre para moverlo; se conserva al alternar entre órdenes"
+              >
+                Mi orden
+              </button>
+            </div>
+
             <button
               type="button"
               class="btn btn-sm"
@@ -1130,6 +1172,13 @@ function parseTimeStringToSeconds(raw: string | number): number {
                     [attr.data-video-ann-id]="ann.id"
                     [class.is-selected]="selectedAnnotationId() === ann.id || selectedTrayIds().has(ann.id)"
                     [class.is-related]="isAnnotationRelated(ann.id)"
+                    [class.is-drag-over]="dragOverTrayAnnId() === ann.id"
+                    draggable="true"
+                    (dragstart)="onTrayDragStart($event, ann.id)"
+                    (dragover)="onTrayDragOver($event, ann.id)"
+                    (dragleave)="onTrayDragLeave(ann.id)"
+                    (drop)="onTrayDrop($event, ann.id)"
+                    (dragend)="onTrayDragEnd()"
                     (click)="onTrayItemClick($event, ann)"
                     (dblclick)="onTrayItemDblClick($event, ann)"
                     (contextmenu)="onAnnotationContextMenu($event, ann)"
@@ -1164,6 +1213,13 @@ function parseTimeStringToSeconds(raw: string | number): number {
                     [attr.data-video-ann-id]="ann.id"
                     [class.is-selected]="selectedAnnotationId() === ann.id || selectedTrayIds().has(ann.id)"
                     [class.is-related]="isAnnotationRelated(ann.id)"
+                    [class.is-drag-over]="dragOverTrayAnnId() === ann.id"
+                    draggable="true"
+                    (dragstart)="onTrayDragStart($event, ann.id)"
+                    (dragover)="onTrayDragOver($event, ann.id)"
+                    (dragleave)="onTrayDragLeave(ann.id)"
+                    (drop)="onTrayDrop($event, ann.id)"
+                    (dragend)="onTrayDragEnd()"
                     [style.width.px]="cSize?.w ?? null"
                     [style.height.px]="cSize?.h ?? null"
                     (mouseup)="captureCardResize($event, ann.id)"
@@ -1489,6 +1545,10 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   // Tray controls
   readonly showTray = signal(true);
   readonly trayViewMode = signal<VideoTrayViewMode>('cards');
+  readonly traySortMode = signal<'time' | 'alpha_asc' | 'alpha_desc' | 'custom'>('time');
+  readonly customTrayOrder = signal<string[]>([]);
+  readonly draggingTrayAnnId = signal<string | null>(null);
+  readonly dragOverTrayAnnId = signal<string | null>(null);
   readonly showTrayMetadata = signal(true);
   readonly trayGroupBy = signal<VideoTrayGroupBy>('custom');
   readonly activeGroupFilter = signal<string>('__all__');
@@ -1557,12 +1617,39 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   );
 
   readonly sortedAnnotations = computed(() =>
-    [...this.annotations()].sort((a, b) => {
-      const sa = a.noteFormatJson?.videoStartSec ?? 0;
-      const sb = b.noteFormatJson?.videoStartSec ?? 0;
-      return sa !== sb ? sa - sb : a.id.localeCompare(b.id, undefined, { numeric: true });
-    }),
+    [...this.annotations()].sort((a, b) => this.compareVideoAnnByTime(a, b)),
   );
+
+  readonly traySortedAnnotations = computed(() => {
+    const list = [...this.annotations()];
+    const mode = this.traySortMode();
+
+    if (mode === 'alpha_asc' || mode === 'alpha_desc') {
+      const dir = mode === 'alpha_desc' ? -1 : 1;
+      return list.sort((a, b) => {
+        const cmp = this.compareVideoAnnAlpha(a, b);
+        return cmp !== 0 ? cmp * dir : this.compareVideoAnnByTime(a, b);
+      });
+    }
+
+    if (mode === 'custom') {
+      const order = this.customTrayOrder();
+      if (order.length > 0) {
+        const rank = new Map<string, number>();
+        order.forEach((id, idx) => rank.set(id, idx));
+        return list.sort((a, b) => {
+          const ra = rank.get(a.id);
+          const rb = rank.get(b.id);
+          if (ra !== undefined && rb !== undefined) return ra - rb;
+          if (ra !== undefined) return -1;
+          if (rb !== undefined) return 1;
+          return this.compareVideoAnnByTime(a, b);
+        });
+      }
+    }
+
+    return list.sort((a, b) => this.compareVideoAnnByTime(a, b));
+  });
 
   readonly directVideoRelations = computed<StudyRelation[]>(() => {
     if (!this.block) return [];
@@ -1609,7 +1696,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   });
 
   readonly filteredTrayAnnotations = computed<TextAnnotation[]>(() => {
-    const list = this.sortedAnnotations();
+    const list = this.traySortedAnnotations();
     const filter = this.activeGroupFilter();
     if (filter === '__all__') return list;
     if (filter === 'type:note') {
@@ -2720,6 +2807,80 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     this.saveVideoTrayPrefs();
   }
 
+  setTraySortMode(mode: 'time' | 'alpha_asc' | 'alpha_desc' | 'custom'): void {
+    if (mode === 'custom' && this.customTrayOrder().length === 0) {
+      this.customTrayOrder.set(this.traySortedAnnotations().map((a) => a.id));
+    }
+    this.traySortMode.set(mode);
+    this.saveVideoTrayPrefs();
+  }
+
+  toggleAlphabeticalSort(): void {
+    const next = this.traySortMode() === 'alpha_asc' ? 'alpha_desc' : 'alpha_asc';
+    this.setTraySortMode(next);
+  }
+
+  onTrayDragStart(event: DragEvent, annId: string): void {
+    this.draggingTrayAnnId.set(annId);
+    event.dataTransfer?.setData('text/plain', annId);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+  }
+
+  onTrayDragOver(event: DragEvent, targetId: string): void {
+    const sourceId = this.draggingTrayAnnId();
+    if (!sourceId || sourceId === targetId) return;
+    event.preventDefault();
+    this.dragOverTrayAnnId.set(targetId);
+  }
+
+  onTrayDragLeave(targetId: string): void {
+    if (this.dragOverTrayAnnId() === targetId) {
+      this.dragOverTrayAnnId.set(null);
+    }
+  }
+
+  onTrayDrop(event: DragEvent, targetId: string): void {
+    event.preventDefault();
+    const sourceId = this.draggingTrayAnnId();
+    this.draggingTrayAnnId.set(null);
+    this.dragOverTrayAnnId.set(null);
+    if (!sourceId || sourceId === targetId) return;
+
+    const ids = this.traySortedAnnotations().map((a) => a.id);
+    const fromIdx = ids.indexOf(sourceId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, sourceId);
+    this.customTrayOrder.set(ids);
+    this.traySortMode.set('custom');
+    this.saveVideoTrayPrefs();
+  }
+
+  onTrayDragEnd(): void {
+    this.draggingTrayAnnId.set(null);
+    this.dragOverTrayAnnId.set(null);
+  }
+
+  private compareVideoAnnByTime(a: TextAnnotation, b: TextAnnotation): number {
+    const sa = a.noteFormatJson?.videoStartSec ?? 0;
+    const sb = b.noteFormatJson?.videoStartSec ?? 0;
+    return sa !== sb ? sa - sb : a.id.localeCompare(b.id, undefined, { numeric: true });
+  }
+
+  private compareVideoAnnAlpha(a: TextAnnotation, b: TextAnnotation): number {
+    const rawA = stripNoteFormatting(a.noteText).trim();
+    const rawB = stripNoteFormatting(b.noteText).trim();
+    const ta = rawA.replace(/^[\s"'«»“”‘’(\[•·\-–—]+/, '').trim() || rawA;
+    const tb = rawB.replace(/^[\s"'«»“”‘’(\[•·\-–—]+/, '').trim() || rawB;
+    if (!ta && !tb) return 0;
+    if (!ta) return 1;
+    if (!tb) return -1;
+    return ta.localeCompare(tb, 'es', { sensitivity: 'base', numeric: true });
+  }
+
   private loadVideoTrayPrefs(): void {
     try {
       const raw = localStorage.getItem(`nodaria_video_prefs_${this.block.id}`);
@@ -2728,6 +2889,19 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       if (typeof p.trayBodyHeightPx === 'number') this.trayBodyHeightPx.set(p.trayBodyHeightPx);
       if (p.cardSizes && typeof p.cardSizes === 'object') this.cardSizes.set(p.cardSizes);
       if (Array.isArray(p.savedEmptyGroups)) this.savedEmptyGroups.set(p.savedEmptyGroups);
+      if (Array.isArray(p.customTrayOrder)) {
+        this.customTrayOrder.set(
+          p.customTrayOrder.filter((s: unknown): s is string => typeof s === 'string'),
+        );
+      }
+      if (
+        p.traySortMode === 'time' ||
+        p.traySortMode === 'alpha_asc' ||
+        p.traySortMode === 'alpha_desc' ||
+        p.traySortMode === 'custom'
+      ) {
+        this.traySortMode.set(p.traySortMode);
+      }
     } catch {
       // Ignore
     }
@@ -2741,6 +2915,8 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
           trayBodyHeightPx: this.trayBodyHeightPx(),
           cardSizes: this.cardSizes(),
           savedEmptyGroups: this.savedEmptyGroups(),
+          traySortMode: this.traySortMode(),
+          customTrayOrder: this.customTrayOrder(),
         }),
       );
     } catch {

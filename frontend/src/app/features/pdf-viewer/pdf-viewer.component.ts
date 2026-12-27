@@ -48,7 +48,11 @@ import {
   NodariaFileSystemFileHandle,
   PdfStorageService,
 } from '../../core/services/pdf-storage.service';
-import { PdfViewPrefsService, SummaryItemPos } from '../../core/services/pdf-view-prefs.service';
+import {
+  PdfViewPrefsService,
+  SummaryItemPos,
+  TraySortMode,
+} from '../../core/services/pdf-view-prefs.service';
 import {
   classifyAnnotationEndpointKind,
   CrossLinkTarget,
@@ -1999,16 +2003,47 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 </div>
               }
 
-              @if (customTrayOrder().length > 0) {
+              <div class="control-group" role="group" aria-label="Orden de anotaciones">
                 <button
                   type="button"
                   class="btn btn-sm"
-                  (click)="resetTrayOrder()"
-                  title="Volver al orden exacto en el que aparecen en el PDF"
+                  [class.btn-primary]="traySortMode() === 'pdf'"
+                  (click)="setTraySortMode('pdf')"
+                  title="Ordenar exactamente como aparecen en el PDF"
                 >
                   Orden del PDF
                 </button>
-              }
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="traySortMode() === 'alpha_asc' || traySortMode() === 'alpha_desc'"
+                  (click)="toggleAlphabeticalSort()"
+                  [title]="
+                    traySortMode() === 'alpha_asc'
+                      ? 'Orden alfabético A–Z (pulsa de nuevo para ordenar Z–A)'
+                      : traySortMode() === 'alpha_desc'
+                        ? 'Orden alfabético Z–A (pulsa de nuevo para ordenar A–Z)'
+                        : 'Ordenar alfabéticamente de la A a la Z'
+                  "
+                >
+                  {{
+                    traySortMode() === 'alpha_desc'
+                      ? 'Z–A ↓'
+                      : traySortMode() === 'alpha_asc'
+                        ? 'A–Z ↑'
+                        : 'A–Z'
+                  }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="traySortMode() === 'custom'"
+                  (click)="setTraySortMode('custom')"
+                  title="Orden propio: arrastra cualquier anotación para moverla a la posición que quieras; se conserva al alternar entre órdenes"
+                >
+                  Mi orden
+                </button>
+              </div>
 
               <div class="control-group" role="group" aria-label="Alcance de anotaciones">
                 <button
@@ -2248,12 +2283,12 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
 
             <p class="tray-gesture-tip">
               @if (trayViewMode() === 'summary') {
-                Un clic selecciona · <strong>Shift + clic</strong> selecciona un rango ·
-                <strong>Ctrl + clic</strong> selecciona salteado · <strong>Doble clic</strong> va
+                Un clic selecciona · <strong>Arrastra</strong> para cambiar el orden (<em>Mi orden</em>) ·
+                <strong>Shift / Ctrl + clic</strong> selección múltiple · <strong>Doble clic</strong> va
                 al origen en el PDF · <strong>Clic derecho</strong> abre opciones.
               } @else {
-                Un clic selecciona · <strong>Shift + clic</strong> selecciona un rango ·
-                <strong>Ctrl + clic</strong> selecciona salteado · <strong>Doble clic</strong> va
+                Un clic selecciona · <strong>Arrastra</strong> para cambiar el orden (<em>Mi orden</em>) ·
+                <strong>Shift / Ctrl + clic</strong> selección múltiple · <strong>Doble clic</strong> va
                 al origen en el PDF · <strong>Clic derecho</strong> (o ⋮) abre opciones.
               }
             </p>
@@ -2851,6 +2886,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly trayScope = signal<TrayScopeMode>('visible');
   readonly trayGroupBy = signal<TrayGroupByMode>('custom');
   readonly trayViewMode = signal<TrayViewMode>(this.readTrayViewModePref());
+  readonly traySortMode = signal<TraySortMode>('pdf');
   readonly showTrayMetadata = signal<boolean>(this.readShowTrayMetadataPref());
   readonly summaryFontSize = signal<'sm' | 'md' | 'lg'>('md');
   readonly summaryFreeLayout = signal(false);
@@ -4121,6 +4157,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           }
           if (savedPrefs.trayViewMode) {
             this.trayViewMode.set(savedPrefs.trayViewMode);
+          }
+          if (savedPrefs.traySortMode) {
+            this.traySortMode.set(savedPrefs.traySortMode);
+          } else {
+            this.traySortMode.set(this.customTrayOrder().length > 0 ? 'custom' : 'pdf');
           }
           if (typeof savedPrefs.showTrayMetadata === 'boolean') {
             this.showTrayMetadata.set(savedPrefs.showTrayMetadata);
@@ -6269,9 +6310,27 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.saveCurrentViewPrefs();
   }
 
+  setTraySortMode(mode: TraySortMode): void {
+    if (mode === 'custom' && this.customTrayOrder().length === 0) {
+      const initialIds = this.sortAnnotationsForTray([...this.annotations()]).map((a) => a.id);
+      this.customTrayOrder.set(initialIds);
+      this.persistCustomTrayOrderForBlock(this.block.id, initialIds);
+    }
+    this.traySortMode.set(mode);
+    if (this.summaryFreeLayout() && this.trayViewMode() === 'summary') {
+      this.seedSummaryFreePositionsFromFlow(false);
+      this.scheduleSummaryDomPack(0);
+    }
+    this.saveCurrentViewPrefs();
+  }
+
+  toggleAlphabeticalSort(): void {
+    const next: TraySortMode = this.traySortMode() === 'alpha_asc' ? 'alpha_desc' : 'alpha_asc';
+    this.setTraySortMode(next);
+  }
+
   resetTrayOrder(): void {
-    this.customTrayOrder.set([]);
-    this.persistCustomTrayOrderForBlock(this.block.id, []);
+    this.setTraySortMode('pdf');
   }
 
   onTrayDragStart(event: DragEvent, annId: string): void {
@@ -6311,6 +6370,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     currentOrderedIds.splice(toIdx, 0, sourceId);
     this.customTrayOrder.set(currentOrderedIds);
     this.persistCustomTrayOrderForBlock(this.block.id, currentOrderedIds);
+    this.traySortMode.set('custom');
+    this.saveCurrentViewPrefs();
   }
 
   onTrayDragEnd(): void {
@@ -8373,6 +8434,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       trayGroupBy: this.trayGroupBy(),
       activeGroupFilter: this.activeGroupFilter(),
       trayViewMode: this.trayViewMode(),
+      traySortMode: this.traySortMode(),
       showTrayMetadata: this.showTrayMetadata(),
       summaryFontSize: this.summaryFontSize(),
       summaryFreeLayout: this.summaryFreeLayout(),
@@ -8988,20 +9050,52 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   private sortAnnotationsForTray(list: TextAnnotation[]): TextAnnotation[] {
-    const order = this.customTrayOrder();
-    if (order.length > 0) {
-      const rank = new Map<string, number>();
-      order.forEach((id, idx) => rank.set(id, idx));
+    const mode = this.traySortMode();
+
+    if (mode === 'alpha_asc' || mode === 'alpha_desc') {
+      const dir = mode === 'alpha_desc' ? -1 : 1;
       return [...list].sort((a, b) => {
-        const ra = rank.get(a.id);
-        const rb = rank.get(b.id);
-        if (ra !== undefined && rb !== undefined) return ra - rb;
-        if (ra !== undefined) return -1;
-        if (rb !== undefined) return 1;
+        const cmp = this.compareAnnotationsAlphabetical(a, b);
+        if (cmp !== 0) return cmp * dir;
         return this.compareAnnotationsReadingOrder(a, b);
       });
     }
+
+    if (mode === 'custom') {
+      const order = this.customTrayOrder();
+      if (order.length > 0) {
+        const rank = new Map<string, number>();
+        order.forEach((id, idx) => rank.set(id, idx));
+        return [...list].sort((a, b) => {
+          const ra = rank.get(a.id);
+          const rb = rank.get(b.id);
+          if (ra !== undefined && rb !== undefined) return ra - rb;
+          if (ra !== undefined) return -1;
+          if (rb !== undefined) return 1;
+          return this.compareAnnotationsReadingOrder(a, b);
+        });
+      }
+    }
+
     return [...list].sort((a, b) => this.compareAnnotationsReadingOrder(a, b));
+  }
+
+  private getAnnotationSortText(ann: TextAnnotation): string {
+    const raw =
+      ann.annotationType === 'note'
+        ? stripNoteFormatting(ann.noteText).trim() || (ann.selectedText ?? '').trim()
+        : (ann.selectedText ?? '').trim() || stripNoteFormatting(ann.noteText).trim();
+    const cleaned = raw.replace(/^[\s"'«»“”‘’(\[•·\-–—]+/, '').trim();
+    return cleaned || raw;
+  }
+
+  private compareAnnotationsAlphabetical(a: TextAnnotation, b: TextAnnotation): number {
+    const ta = this.getAnnotationSortText(a);
+    const tb = this.getAnnotationSortText(b);
+    if (!ta && !tb) return 0;
+    if (!ta) return 1;
+    if (!tb) return -1;
+    return ta.localeCompare(tb, 'es', { sensitivity: 'base', numeric: true });
   }
 
   private compareAnnotationsReadingOrder(a: TextAnnotation, b: TextAnnotation): number {
@@ -9028,6 +9122,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   private shouldBreakSummaryParagraph(prev: TextAnnotation, next: TextAnnotation): boolean {
+    if (this.traySortMode() !== 'pdf') {
+      return true;
+    }
     if (prev.pageNumber !== next.pageNumber) {
       return true;
     }

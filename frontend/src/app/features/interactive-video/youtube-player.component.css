@@ -807,6 +807,13 @@
   box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
 }
 
+.video-ann-card.is-drag-over,
+.video-summary-row.is-drag-over {
+  border-color: var(--accent-primary);
+  outline: 2px dashed var(--accent-primary);
+  outline-offset: 2px;
+}
+
 .video-card-meta {
   display: flex;
   flex-wrap: wrap;

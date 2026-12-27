@@ -11,6 +11,8 @@ export interface SummaryItemPos {
   resized?: boolean;
 }
 
+export type TraySortMode = 'pdf' | 'alpha_asc' | 'alpha_desc' | 'custom';
+
 export interface SavedPdfViewPrefs {
   lastPage: number;
   scale: number;
@@ -25,6 +27,7 @@ export interface SavedPdfViewPrefs {
   trayGroupBy?: 'custom' | 'type_color' | 'color' | 'type' | 'page';
   activeGroupFilter?: string;
   trayViewMode?: 'cards' | 'summary';
+  traySortMode?: TraySortMode;
   showTrayMetadata?: boolean;
   summaryFontSize?: 'sm' | 'md' | 'lg';
   summaryFreeLayout?: boolean;
