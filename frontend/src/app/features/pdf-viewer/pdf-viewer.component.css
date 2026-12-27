@@ -401,9 +401,21 @@
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 
+.pdf-free-text-box.has-bg {
+  background-color: var(--ft-bg);
+  border-color: rgba(31, 41, 55, 0.16);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+
 .pdf-free-text-box:hover {
   border-color: rgba(37, 99, 235, 0.45);
   background-color: rgba(255, 255, 255, 0.85);
+}
+
+.pdf-free-text-box.has-bg:hover,
+.pdf-free-text-box.has-bg.is-selected,
+.pdf-free-text-box.has-bg.is-related {
+  background-color: var(--ft-bg);
 }
 
 .pdf-free-text-box.is-selected,
@@ -677,6 +689,17 @@
   border-radius: 50%;
   border: 2px solid var(--border-strong);
   padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.color-dot.is-transparent-dot {
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .color-dot.active {

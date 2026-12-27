@@ -55,6 +55,31 @@ export class StudyLinkService {
   readonly nodeDeleted = signal<NodeExternalDelete | null>(null);
 
   private seq = 0;
+  private undoOwners: Array<'pdf' | 'graph'> = [];
+
+  pushUndoOwner(owner: 'pdf' | 'graph'): void {
+    this.undoOwners.push(owner);
+    if (this.undoOwners.length > 100) {
+      this.undoOwners.shift();
+    }
+  }
+
+  peekUndoOwner(): 'pdf' | 'graph' | null {
+    return this.undoOwners.length > 0 ? this.undoOwners[this.undoOwners.length - 1] : null;
+  }
+
+  popUndoOwner(expected: 'pdf' | 'graph'): void {
+    for (let i = this.undoOwners.length - 1; i >= 0; i -= 1) {
+      if (this.undoOwners[i] === expected) {
+        this.undoOwners.splice(i, 1);
+        return;
+      }
+    }
+  }
+
+  clearUndoOwner(owner: 'pdf' | 'graph'): void {
+    this.undoOwners = this.undoOwners.filter((o) => o !== owner);
+  }
 
   readonly relatedNodeIds = computed<Set<string>>(() => {
     const result = new Set<string>();

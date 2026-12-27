@@ -10,6 +10,7 @@ export interface PdfAnnotationRect {
 export interface NoteFormatConfig {
   fontSize?: 'sm' | 'md' | 'lg';
   fontSizePx?: number;
+  bgColorHex?: string | null;
   boxWidth?: number;
   boxHeight?: number;
   isFreeNote?: boolean;

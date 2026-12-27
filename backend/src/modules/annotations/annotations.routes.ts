@@ -56,6 +56,9 @@ function parseOptionalNoteFormat(value: unknown): Prisma.InputJsonValue | typeof
     }
     clean.fontSizePx = Math.max(8, Math.min(48, Math.round(value.fontSizePx)));
   }
+  if (value.bgColorHex !== undefined && value.bgColorHex !== null && value.bgColorHex !== '') {
+    clean.bgColorHex = parseColorHex(value.bgColorHex, '#FEF08A');
+  }
   if (value.boxWidth !== undefined && value.boxWidth !== null) {
     if (typeof value.boxWidth !== 'number' || !Number.isFinite(value.boxWidth)) {
       throw new HttpError(400, 'noteFormatJson.boxWidth debe ser un número válido.');

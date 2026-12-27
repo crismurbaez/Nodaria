@@ -16,6 +16,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
+import { firstValueFrom } from 'rxjs';
 import {
   ConceptEdge,
   ConceptEdgeStyle,
@@ -107,6 +108,14 @@ interface InlineEdgeLabelEditorState {
   labelHtml: string;
 }
 
+type GraphUndoAction =
+  | { kind: 'create_node'; nodeId: string; label: string }
+  | { kind: 'update_node'; before: ConceptNode; label: string }
+  | { kind: 'delete_node'; node: ConceptNode; edges: ConceptEdge[]; label: string }
+  | { kind: 'create_edge'; edgeId: string; label: string }
+  | { kind: 'update_edge'; before: ConceptEdge; label: string }
+  | { kind: 'delete_edge'; edge: ConceptEdge; label: string };
+
 @Component({
   selector: 'app-concept-graph',
   standalone: true,
@@ -164,6 +173,18 @@ interface InlineEdgeLabelEditorState {
           >
             {{ showNodeOrigins() ? 'Ocultar orígenes' : 'Mostrar orígenes' }}
           </button>
+
+          @if (undoStack().length > 0) {
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="undoLastGraphAction()"
+              [disabled]="undoBusy()"
+              title="Deshacer último cambio en el mapa (Ctrl+Z)"
+            >
+              ↶ Deshacer ({{ undoStack().length }})
+            </button>
+          }
 
           <button
             type="button"
@@ -1026,6 +1047,8 @@ export class ConceptGraphComponent implements OnChanges {
   readonly edges = signal<ConceptEdge[]>([]);
   readonly loading = signal(false);
   readonly saving = signal(false);
+  readonly undoStack = signal<GraphUndoAction[]>([]);
+  readonly undoBusy = signal(false);
   readonly errorMessage = signal<string | null>(null);
 
   // Infinite Canvas Viewport state
@@ -1156,6 +1179,7 @@ export class ConceptGraphComponent implements OnChanges {
     startClientY: number;
     origX: number;
     origY: number;
+    beforeNode: ConceptNode;
     moved: boolean;
   } | null = null;
 
@@ -1167,6 +1191,7 @@ export class ConceptGraphComponent implements OnChanges {
     origY: number;
     origW: number;
     origH: number;
+    beforeNode: ConceptNode;
     moved: boolean;
   } | null = null;
 
@@ -1258,6 +1283,21 @@ export class ConceptGraphComponent implements OnChanges {
       return;
     }
 
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'z' &&
+      !isTyping &&
+      this.undoStack().length > 0
+    ) {
+      const owner = this.studyLink.peekUndoOwner();
+      if (owner === 'graph' || owner === null) {
+        event.preventDefault();
+        void this.undoLastGraphAction();
+        return;
+      }
+    }
+
     if ((event.key === 'Delete' || event.key === 'Backspace') && !isTyping) {
       const selNode = this.selectedNode();
       if (selNode) {
@@ -1283,6 +1323,8 @@ export class ConceptGraphComponent implements OnChanges {
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['lessonId'] && this.lessonId && this.lessonId !== this.loadedLessonId) {
       this.loadedLessonId = this.lessonId;
+      this.undoStack.set([]);
+      this.studyLink.clearUndoOwner('graph');
       this.selectedNodeId.set(null);
       this.selectedEdgeId.set(null);
       this.inlineNodeEditor.set(null);
@@ -1703,6 +1745,7 @@ export class ConceptGraphComponent implements OnChanges {
         })
         .subscribe({
           next: (created) => {
+            this.pushGraphUndo({ kind: 'create_node', nodeId: created.id, label: 'creación de concepto' });
             const nextNodes = [...this.nodes(), created];
             this.nodes.set(nextNodes);
             this.studyLink.setGraphSnapshot(nextNodes, this.edges());
@@ -1734,6 +1777,7 @@ export class ConceptGraphComponent implements OnChanges {
 
     const prevLabel = existingNode.label;
     const prevSummary = existingNode.summary;
+    const beforeSnapshot = this.cloneObj(existingNode);
     const nextSummary = ed.summary.trim() || null;
 
     this.saving.set(true);
@@ -1745,6 +1789,7 @@ export class ConceptGraphComponent implements OnChanges {
       })
       .subscribe({
         next: (updated) => {
+          this.pushGraphUndo({ kind: 'update_node', before: beforeSnapshot, label: 'edición de concepto' });
           const nextNodes = this.nodes().map((n) => (n.id === updated.id ? updated : n));
           this.nodes.set(nextNodes);
           this.studyLink.setGraphSnapshot(nextNodes, this.edges());
@@ -1872,6 +1917,7 @@ export class ConceptGraphComponent implements OnChanges {
   }
 
   updateEdgeStyle(edge: ConceptEdge, patch: Partial<ConceptEdgeStyle>): void {
+    const beforeEdge = this.cloneObj(edge);
     const nextStyle: ConceptEdgeStyle = { ...this.getEdgeStyle(edge), ...patch };
     const optimistic = this.edges().map((e) =>
       e.id === edge.id ? { ...e, styleJson: nextStyle } : e,
@@ -1881,6 +1927,7 @@ export class ConceptGraphComponent implements OnChanges {
 
     this.graphApi.updateEdge(edge.id, { styleJson: nextStyle }).subscribe({
       next: (updated) => {
+        this.pushGraphUndo({ kind: 'update_edge', before: beforeEdge, label: 'formato de conexión' });
         const nextEdges = this.edges().map((e) => (e.id === updated.id ? updated : e));
         this.edges.set(nextEdges);
         this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
@@ -1889,6 +1936,7 @@ export class ConceptGraphComponent implements OnChanges {
   }
 
   reverseEdgeDirection(edge: ConceptEdge): void {
+    const beforeEdge = this.cloneObj(edge);
     const st = this.getEdgeStyle(edge);
     const nextStyle: ConceptEdgeStyle = {
       ...st,
@@ -1903,6 +1951,7 @@ export class ConceptGraphComponent implements OnChanges {
       })
       .subscribe({
         next: (updated) => {
+          this.pushGraphUndo({ kind: 'update_edge', before: beforeEdge, label: 'invertir conexión' });
           const nextEdges = this.edges().map((e) => (e.id === updated.id ? updated : e));
           this.edges.set(nextEdges);
           this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
@@ -1972,6 +2021,7 @@ export class ConceptGraphComponent implements OnChanges {
       startClientY: event.clientY,
       origX: this.getNodeX(node),
       origY: this.getNodeY(node),
+      beforeNode: this.cloneObj(node),
       moved: false,
     };
   }
@@ -1992,6 +2042,7 @@ export class ConceptGraphComponent implements OnChanges {
       origY: this.getNodeY(node),
       origW: dims.w,
       origH: dims.h,
+      beforeNode: this.cloneObj(node),
       moved: false,
     };
   }
@@ -2230,6 +2281,7 @@ export class ConceptGraphComponent implements OnChanges {
             })
             .subscribe({
               next: (saved) => {
+                this.pushGraphUndo({ kind: 'update_node', before: rz.beforeNode, label: 'tamaño de concepto' });
                 const nextNodes = this.nodes().map((n) => (n.id === saved.id ? saved : n));
                 this.nodes.set(nextNodes);
                 this.studyLink.setGraphSnapshot(nextNodes, this.edges());
@@ -2343,6 +2395,9 @@ export class ConceptGraphComponent implements OnChanges {
         this.graphApi
           .updateNode(node.id, { posX: this.getNodeX(node), posY: this.getNodeY(node) })
           .subscribe({
+            next: () => {
+              this.pushGraphUndo({ kind: 'update_node', before: state.beforeNode, label: 'mover concepto' });
+            },
             error: () => {
               this.errorMessage.set('No se pudo guardar la nueva posición del concepto.');
             },
@@ -2531,8 +2586,19 @@ export class ConceptGraphComponent implements OnChanges {
       alsoDeleteAnnotation = res.selectedIds.includes(linkedAnn.id);
     }
 
+    const attachedEdges = this.edges()
+      .filter((e) => e.fromNodeId === node.id || e.toNodeId === node.id)
+      .map((e) => this.cloneObj(e));
+    const nodeSnapshot = this.cloneObj(node);
+
     this.graphApi.deleteNode(node.id).subscribe({
       next: () => {
+        this.pushGraphUndo({
+          kind: 'delete_node',
+          node: nodeSnapshot,
+          edges: attachedEdges,
+          label: 'eliminación de concepto',
+        });
         const nextNodes = this.nodes().filter((n) => n.id !== node.id);
         const nextEdges = this.edges().filter(
           (e) => e.fromNodeId !== node.id && e.toNodeId !== node.id,
@@ -2557,8 +2623,10 @@ export class ConceptGraphComponent implements OnChanges {
   }
 
   deleteEdge(edge: ConceptEdge): void {
+    const edgeSnapshot = this.cloneObj(edge);
     this.graphApi.deleteEdge(edge.id).subscribe({
       next: () => {
+        this.pushGraphUndo({ kind: 'delete_edge', edge: edgeSnapshot, label: 'eliminación de conexión' });
         const nextEdges = this.edges().filter((e) => e.id !== edge.id);
         this.edges.set(nextEdges);
         this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
@@ -2573,6 +2641,145 @@ export class ConceptGraphComponent implements OnChanges {
         this.errorMessage.set(err?.error?.error ?? 'No se pudo eliminar la conexión.');
       },
     });
+  }
+
+  // --- Undo History (Ctrl+Z for Concept Map) ---
+  private cloneObj<T>(obj: T): T {
+    return JSON.parse(JSON.stringify(obj)) as T;
+  }
+
+  private pushGraphUndo(action: GraphUndoAction): void {
+    const next = [...this.undoStack(), action];
+    if (next.length > 50) {
+      next.shift();
+    }
+    this.undoStack.set(next);
+    this.studyLink.pushUndoOwner('graph');
+  }
+
+  async undoLastGraphAction(): Promise<void> {
+    if (this.undoBusy() || this.undoStack().length === 0) return;
+
+    const stack = this.undoStack();
+    const action = stack[stack.length - 1];
+    this.undoStack.set(stack.slice(0, -1));
+    this.studyLink.popUndoOwner('graph');
+    this.undoBusy.set(true);
+    this.errorMessage.set(null);
+
+    try {
+      if (action.kind === 'create_node') {
+        await firstValueFrom(this.graphApi.deleteNode(action.nodeId));
+        const nextNodes = this.nodes().filter((n) => n.id !== action.nodeId);
+        const nextEdges = this.edges().filter(
+          (e) => e.fromNodeId !== action.nodeId && e.toNodeId !== action.nodeId,
+        );
+        this.nodes.set(nextNodes);
+        this.edges.set(nextEdges);
+        this.studyLink.setGraphSnapshot(nextNodes, nextEdges);
+        return;
+      }
+
+      if (action.kind === 'update_node') {
+        const b = action.before;
+        const restored = await firstValueFrom(
+          this.graphApi.updateNode(b.id, {
+            label: b.label,
+            summary: b.summary,
+            posX: b.posX,
+            posY: b.posY,
+            styleJson: b.styleJson ?? null,
+          }),
+        );
+        const nextNodes = this.nodes().map((n) => (n.id === restored.id ? restored : n));
+        this.nodes.set(nextNodes);
+        this.studyLink.setGraphSnapshot(nextNodes, this.edges());
+        return;
+      }
+
+      if (action.kind === 'delete_node') {
+        const old = action.node;
+        const recreated = await firstValueFrom(
+          this.graphApi.createNode(this.lessonId, {
+            label: old.label,
+            summary: old.summary,
+            sourceBlockId: old.sourceBlockId,
+            sourceAnnotationId: old.sourceAnnotationId,
+            sourcePageNumber: old.sourcePageNumber,
+            sourcePdfFingerprint: old.sourcePdfFingerprint ?? null,
+            sourceRectsJson: old.sourceRectsJson ?? null,
+            styleJson: old.styleJson ?? null,
+            posX: old.posX,
+            posY: old.posY,
+          }),
+        );
+        const nextNodes = [...this.nodes(), recreated];
+        let nextEdges = [...this.edges()];
+
+        for (const e of action.edges) {
+          const fromId = e.fromNodeId === old.id ? recreated.id : e.fromNodeId;
+          const toId = e.toNodeId === old.id ? recreated.id : e.toNodeId;
+          if (nextNodes.some((n) => n.id === fromId) && nextNodes.some((n) => n.id === toId)) {
+            const recreatedEdge = await firstValueFrom(
+              this.graphApi.createEdge(this.lessonId, {
+                fromNodeId: fromId,
+                toNodeId: toId,
+                relationLabel: e.relationLabel,
+                styleJson: e.styleJson ?? null,
+              }),
+            );
+            nextEdges = [...nextEdges, recreatedEdge];
+          }
+        }
+        this.nodes.set(nextNodes);
+        this.edges.set(nextEdges);
+        this.studyLink.setGraphSnapshot(nextNodes, nextEdges);
+        return;
+      }
+
+      if (action.kind === 'create_edge') {
+        await firstValueFrom(this.graphApi.deleteEdge(action.edgeId));
+        const nextEdges = this.edges().filter((e) => e.id !== action.edgeId);
+        this.edges.set(nextEdges);
+        this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+        return;
+      }
+
+      if (action.kind === 'update_edge') {
+        const b = action.before;
+        const restored = await firstValueFrom(
+          this.graphApi.updateEdge(b.id, {
+            fromNodeId: b.fromNodeId,
+            toNodeId: b.toNodeId,
+            relationLabel: b.relationLabel,
+            styleJson: b.styleJson ?? null,
+          }),
+        );
+        const nextEdges = this.edges().map((e) => (e.id === restored.id ? restored : e));
+        this.edges.set(nextEdges);
+        this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+        return;
+      }
+
+      if (action.kind === 'delete_edge') {
+        const e = action.edge;
+        const recreated = await firstValueFrom(
+          this.graphApi.createEdge(this.lessonId, {
+            fromNodeId: e.fromNodeId,
+            toNodeId: e.toNodeId,
+            relationLabel: e.relationLabel,
+            styleJson: e.styleJson ?? null,
+          }),
+        );
+        const nextEdges = [...this.edges(), recreated];
+        this.edges.set(nextEdges);
+        this.studyLink.setGraphSnapshot(this.nodes(), nextEdges);
+      }
+    } catch {
+      this.errorMessage.set('No se pudo deshacer el último cambio del mapa.');
+    } finally {
+      this.undoBusy.set(false);
+    }
   }
 
   // --- Geometry Helpers ---

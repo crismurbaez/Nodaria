@@ -68,6 +68,12 @@ type TrayScopeMode = 'visible' | 'all' | 'range';
 type TrayGroupByMode = 'custom' | 'type_color' | 'color' | 'type' | 'page';
 type TrayViewMode = 'summary' | 'cards';
 
+type PdfUndoAction =
+  | { kind: 'create'; annotation: TextAnnotation; label: string }
+  | { kind: 'update'; before: TextAnnotation; label: string }
+  | { kind: 'batch_update'; beforeList: TextAnnotation[]; label: string }
+  | { kind: 'delete'; deleted: TextAnnotation[]; prevDeletedUids: string[]; label: string };
+
 interface SummaryParagraph {
   id: string;
   pageNumber: number | null;
@@ -348,6 +354,17 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             >
               {{ repairBusy() ? 'Reparando PDF…' : 'Reparar copia' }}
             </button>
+            @if (undoStack().length > 0) {
+              <button
+                type="button"
+                class="btn btn-sm"
+                (click)="undoLastPdfAction()"
+                [disabled]="undoBusy() || interopBusy()"
+                title="Deshacer el último cambio sin guardar (Ctrl+Z)"
+              >
+                ↶ Deshacer ({{ undoStack().length }})
+              </button>
+            }
             <button
               type="button"
               class="btn btn-sm"
@@ -671,6 +688,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       [class.is-related]="isAnnotationRelated(ft.id)"
                       [class.is-editing]="editingAnnotationId() === ft.id"
                       [class.is-dragging]="draggingNoteId() === ft.id"
+                      [class.has-bg]="!!ft.noteFormatJson?.bgColorHex"
                       [class.font-sm]="!ft.noteFormatJson?.fontSizePx && ft.noteFormatJson?.fontSize === 'sm'"
                       [class.font-lg]="!ft.noteFormatJson?.fontSizePx && ft.noteFormatJson?.fontSize === 'lg'"
                       [style.left.%]="ftPos.x * 100"
@@ -678,6 +696,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       [style.width.%]="ft.noteFormatJson?.boxWidth ? ft.noteFormatJson!.boxWidth! * 100 : null"
                       [style.minHeight.%]="ft.noteFormatJson?.boxHeight ? ft.noteFormatJson!.boxHeight! * 100 : null"
                       [style.fontSize.px]="ft.noteFormatJson?.fontSizePx || null"
+                      [style.--ft-bg]="ft.noteFormatJson?.bgColorHex || null"
                       (mousedown)="editingAnnotationId() !== ft.id ? startDraggingNoteCard($event, ft, slot.pageNumber) : $event.stopPropagation()"
                       (click)="onFloatingNoteClick($event, ft)"
                       (dblclick)="onFreeTextDblClick($event, ft)"
@@ -685,6 +704,38 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                     >
                       @if (editingAnnotationId() === ft.id) {
                         <div class="inline-wysiwyg-card" (click)="$event.stopPropagation()" (mousedown)="$event.stopPropagation()">
+                          <div class="note-color-row">
+                            <span class="ctx-sub-label">Fondo:</span>
+                            <button
+                              type="button"
+                              class="color-dot is-transparent-dot"
+                              [class.active]="!editingNoteFormat().bgColorHex"
+                              (click)="setEditingFreeTextBg(null)"
+                              title="Sin fondo (transparente)"
+                              aria-label="Sin fondo"
+                            >
+                              ∅
+                            </button>
+                            @for (color of palette; track color) {
+                              <button
+                                type="button"
+                                class="color-dot"
+                                [style.backgroundColor]="color"
+                                [class.active]="(editingNoteFormat().bgColorHex || '').toUpperCase() === color"
+                                (click)="setEditingFreeTextBg(color)"
+                                [attr.aria-label]="'Fondo ' + color"
+                              ></button>
+                            }
+                            <button
+                              type="button"
+                              class="color-dot"
+                              style="background-color: #FFFCF5"
+                              [class.active]="(editingNoteFormat().bgColorHex || '').toUpperCase() === '#FFFCF5'"
+                              (click)="setEditingFreeTextBg('#FFFCF5')"
+                              title="Fondo blanco"
+                              aria-label="Fondo blanco"
+                            ></button>
+                          </div>
                           <app-rich-note-editor
                             [value]="editingNoteText()"
                             [fontSize]="editingNoteFormat().fontSize || 'md'"
@@ -876,7 +927,38 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                         }
                       </div>
                     } @else {
-                      <strong class="floating-ft-title">Texto libre en el PDF</strong>
+                      <div class="floating-colors">
+                        <strong class="floating-ft-title">Fondo:</strong>
+                        <button
+                          type="button"
+                          class="color-dot is-transparent-dot"
+                          [class.active]="!pendingFreeTextBg()"
+                          (click)="pendingFreeTextBg.set(null)"
+                          title="Sin fondo (transparente)"
+                          aria-label="Sin fondo"
+                        >
+                          ∅
+                        </button>
+                        @for (color of palette; track color) {
+                          <button
+                            type="button"
+                            class="color-dot"
+                            [style.backgroundColor]="color"
+                            [class.active]="pendingFreeTextBg() === color"
+                            (click)="pendingFreeTextBg.set(color)"
+                            [attr.aria-label]="'Fondo ' + color"
+                          ></button>
+                        }
+                        <button
+                          type="button"
+                          class="color-dot"
+                          style="background-color: #FFFCF5"
+                          [class.active]="pendingFreeTextBg() === '#FFFCF5'"
+                          (click)="pendingFreeTextBg.set('#FFFCF5')"
+                          title="Fondo blanco"
+                          aria-label="Fondo blanco"
+                        ></button>
+                      </div>
                     }
 
                     @if (customGroups().length > 0) {
@@ -1135,6 +1217,39 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                     [attr.aria-label]="'Cambiar color a ' + color"
                   ></button>
                 }
+              </div>
+            } @else {
+              <div class="ctx-colors">
+                <span class="ctx-sub-label">Fondo:</span>
+                <button
+                  type="button"
+                  class="color-dot is-transparent-dot"
+                  [class.active]="!target.noteFormatJson?.bgColorHex"
+                  (click)="changeFreeTextBgColor(target, null)"
+                  title="Sin fondo (transparente)"
+                  aria-label="Sin fondo"
+                >
+                  ∅
+                </button>
+                @for (color of palette; track color) {
+                  <button
+                    type="button"
+                    class="color-dot"
+                    [style.backgroundColor]="color"
+                    [class.active]="(target.noteFormatJson?.bgColorHex || '').toUpperCase() === color"
+                    (click)="changeFreeTextBgColor(target, color)"
+                    [attr.aria-label]="'Cambiar fondo a ' + color"
+                  ></button>
+                }
+                <button
+                  type="button"
+                  class="color-dot"
+                  style="background-color: #FFFCF5"
+                  [class.active]="(target.noteFormatJson?.bgColorHex || '').toUpperCase() === '#FFFCF5'"
+                  (click)="changeFreeTextBgColor(target, '#FFFCF5')"
+                  title="Fondo blanco"
+                  aria-label="Fondo blanco"
+                ></button>
               </div>
             }
 
@@ -2010,6 +2125,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly canWriteDirect = signal(false);
   readonly needsPermissionHandle = signal<NodariaFileSystemFileHandle | null>(null);
   readonly unsavedPdfChanges = signal(0);
+  readonly undoStack = signal<PdfUndoAction[]>([]);
+  readonly undoBusy = signal(false);
 
   readonly errorMessage = signal<string | null>(null);
   readonly offerDownloadFallback = signal(false);
@@ -2067,6 +2184,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly draggingNoteId = signal<string | null>(null);
 
   readonly activeColor = signal('#FEF08A');
+  readonly pendingFreeTextBg = signal<string | null>(null);
   readonly pendingSelection = signal<PendingSelection | null>(null);
   readonly pendingKind = signal<'selection' | 'free_note' | 'free_text'>('selection');
   readonly pendingGroupTitle = signal('');
@@ -2520,6 +2638,22 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
 
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'z' &&
+      !isTyping &&
+      this.pdfLoaded() &&
+      this.undoStack().length > 0
+    ) {
+      const owner = this.studyLink.peekUndoOwner();
+      if (owner === 'pdf' || owner === null) {
+        event.preventDefault();
+        void this.undoLastPdfAction();
+        return;
+      }
+    }
+
     if (event.key === 'Escape') {
       this.closeContextMenu();
       this.overlapPicker.set(null);
@@ -2701,6 +2835,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         : updatedLocal.externalUid;
 
       if (updatedLocal.id.startsWith('local-')) {
+        this.pushPdfUndo({ kind: 'update', before: this.cloneAnn(rz.ann), label: 'tamaño de texto libre' });
         this.setAnnotationsAndBroadcast(this.annotations());
         this.unsavedPdfChanges.update((c) => c + 1);
         return;
@@ -2714,6 +2849,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         })
         .subscribe({
           next: (saved) => {
+            this.pushPdfUndo({ kind: 'update', before: this.cloneAnn(rz.ann), label: 'tamaño de texto libre' });
             this.setAnnotationsAndBroadcast(
               this.annotations().map((item) => (item.id === saved.id ? saved : item)),
             );
@@ -2742,6 +2878,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         : updatedLocal.externalUid;
 
       if (updatedLocal.id.startsWith('local-')) {
+        this.pushPdfUndo({ kind: 'update', before: this.cloneAnn(drag.ann), label: 'ubicación' });
         this.setAnnotationsAndBroadcast(this.annotations());
         this.unsavedPdfChanges.update((c) => c + 1);
         return;
@@ -2755,6 +2892,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         })
         .subscribe({
           next: (saved) => {
+            this.pushPdfUndo({ kind: 'update', before: this.cloneAnn(drag.ann), label: 'ubicación' });
             const nextList = this.annotations().map((item) =>
               item.id === saved.id ? saved : item,
             );
@@ -2785,6 +2923,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         : updatedLocal.externalUid;
 
       if (updatedLocal.id.startsWith('local-')) {
+        this.pushPdfUndo({ kind: 'update', before: this.cloneAnn(drag.ann), label: 'ubicación' });
         this.setAnnotationsAndBroadcast(this.annotations());
         this.unsavedPdfChanges.update((c) => c + 1);
         return;
@@ -2797,6 +2936,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         })
         .subscribe({
           next: (saved) => {
+            this.pushPdfUndo({ kind: 'update', before: this.cloneAnn(drag.ann), label: 'ubicación' });
             const nextList = this.annotations().map((item) =>
               item.id === saved.id ? saved : item,
             );
@@ -2850,6 +2990,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.touchedPages.clear();
         this.needsRepairNotice.set(false);
         this.unsavedPdfChanges.set(0);
+        this.clearPdfUndoStack();
         this.ghostOrigin.set(null);
         this.trayRenderLimit.set(60);
         this.loadSavedGroupsForBlock(this.block.id);
@@ -3093,6 +3234,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       })
       .subscribe({
         next: (created) => {
+          this.pushPdfUndo({ kind: 'create', annotation: this.cloneAnn(created), label: `nuevo ${this.formatAnnotationKind(created).toLowerCase()}` });
           const updated = this.mergeAnnotationIntoList(this.annotations(), created);
           this.setAnnotationsAndBroadcast(updated);
           this.unsavedPdfChanges.update((c) => c + 1);
@@ -3489,6 +3631,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   changeAnnotationColor(ann: TextAnnotation, colorHex: string): void {
     this.closeContextMenu();
+    const before = this.cloneAnn(ann);
     if (ann.externalUid?.startsWith('pdfext:')) {
       this.registerExternalDeletionIfNeeded(ann);
     }
@@ -3496,6 +3639,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     if (ann.id.startsWith('local-')) {
       const updated: TextAnnotation = { ...ann, colorHex, externalUid: nextExternalUid };
+      this.pushPdfUndo({ kind: 'update', before, label: 'cambio de color' });
       const nextList = this.annotations().map((item) => (item.id === updated.id ? updated : item));
       this.setAnnotationsAndBroadcast(nextList);
       this.unsavedPdfChanges.update((c) => c + 1);
@@ -3506,6 +3650,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       .updateAnnotation(ann.id, { colorHex, externalUid: nextExternalUid ?? null })
       .subscribe({
         next: (updated) => {
+          this.pushPdfUndo({ kind: 'update', before, label: 'cambio de color' });
           const nextList = this.annotations().map((item) =>
             item.id === updated.id ? updated : item,
           );
@@ -3518,12 +3663,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       });
   }
 
-  assignAnnotationToGroup(ann: TextAnnotation, rawGroup: string): void {
+  assignAnnotationToGroup(ann: TextAnnotation, rawGroup: string, recordUndo = true): void {
     const groupTitle = rawGroup.trim() || null;
     this.closeContextMenu();
+    const before = this.cloneAnn(ann);
 
     if (ann.id.startsWith('local-')) {
       const updated: TextAnnotation = { ...ann, groupTitle };
+      if (recordUndo) {
+        this.pushPdfUndo({ kind: 'update', before, label: 'cambio de subgrupo' });
+      }
       const nextList = this.annotations().map((item) => (item.id === updated.id ? updated : item));
       this.setAnnotationsAndBroadcast(nextList);
       return;
@@ -3531,6 +3680,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     this.annotationApi.updateAnnotation(ann.id, { groupTitle }).subscribe({
       next: (updated) => {
+        if (recordUndo) {
+          this.pushPdfUndo({ kind: 'update', before, label: 'cambio de subgrupo' });
+        }
         const nextList = this.annotations().map((item) =>
           item.id === updated.id ? updated : item,
         );
@@ -3628,13 +3780,34 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       }
     }
 
+    const prevDeletedUids = [...this.deletedExternalUids()];
+    const deletedCopies = list.map((item) => this.cloneAnn(item));
+    if (deletedCopies.length > 0) {
+      this.pushPdfUndo({
+        kind: 'delete',
+        deleted: deletedCopies,
+        prevDeletedUids,
+        label: `eliminación de ${deletedCopies.length} anotaciones`,
+      });
+    }
+
     for (const item of list) {
-      this.executeDeleteAnnotation(item);
+      this.executeDeleteAnnotation(item, false);
     }
   }
 
-  private executeDeleteAnnotation(ann: TextAnnotation): void {
+  private executeDeleteAnnotation(ann: TextAnnotation, recordUndo = true): void {
+    const prevDeletedUids = [...this.deletedExternalUids()];
+    const snapshot = this.cloneAnn(ann);
     const cleanup = () => {
+      if (recordUndo) {
+        this.pushPdfUndo({
+          kind: 'delete',
+          deleted: [snapshot],
+          prevDeletedUids,
+          label: `eliminación de ${this.formatAnnotationKind(snapshot).toLowerCase()}`,
+        });
+      }
       this.registerExternalDeletionIfNeeded(ann);
 
       const nextList = this.annotations().filter((item) => item.id !== ann.id);
@@ -3788,8 +3961,13 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const selected = this.selectedTrayAnnotations();
     if (selected.length === 0) return;
     const targetGroup = groupValue === '__none__' ? '' : groupValue;
+    this.pushPdfUndo({
+      kind: 'batch_update',
+      beforeList: selected.map((a) => this.cloneAnn(a)),
+      label: 'asignación a subgrupo',
+    });
     for (const ann of selected) {
-      this.assignAnnotationToGroup(ann, targetGroup);
+      this.assignAnnotationToGroup(ann, targetGroup, false);
     }
     this.infoMessage.set(
       targetGroup
@@ -3815,8 +3993,13 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.savedEmptyGroups.set(next);
       this.persistSavedGroupsForBlock(this.block.id, next);
     }
+    this.pushPdfUndo({
+      kind: 'batch_update',
+      beforeList: selected.map((a) => this.cloneAnn(a)),
+      label: `creación de subgrupo "${name}"`,
+    });
     for (const ann of selected) {
-      this.assignAnnotationToGroup(ann, name);
+      this.assignAnnotationToGroup(ann, name, false);
     }
     this.trayGroupBy.set('custom');
     this.activeGroupFilter.set(name);
@@ -3944,7 +4127,52 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     };
   }
 
+  setEditingFreeTextBg(colorHex: string | null): void {
+    this.editingNoteFormat.set({
+      ...this.editingNoteFormat(),
+      bgColorHex: colorHex,
+    });
+  }
+
+  changeFreeTextBgColor(ann: TextAnnotation, bgColorHex: string | null): void {
+    this.closeContextMenu();
+    const before = this.cloneAnn(ann);
+    const nextFormat: NoteFormatConfig = {
+      ...(ann.noteFormatJson ?? {}),
+      kind: 'free_text',
+      bgColorHex,
+    };
+    const nextColor = bgColorHex ?? ann.colorHex;
+
+    if (ann.id.startsWith('local-')) {
+      this.pushPdfUndo({ kind: 'update', before, label: 'color de fondo' });
+      this.setAnnotationsAndBroadcast(
+        this.annotations().map((a) =>
+          a.id === ann.id ? { ...a, colorHex: nextColor, noteFormatJson: nextFormat } : a,
+        ),
+      );
+      this.unsavedPdfChanges.update((c) => c + 1);
+      return;
+    }
+
+    this.annotationApi
+      .updateAnnotation(ann.id, { colorHex: nextColor, noteFormatJson: nextFormat })
+      .subscribe({
+        next: (saved) => {
+          this.pushPdfUndo({ kind: 'update', before, label: 'color de fondo' });
+          this.setAnnotationsAndBroadcast(
+            this.annotations().map((a) => (a.id === saved.id ? saved : a)),
+          );
+          this.unsavedPdfChanges.update((c) => c + 1);
+        },
+        error: () => {
+          this.errorMessage.set('No se pudo cambiar el color de fondo del texto libre.');
+        },
+      });
+  }
+
   adjustFreeTextFontSize(ann: TextAnnotation, deltaPx: number): void {
+    const before = this.cloneAnn(ann);
     const currentPx =
       ann.noteFormatJson?.fontSizePx ??
       (ann.noteFormatJson?.fontSize === 'sm'
@@ -3960,6 +4188,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     };
 
     if (ann.id.startsWith('local-')) {
+      this.pushPdfUndo({ kind: 'update', before, label: 'tamaño de letra' });
       this.setAnnotationsAndBroadcast(
         this.annotations().map((a) => (a.id === ann.id ? { ...a, noteFormatJson: nextFormat } : a)),
       );
@@ -3969,6 +4198,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     this.annotationApi.updateAnnotation(ann.id, { noteFormatJson: nextFormat }).subscribe({
       next: (saved) => {
+        this.pushPdfUndo({ kind: 'update', before, label: 'tamaño de letra' });
         this.setAnnotationsAndBroadcast(
           this.annotations().map((a) => (a.id === saved.id ? saved : a)),
         );
@@ -4150,6 +4380,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   toggleNoteVsFreeText(ann: TextAnnotation): void {
     if (ann.annotationType !== 'note') return;
+    const before = this.cloneAnn(ann);
     const isCurrentlyFree = ann.noteFormatJson?.kind === 'free_text';
     const nextFormat: NoteFormatConfig = {
       ...(ann.noteFormatJson ?? {}),
@@ -4159,6 +4390,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     if (ann.id.startsWith('local-')) {
       const updated: TextAnnotation = { ...ann, noteFormatJson: nextFormat };
+      this.pushPdfUndo({ kind: 'update', before, label: 'cambio de tipo' });
       this.setAnnotationsAndBroadcast(
         this.annotations().map((a) => (a.id === updated.id ? updated : a)),
       );
@@ -4168,6 +4400,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     this.annotationApi.updateAnnotation(ann.id, { noteFormatJson: nextFormat }).subscribe({
       next: (saved) => {
+        this.pushPdfUndo({ kind: 'update', before, label: 'cambio de tipo' });
         this.setAnnotationsAndBroadcast(
           this.annotations().map((a) => (a.id === saved.id ? saved : a)),
         );
@@ -4199,6 +4432,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const chosenKeys = new Set(result.selectedIds);
     const chosenGroups = groups.filter((g) => chosenKeys.has(g.key));
     const nextEmpty = [...this.savedEmptyGroups()];
+    const beforeList: TextAnnotation[] = [];
     let assignedCount = 0;
 
     for (const grp of chosenGroups) {
@@ -4207,10 +4441,15 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       }
       for (const ann of grp.items) {
         if ((ann.groupTitle ?? '').trim() !== grp.label) {
-          this.assignAnnotationToGroup(ann, grp.label);
+          beforeList.push(this.cloneAnn(ann));
+          this.assignAnnotationToGroup(ann, grp.label, false);
           assignedCount += 1;
         }
       }
+    }
+
+    if (beforeList.length > 0) {
+      this.pushPdfUndo({ kind: 'batch_update', beforeList, label: 'subgrupos automáticos' });
     }
 
     this.savedEmptyGroups.set(nextEmpty);
@@ -4536,6 +4775,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         await this.pdfStorage.writeBlobToHandle(this.activeFileHandle, updatedBlob);
         this.activeBlob = updatedBlob;
         this.unsavedPdfChanges.set(0);
+        this.clearPdfUndoStack();
         this.touchedPages.clear();
         this.infoMessage.set(
           `Cambios guardados directamente en "${this.pdfContent().fileName}". Al abrirlo en otros lectores de PDF verás tus anotaciones y resaltados actualizados.`,
@@ -4555,6 +4795,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
 
       this.unsavedPdfChanges.set(0);
+      this.clearPdfUndoStack();
       this.touchedPages.clear();
       this.infoMessage.set(
         `Copia "${baseName}-nodaria.pdf" descargada con tus anotaciones, resaltados y subrayados compatibles con otros lectores de PDF.`,
@@ -4929,6 +5170,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         groupTitle,
         noteFormatJson,
       );
+      this.pushPdfUndo({ kind: 'create', annotation: this.cloneAnn(localAnn), label: `nuevo ${this.formatAnnotationKind(localAnn).toLowerCase()}` });
       this.setAnnotationsAndBroadcast([...this.annotations(), localAnn]);
       this.unsavedPdfChanges.update((c) => c + 1);
       this.selectedAnnotationId.set(type === 'note' ? localAnn.id : null);
@@ -4959,6 +5201,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       })
       .subscribe({
         next: (created) => {
+          this.pushPdfUndo({ kind: 'create', annotation: this.cloneAnn(created), label: `nuevo ${this.formatAnnotationKind(created).toLowerCase()}` });
           const updated = this.mergeAnnotationIntoList(this.annotations(), created);
           this.setAnnotationsAndBroadcast(updated);
           this.selectedAnnotationId.set(type === 'note' ? created.id : null);
@@ -5029,6 +5272,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       })
       .subscribe({
         next: (created) => {
+          this.pushPdfUndo({ kind: 'create', annotation: this.cloneAnn(created), label: `nuevo ${this.formatAnnotationKind(created).toLowerCase()}` });
           const updated = this.mergeAnnotationIntoList(this.annotations(), created);
           this.setAnnotationsAndBroadcast(updated);
           this.selectedAnnotationId.set(created.id);
@@ -5058,10 +5302,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     const first = rects[0];
     if (kind === 'free_text') {
+      const bg = this.pendingFreeTextBg();
       return {
         kind: 'free_text',
         isFreeNote: true,
         fontSize: this.pendingNoteFontSize(),
+        ...(bg ? { bgColorHex: bg } : {}),
         notePos: first ? { x: first.x, y: first.y } : undefined,
       };
     }
@@ -5149,6 +5395,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       nextType === 'note' ? this.editingNoteFormat() : null;
 
     const prevPlainNote = stripNoteFormatting(ann.noteText);
+    const before = this.cloneAnn(ann);
 
     if (ann.id.startsWith('local-')) {
       const updatedAnn: TextAnnotation = {
@@ -5160,6 +5407,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         noteFormatJson: nextFormat,
         externalUid: nextExternalUid,
       };
+      this.pushPdfUndo({ kind: 'update', before, label: 'edición de anotación' });
       const nextList = this.annotations().map((item) =>
         item.id === updatedAnn.id ? updatedAnn : item,
       );
@@ -5180,6 +5428,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       })
       .subscribe({
         next: (updatedAnn) => {
+          this.pushPdfUndo({ kind: 'update', before, label: 'edición de anotación' });
           const nextList = this.annotations().map((item) =>
             item.id === updatedAnn.id ? updatedAnn : item,
           );
@@ -5227,6 +5476,116 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         .subscribe({
           next: (updatedNode) => this.studyLink.notifyNodeUpdated(updatedNode),
         });
+    }
+  }
+
+  // --- Undo History (Ctrl+Z until saved to PDF!) ---
+  private cloneAnn(ann: TextAnnotation): TextAnnotation {
+    return JSON.parse(JSON.stringify(ann)) as TextAnnotation;
+  }
+
+  private pushPdfUndo(action: PdfUndoAction): void {
+    const next = [...this.undoStack(), action];
+    if (next.length > 50) {
+      next.shift();
+    }
+    this.undoStack.set(next);
+    this.studyLink.pushUndoOwner('pdf');
+  }
+
+  private clearPdfUndoStack(): void {
+    this.undoStack.set([]);
+    this.studyLink.clearUndoOwner('pdf');
+  }
+
+  async undoLastPdfAction(): Promise<void> {
+    if (this.undoBusy() || this.undoStack().length === 0) return;
+
+    const stack = this.undoStack();
+    const action = stack[stack.length - 1];
+    this.undoStack.set(stack.slice(0, -1));
+    this.studyLink.popUndoOwner('pdf');
+    this.undoBusy.set(true);
+    this.errorMessage.set(null);
+
+    try {
+      if (action.kind === 'create') {
+        const ann = action.annotation;
+        if (!ann.id.startsWith('local-')) {
+          await firstValueFrom(this.annotationApi.deleteAnnotation(ann.id));
+        }
+        this.setAnnotationsAndBroadcast(this.annotations().filter((a) => a.id !== ann.id));
+        if (this.selectedAnnotationId() === ann.id) {
+          this.selectedAnnotationId.set(null);
+        }
+        this.unsavedPdfChanges.update((c) => Math.max(0, c - 1));
+        this.infoMessage.set(`Se deshizo: ${action.label}.`);
+        return;
+      }
+
+      if (action.kind === 'update' || action.kind === 'batch_update') {
+        const itemsToRestore = action.kind === 'update' ? [action.before] : action.beforeList;
+        let currentList = [...this.annotations()];
+        for (const before of itemsToRestore) {
+          if (before.id.startsWith('local-')) {
+            currentList = currentList.map((a) => (a.id === before.id ? before : a));
+          } else {
+            const restored = await firstValueFrom(
+              this.annotationApi.updateAnnotation(before.id, {
+                annotationType: before.annotationType,
+                colorHex: before.colorHex,
+                noteText: before.noteText,
+                selectedText: before.selectedText,
+                externalUid: before.externalUid ?? null,
+                rectsJson: before.rectsJson ?? undefined,
+                groupTitle: before.groupTitle ?? null,
+                noteFormatJson: before.noteFormatJson ?? null,
+              }),
+            );
+            currentList = currentList.map((a) => (a.id === restored.id ? restored : a));
+          }
+        }
+        this.setAnnotationsAndBroadcast(currentList);
+        this.editingAnnotationId.set(null);
+        this.unsavedPdfChanges.update((c) => Math.max(0, c - 1));
+        this.infoMessage.set(`Se deshizo: ${action.label}.`);
+        return;
+      }
+
+      if (action.kind === 'delete') {
+        this.deletedExternalUids.set(action.prevDeletedUids);
+        this.saveCurrentViewPrefs();
+        this.persistBlockMetadata(this.totalPages(), this.currentPage());
+
+        let currentList = [...this.annotations()];
+        for (const old of action.deleted) {
+          if (old.id.startsWith('local-') || this.pdfSettings.settings().storagePolicy === 'pdf_priority') {
+            currentList = this.mergeAnnotationIntoList(currentList, old);
+          } else if (old.pageNumber !== null && old.rectsJson && old.rectsJson.length > 0) {
+            const recreated = await firstValueFrom(
+              this.annotationApi.createAnnotation(this.block.id, {
+                annotationType: old.annotationType,
+                colorHex: old.colorHex,
+                pageNumber: old.pageNumber,
+                rectsJson: old.rectsJson,
+                selectedText: old.selectedText,
+                externalUid: old.externalUid ?? null,
+                noteText: old.noteText,
+                groupTitle: old.groupTitle ?? null,
+                noteFormatJson: old.noteFormatJson ?? null,
+              }),
+            );
+            currentList = this.mergeAnnotationIntoList(currentList, recreated);
+          }
+        }
+        this.setAnnotationsAndBroadcast(currentList);
+        this.unsavedPdfChanges.update((c) => Math.max(0, c - 1));
+        this.infoMessage.set(`Se deshizo: ${action.label}.`);
+      }
+    } catch {
+      this.errorMessage.set('No se pudo deshacer el último cambio.');
+    } finally {
+      this.undoBusy.set(false);
     }
   }
 
@@ -6068,6 +6427,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     sortRank: number;
   } {
     if (ann.annotationType === 'note' && ann.noteFormatJson?.kind === 'free_text') {
+      const bg = ann.noteFormatJson?.bgColorHex;
+      if (bg) {
+        const col = this.normalizeColorGroupKey(bg);
+        return {
+          key: `tc:free_text:${col.key}`,
+          label: `Texto libre ${col.adjMasc}`,
+          dotColor: col.dotColor,
+          sortRank: 41,
+        };
+      }
       return {
         key: 'tc:free_text',
         label: 'Texto libre',
