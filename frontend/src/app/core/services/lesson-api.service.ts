@@ -91,6 +91,15 @@ export class LessonApiService {
   }
 
   getYoutubeTranscript(videoId: string): Observable<YoutubeTranscriptResponse> {
+    if (!this.apiUrl) {
+      return of<YoutubeTranscriptResponse>({
+        videoId,
+        available: false,
+        language: null,
+        segments: [],
+        chapters: [],
+      });
+    }
     return this.http
       .get<YoutubeTranscriptResponse>(`${this.apiUrl}/youtube/transcript`, {
         params: { videoId },
@@ -102,6 +111,7 @@ export class LessonApiService {
             available: false,
             language: null,
             segments: [],
+            chapters: [],
           }),
         ),
       );

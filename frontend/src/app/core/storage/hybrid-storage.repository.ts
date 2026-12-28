@@ -92,6 +92,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
   }
 
   private isLocalOnly(): boolean {
+    if (!this.apiUrl) return true;
     const mode = this.syncSettings.settings().storageMode;
     return mode === 'local_only' || mode === 'google_drive';
   }

@@ -1,4 +1,5 @@
 import { Injectable, signal } from '@angular/core';
+import { environment } from '../../../environments/environment';
 import {
   PdfCloudSyncPolicy,
   StorageMode,
@@ -111,8 +112,9 @@ export class SyncSettingsService {
   }
 
   private loadInitial(): SyncUserSettings {
+    const defaultMode: StorageMode = environment.defaultStorageMode || 'cloud_sync';
     const defaults: SyncUserSettings = {
-      storageMode: 'cloud_sync',
+      storageMode: defaultMode,
       syncSelectionMode: 'auto_all',
       selectedLessonIds: [],
       pdfSyncPolicy: 'selective',
@@ -127,9 +129,11 @@ export class SyncSettingsService {
       const parsed = JSON.parse(raw) as Partial<SyncUserSettings>;
       return {
         storageMode:
-          parsed.storageMode === 'local_only' || parsed.storageMode === 'google_drive'
+          parsed.storageMode === 'local_only' ||
+          parsed.storageMode === 'google_drive' ||
+          parsed.storageMode === 'cloud_sync'
             ? parsed.storageMode
-            : 'cloud_sync',
+            : defaultMode,
         syncSelectionMode:
           parsed.syncSelectionMode === 'selective' ? 'selective' : 'auto_all',
         selectedLessonIds: Array.isArray(parsed.selectedLessonIds)
