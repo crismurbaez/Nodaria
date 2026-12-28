@@ -7,10 +7,36 @@ import {
 } from './nodaria-storage.repository';
 
 const SYNC_SETTINGS_KEY = 'nodaria_sync_settings_v1';
+const TOMBSTONES_KEY = 'nodaria_deleted_lesson_tombstones_v1';
 
 @Injectable({ providedIn: 'root' })
 export class SyncSettingsService {
   readonly settings = signal<SyncUserSettings>(this.loadInitial());
+
+  recordLessonTombstone(lessonId: string): void {
+    const map = this.getLessonTombstones();
+    map[lessonId] = new Date().toISOString();
+    this.saveLessonTombstones(map);
+  }
+
+  getLessonTombstones(): Record<string, string> {
+    try {
+      const raw = localStorage.getItem(TOMBSTONES_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveLessonTombstones(map: Record<string, string>): void {
+    try {
+      localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(map));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
 
   updateSettings(patch: Partial<SyncUserSettings>): void {
     const next: SyncUserSettings = {
@@ -92,6 +118,7 @@ export class SyncSettingsService {
       pdfSyncPolicy: 'selective',
       selectedPdfKeys: [],
       batchDelayMs: 1800,
+      googleDriveClientId: '',
     };
 
     try {
@@ -99,7 +126,10 @@ export class SyncSettingsService {
       if (!raw) return defaults;
       const parsed = JSON.parse(raw) as Partial<SyncUserSettings>;
       return {
-        storageMode: parsed.storageMode === 'local_only' ? 'local_only' : 'cloud_sync',
+        storageMode:
+          parsed.storageMode === 'local_only' || parsed.storageMode === 'google_drive'
+            ? parsed.storageMode
+            : 'cloud_sync',
         syncSelectionMode:
           parsed.syncSelectionMode === 'selective' ? 'selective' : 'auto_all',
         selectedLessonIds: Array.isArray(parsed.selectedLessonIds)
@@ -118,6 +148,10 @@ export class SyncSettingsService {
           typeof parsed.batchDelayMs === 'number' && parsed.batchDelayMs >= 300
             ? Math.min(10000, parsed.batchDelayMs)
             : defaults.batchDelayMs,
+        googleDriveClientId:
+          typeof parsed.googleDriveClientId === 'string'
+            ? parsed.googleDriveClientId.trim()
+            : '',
       };
     } catch {
       return defaults;

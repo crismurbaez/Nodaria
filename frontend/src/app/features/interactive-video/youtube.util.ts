@@ -1,4 +1,39 @@
 const YOUTUBE_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
+const DRIVE_ID_REGEX = /^[a-zA-Z0-9_-]{15,80}$/;
+
+export function extractGoogleDriveFileId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (DRIVE_ID_REGEX.test(trimmed) && !trimmed.includes('/') && !trimmed.includes('.')) {
+    return trimmed;
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  const host = parsedUrl.hostname.replace(/^www\./, '').toLowerCase();
+  if (!host.endsWith('google.com') && !host.endsWith('googleusercontent.com')) {
+    return null;
+  }
+
+  // Patterns: /file/d/<ID>/view, /file/d/<ID>/preview, /d/<ID>
+  const dMatch = /\/d\/([a-zA-Z0-9_-]{15,80})/.exec(parsedUrl.pathname);
+  if (dMatch?.[1]) {
+    return dMatch[1];
+  }
+
+  // Patterns: /open?id=<ID>, /uc?id=<ID>&export=download
+  const idParam = parsedUrl.searchParams.get('id');
+  if (idParam && DRIVE_ID_REGEX.test(idParam)) {
+    return idParam;
+  }
+
+  return null;
+}
 
 export function extractYoutubeVideoId(input: string): string | null {
   const trimmed = input.trim();

@@ -12,8 +12,16 @@ export interface RichTextContent {
 
 export interface VideoInteractiveContent {
   title?: string;
-  youtubeUrl: string;
-  youtubeVideoId: string;
+  sourceType?: 'youtube' | 'local_file' | 'google_drive';
+  youtubeUrl?: string;
+  youtubeVideoId?: string;
+  localFileKey?: string;
+  localFileName?: string;
+  localMimeType?: string;
+  driveUrl?: string;
+  driveFileId?: string;
+  driveFileName?: string;
+  drivePlayMode?: 'interactive_html5' | 'simple_embed';
 }
 
 export interface PdfDocumentContent {
@@ -364,6 +372,83 @@ export function validateBlockContent(
     };
   }
 
+  const sourceType =
+    contentJson.sourceType === 'local_file' || contentJson.sourceType === 'google_drive'
+      ? contentJson.sourceType
+      : 'youtube';
+
+  if (sourceType === 'local_file') {
+    const localFileKey = parseRequiredString(
+      contentJson.localFileKey,
+      'contentJson.localFileKey',
+      500,
+    );
+    if (localFileKey.toLowerCase().startsWith('data:')) {
+      throw new HttpError(
+        400,
+        'contentJson.localFileKey no debe contener datos base64/data URL.',
+      );
+    }
+    const localFileName = parseRequiredString(
+      contentJson.localFileName,
+      'contentJson.localFileName',
+      255,
+    );
+    const localMimeType =
+      parseOptionalNullableString(
+        contentJson.localMimeType,
+        'contentJson.localMimeType',
+        120,
+      ) ?? undefined;
+
+    return {
+      ...(title !== undefined ? { title } : {}),
+      sourceType: 'local_file',
+      localFileKey,
+      localFileName,
+      ...(localMimeType ? { localMimeType } : {}),
+    };
+  }
+
+  if (sourceType === 'google_drive') {
+    const rawDriveUrl =
+      typeof contentJson.driveUrl === 'string' ? contentJson.driveUrl.trim() : '';
+    const rawDriveId =
+      typeof contentJson.driveFileId === 'string' ? contentJson.driveFileId.trim() : '';
+
+    let driveFileId = rawDriveId;
+    if (!driveFileId && rawDriveUrl) {
+      const dMatch = /\/d\/([a-zA-Z0-9_-]{15,80})/.exec(rawDriveUrl);
+      const qMatch = /[?&]id=([a-zA-Z0-9_-]{15,80})/.exec(rawDriveUrl);
+      driveFileId = dMatch?.[1] ?? qMatch?.[1] ?? '';
+    }
+
+    if (!driveFileId || !/^[a-zA-Z0-9_-]{15,80}$/.test(driveFileId)) {
+      throw new HttpError(
+        400,
+        'contentJson requiere un driveFileId o enlace válido para videos en la nube.',
+      );
+    }
+
+    const drivePlayMode =
+      contentJson.drivePlayMode === 'simple_embed' ? 'simple_embed' : 'interactive_html5';
+    const driveFileName =
+      parseOptionalNullableString(
+        contentJson.driveFileName,
+        'contentJson.driveFileName',
+        255,
+      ) ?? undefined;
+
+    return {
+      ...(title !== undefined ? { title } : {}),
+      sourceType: 'google_drive',
+      driveFileId,
+      driveUrl: rawDriveUrl || `https://drive.google.com/file/d/${driveFileId}/view`,
+      drivePlayMode,
+      ...(driveFileName ? { driveFileName } : {}),
+    };
+  }
+
   const rawUrl =
     typeof contentJson.youtubeUrl === 'string' ? contentJson.youtubeUrl.trim() : '';
   const rawVideoId =
@@ -407,6 +492,7 @@ export function validateBlockContent(
 
   return {
     ...(title !== undefined ? { title } : {}),
+    sourceType: 'youtube',
     youtubeUrl: finalYoutubeUrl,
     youtubeVideoId: finalVideoId,
   };

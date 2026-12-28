@@ -170,14 +170,15 @@ Pulsa **`⚙ Ajustes`** en la barra superior (pestaña **`Documentos PDF`**) par
    - *Guardar en Nodaria y también poder sincronizar con el PDF* *(recomendado)*: guarda al instante y te permite consultar tus apuntes aunque no tengas el PDF abierto.
    - *Guardar anotaciones solo dentro del archivo PDF*: recuerda pulsar **Guardar en PDF** o **Exportar copia PDF** antes de cerrar; en Nodaria se guardan solo los nodos conceptuales y la última página leída.
 
-### Almacenamiento local, sincronización y respaldo portátil
-Pulsa el indicador de estado en la barra superior (por ejemplo **`Guardado`**, **`Pendiente`** o **`Solo local`**) o ve a **`⚙ Ajustes`** → pestaña **`Almacenamiento y sincronización`**:
+### Almacenamiento local, sincronización con tu nube personal, respaldo e instalación sin conexión
+Pulsa el indicador de estado en la barra superior (por ejemplo **`Nube personal`**, **`Guardado`**, **`Pendiente`** o **`Solo local`**) o ve a **`⚙ Ajustes`** → pestaña **`Almacenamiento y sincronización`**:
 - **Modo de guardado:**
-  - *Guardar en este equipo y sincronizar en segundo plano* *(recomendado)*: tus cambios se guardan al instante en este equipo para que puedas seguir estudiando incluso sin conexión y se agrupan antes de sincronizarse para evitar tráfico innecesario.
+  - *Guardar en este equipo y sincronizar con tu nube personal (Gratis · Varios dispositivos)*: tus lecciones, anotaciones, mapas de conceptos y los PDF que elijas se sincronizan dentro de una carpeta propia llamada **`Nodaria`** en tu nube personal para abrirlas desde tu PC, tablet o celular sin costos adicionales. Nodaria solo puede acceder a sus propios archivos y nunca al resto de tu nube.
+  - *Guardar en este equipo y sincronizar con el servicio de pruebas*: tus cambios se guardan al instante en este equipo para estudiar sin conexión y se agrupan antes de sincronizarse para reducir el consumo de red.
   - *Solo en este equipo (sin conexión remota)*: todo permanece únicamente en tu dispositivo sin enviar nada a internet.
 - **Qué lecciones sincronizar:** puedes elegir entre **Sincronizar todo automáticamente** o **Elegir manualmente qué lecciones sincronizar** marcando con casillas las lecciones que desees mantener sincronizadas.
-- **Documentos PDF en la nube:** te permite dejar elegida tu preferencia (*todos automáticamente*, *elegir manualmente* o *solo en este equipo*) para la próxima etapa de sincronización en la nube.
-- **Respaldo portátil:** usa **`Exportar respaldo completo`** para descargar una copia de seguridad con todas tus lecciones, anotaciones y mapas conceptuales, e **`Importar respaldo`** para cargarla en otro equipo.
+- **Documentos PDF en tu nube:** elige si deseas sincronizar **todos tus PDF automáticamente**, **elegir manualmente con casillas qué PDF sincronizar** o **mantenerlos siempre solo en este equipo**.
+- **Respaldo portátil e instalación sin conexión:** usa **`Exportar respaldo completo`** para descargar una copia de seguridad con todas tus lecciones, anotaciones y mapas conceptuales, e **`Importar respaldo`** para cargarla en otro equipo. Si tu navegador lo permite, verás el botón **`⬇ Instalar app`** (en la barra superior o en Ajustes) para instalar Nodaria como aplicación en tu escritorio, tablet o celular y usarla incluso sin conexión.
 
 ---
 
@@ -217,13 +218,19 @@ Al pulsar **`+ Nuevo concepto`**, hacer clic derecho sobre el lienzo (**`+ Crear
 
 ---
 
-## 6. Estudiar con videos interactivos (`+ Video YouTube`)
+## 6. Estudiar con videos interactivos (`+ Video`)
 
-Puedes sumar videos explicativos de YouTube, crear preguntas interactivas modificables, agregar notas y textos libres directamente sobre la imagen del video, crear conceptos con sugerencia automática de subtítulos y relacionar cualquier momento del video con tus documentos PDF.
+Puedes sumar videos explicativos desde **YouTube**, **archivos de video en tu equipo** (MP4 / WebM sin consumo de internet) o **videos guardados en tu nube personal**, crear preguntas interactivas modificables, agregar notas y textos libres directamente sobre la imagen del video, crear conceptos (con sugerencia automática de subtítulos en YouTube) y relacionar cualquier momento del video con tus documentos PDF.
 
 ### Agregar un video
-1. En la barra superior, pulsa **`+ Video YouTube`**.
-2. Escribe un título opcional, pega el enlace del video de YouTube y pulsa **`Agregar video`**.
+1. En la barra superior, pulsa **`+ Video`**.
+2. Elige el origen del video:
+   - **YouTube:** escribe un título opcional, pega el enlace del video de YouTube y pulsa **`Agregar video`**.
+   - **Video de este equipo:** elige un archivo de video local (MP4 / WebM). El archivo permanece en tu equipo sin consumos de red y admite todas las pausas interactivas, notas, textos libres y saltos por segundo (puedes usar **`Revincular video`** si lo mueves de carpeta).
+   - **Video en tu nube personal:** pega el enlace compartido de tu video y elige el modo de reproducción (puedes cambiarlo luego desde la barra superior del video):
+     - **`Modo interactivo con pausas`** *(recomendado para MP4 / WebM)*: reproduce con pausas automáticas, notas sobre el video y saltos por segundo al conectar tu nube personal.
+     - **`Modo vista simple (sin pausas)`**: compatible con cualquier formato que reproduzca tu nube, sin pausas automáticas.
+3. Pulsa **`Agregar video`**.
 
 ### Crear y editar pausas interactivas (preguntas y minuto/segundo)
 1. En la barra de estudio ubicada encima del video —junto a **`+ Nodo`**, **`+ Nota aquí`** y **`+ Texto libre aquí`**—, pulsa **`+ Pausa interactiva`** (o pulsa **`Editar`** en cualquier pausa ya creada en la lista inferior). El video se pausará automáticamente y el formulario se abrirá justo debajo de la imagen del video, de la misma forma que al crear una nota o un texto libre.

@@ -9,13 +9,18 @@ import {
   signal,
   SimpleChanges,
 } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { PdfDocumentContent } from '../../core/models/block.model';
 import {
   PdfSettingsService,
   PdfStoragePolicy,
   PdfWriteMode,
 } from '../../core/services/pdf-settings.service';
+import { PwaInstallService } from '../../core/services/pwa-install.service';
 import { WorkspaceStateService } from '../../core/services/workspace-state.service';
+import { GoogleDriveSyncService } from '../../core/storage/google-drive-sync.service';
 import { HybridStorageRepository } from '../../core/storage/hybrid-storage.repository';
+import { LocalNodariaDbService } from '../../core/storage/local-nodaria-db.service';
 import {
   NodariaBackupBundle,
   PdfCloudSyncPolicy,
@@ -26,10 +31,16 @@ import { SyncSettingsService } from '../../core/storage/sync-settings.service';
 
 export type SettingsTab = 'pdf' | 'sync';
 
+interface KnownPdfItem {
+  syncKey: string;
+  fileName: string;
+  lessonTitle: string;
+}
+
 @Component({
   selector: 'app-pdf-settings-modal',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, FormsModule],
   template: `
     <div
       class="settings-backdrop no-print"
@@ -277,15 +288,18 @@ export type SettingsTab = 'pdf' | 'sync';
                   {{ syncStatusSummary() }}
                 </span>
               </div>
-              @if (syncSettings.settings().storageMode === 'cloud_sync') {
+              @if (
+                syncSettings.settings().storageMode === 'cloud_sync' ||
+                (syncSettings.settings().storageMode === 'google_drive' && driveSync.state().connected)
+              ) {
                 <button
                   type="button"
                   class="btn btn-sm btn-primary"
-                  [disabled]="storage.syncState().status === 'syncing'"
+                  [disabled]="storage.syncState().status === 'syncing' || driveSync.state().syncing"
                   (click)="syncNow()"
                 >
                   {{
-                    storage.syncState().status === 'syncing'
+                    storage.syncState().status === 'syncing' || driveSync.state().syncing
                       ? 'Sincronizando…'
                       : 'Sincronizar ahora'
                   }}
@@ -294,8 +308,8 @@ export type SettingsTab = 'pdf' | 'sync';
             </div>
             <p>
               Nodaria guarda primero cada cambio en este equipo para que puedas estudiar sin pausas
-              ni cortes incluso si te quedas sin conexión. Más adelante podrás conectar tu propia
-              nube personal sin costo o activar el plan Plus con nube gestionada.
+              ni cortes incluso si te quedas sin conexión. Puedes usarla solo en este equipo,
+              sincronizar gratis con tu propia nube personal o en segundo plano.
             </p>
             @if (storage.syncState().lastError) {
               <p class="sync-warn-text">{{ storage.syncState().lastError }}</p>
@@ -308,6 +322,30 @@ export type SettingsTab = 'pdf' | 'sync';
             <div class="option-cards">
               <label
                 class="option-card"
+                [class.selected]="syncSettings.settings().storageMode === 'google_drive'"
+              >
+                <input
+                  type="radio"
+                  name="storageMode"
+                  [checked]="syncSettings.settings().storageMode === 'google_drive'"
+                  (change)="setStorageMode('google_drive')"
+                />
+                <div class="option-content">
+                  <div class="option-title">
+                    <strong>Guardar en este equipo y sincronizar con tu nube personal</strong>
+                    <span class="badge badge-emerald">Gratis · Varios dispositivos</span>
+                  </div>
+                  <p>
+                    Tus lecciones, anotaciones, mapas de conceptos y los PDF que elijas se guardan
+                    en una carpeta propia llamada <strong>Nodaria</strong> dentro de tu nube
+                    personal, para abrirlos en tu PC, tablet o celular sin costos adicionales.
+                    Nodaria solo puede acceder a sus propios archivos y nunca al resto de tu nube.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                class="option-card"
                 [class.selected]="syncSettings.settings().storageMode === 'cloud_sync'"
               >
                 <input
@@ -318,8 +356,8 @@ export type SettingsTab = 'pdf' | 'sync';
                 />
                 <div class="option-content">
                   <div class="option-title">
-                    <strong>Guardar en este equipo y sincronizar en segundo plano</strong>
-                    <span class="badge badge-emerald">Recomendado</span>
+                    <strong>Guardar en este equipo y sincronizar con el servicio de pruebas</strong>
+                    <span class="badge badge-primary">Recomendado en pruebas locales</span>
                   </div>
                   <p>
                     Tus cambios se guardan al instante en este equipo y se agrupan antes de
@@ -353,8 +391,100 @@ export type SettingsTab = 'pdf' | 'sync';
             </div>
           </section>
 
+          <!-- Personal Cloud Connection Panel (Google Drive BYOS) -->
+          @if (syncSettings.settings().storageMode === 'google_drive') {
+            <section class="setting-group">
+              <h3>Conexión con tu nube personal</h3>
+              <div class="drive-connect-box">
+                <div class="drive-account-row">
+                  <div>
+                    @if (driveSync.state().connected) {
+                      <strong>
+                        Conectada
+                        @if (driveSync.state().email) {
+                          ({{ driveSync.state().email }})
+                        }
+                      </strong>
+                    } @else {
+                      <strong>Cuenta sin conectar</strong>
+                      @if (driveSync.state().email) {
+                        <span class="drive-sub-note">
+                          · Última sesión: {{ driveSync.state().email }}
+                        </span>
+                      }
+                    }
+                    @if (driveSync.state().lastSummary) {
+                      <p class="drive-summary-text">{{ driveSync.state().lastSummary }}</p>
+                    }
+                    @if (driveSync.state().error) {
+                      <p class="sync-warn-text">{{ driveSync.state().error }}</p>
+                    }
+                  </div>
+
+                  <div class="drive-btn-group">
+                    @if (!driveSync.state().connected) {
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-emerald"
+                        [disabled]="driveSync.state().syncing"
+                        (click)="connectDriveAccount()"
+                      >
+                        Conectar tu nube personal
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        [disabled]="driveSync.state().syncing"
+                        (click)="syncDriveAndReload()"
+                      >
+                        {{ driveSync.state().syncing ? 'Sincronizando…' : 'Sincronizar ahora' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        (click)="disconnectDriveAccount()"
+                      >
+                        Desconectar
+                      </button>
+                    }
+                  </div>
+                </div>
+
+                <div class="drive-client-config">
+                  <button
+                    type="button"
+                    class="link-toggle-btn"
+                    (click)="showDriveClientConfig.set(!showDriveClientConfig())"
+                  >
+                    {{
+                      showDriveClientConfig()
+                        ? '▾ Ocultar clave de conexión'
+                        : '▸ Configurar clave de conexión de tu nube (para etapa de pruebas)'
+                    }}
+                  </button>
+                  @if (showDriveClientConfig() || !driveSync.getConfiguredClientId()) {
+                    <div class="drive-client-input-row">
+                      <input
+                        type="text"
+                        class="input"
+                        placeholder="Pega aquí tu clave de acceso de aplicación (Client ID)"
+                        [ngModel]="syncSettings.settings().googleDriveClientId || ''"
+                        (ngModelChange)="setDriveClientId($event)"
+                      />
+                      <span class="drive-sub-note">
+                        Solo necesitas pegarla una vez mientras Nodaria está en etapa de pruebas
+                        personales. Se guarda únicamente en este equipo.
+                      </span>
+                    </div>
+                  }
+                </div>
+              </div>
+            </section>
+          }
+
           <!-- 2. Automatic vs Selective sync -->
-          @if (syncSettings.settings().storageMode === 'cloud_sync') {
+          @if (syncSettings.settings().storageMode !== 'local_only') {
             <section class="setting-group">
               <h3>2. Qué lecciones deseas sincronizar</h3>
               <div class="option-cards">
@@ -517,12 +647,42 @@ export type SettingsTab = 'pdf' | 'sync';
                   </div>
                 </label>
               </div>
+
+              @if (syncSettings.settings().pdfSyncPolicy === 'selective') {
+                <div class="selective-lessons-box">
+                  <div class="selective-header">
+                    <span>
+                      Documentos PDF elegidos ({{ selectedPdfSyncCount() }} de
+                      {{ knownPdfs().length }})
+                    </span>
+                  </div>
+                  @if (knownPdfs().length === 0) {
+                    <p class="empty-sync-hint">
+                      Todavía no has agregado documentos PDF en tus lecciones.
+                    </p>
+                  } @else {
+                    <div class="selective-list">
+                      @for (pdf of knownPdfs(); track pdf.syncKey) {
+                        <label class="selective-row">
+                          <input
+                            type="checkbox"
+                            [checked]="isPdfSelectedForSync(pdf.syncKey)"
+                            (change)="togglePdfSync(pdf.syncKey)"
+                          />
+                          <span class="selective-title">{{ pdf.fileName }}</span>
+                          <span class="selective-sub">{{ pdf.lessonTitle }}</span>
+                        </label>
+                      }
+                    </div>
+                  }
+                </div>
+              }
             </section>
           }
 
-          <!-- 4. Portable Backup -->
+          <!-- 4. Portable Backup & Offline App Install -->
           <section class="setting-group">
-            <h3>4. Respaldo portátil de tus lecciones</h3>
+            <h3>4. Respaldo portátil e instalación sin conexión</h3>
             <div class="backup-row">
               <button
                 type="button"
@@ -541,10 +701,26 @@ export type SettingsTab = 'pdf' | 'sync';
                   hidden
                 />
               </label>
+              @if (pwaInstall.canInstall() && !pwaInstall.isStandalone()) {
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  (click)="pwaInstall.promptInstall()"
+                >
+                  ⬇ Instalar Nodaria en este dispositivo
+                </button>
+              } @else if (pwaInstall.isStandalone()) {
+                <span class="badge badge-emerald">✓ Instalada en este dispositivo</span>
+              }
             </div>
             <p class="backup-help">
               Descarga un archivo con todas tus lecciones, anotaciones y mapas de conceptos para
               guardar una copia de seguridad o llevarlos a otro dispositivo sin depender de internet.
+              @if (!pwaInstall.isStandalone() && !pwaInstall.canInstall()) {
+                También puedes instalar Nodaria como aplicación desde el menú o el ícono de
+                instalación de tu navegador para abrirla en tu escritorio o celular incluso sin
+                conexión.
+              }
             </p>
             @if (backupFeedback()) {
               <p class="backup-feedback">{{ backupFeedback() }}</p>
@@ -565,7 +741,10 @@ export class PdfSettingsModalComponent implements OnChanges {
   readonly pdfSettings = inject(PdfSettingsService);
   readonly syncSettings = inject(SyncSettingsService);
   readonly storage = inject(HybridStorageRepository);
+  readonly driveSync = inject(GoogleDriveSyncService);
+  readonly pwaInstall = inject(PwaInstallService);
   readonly workspace = inject(WorkspaceStateService);
+  private readonly localDb = inject(LocalNodariaDbService);
 
   @Input() initialTab: SettingsTab = 'pdf';
   @Output() close = new EventEmitter<void>();
@@ -573,11 +752,73 @@ export class PdfSettingsModalComponent implements OnChanges {
   readonly activeTab = signal<SettingsTab>('pdf');
   readonly backupBusy = signal(false);
   readonly backupFeedback = signal<string | null>(null);
+  readonly showDriveClientConfig = signal(false);
+  readonly knownPdfs = signal<KnownPdfItem[]>([]);
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['initialTab']) {
       this.activeTab.set(this.initialTab);
     }
+    void this.loadKnownPdfs();
+  }
+
+  private async loadKnownPdfs(): Promise<void> {
+    const lessons = await this.localDb.getAllLessons();
+    const seen = new Set<string>();
+    const out: KnownPdfItem[] = [];
+    for (const lesson of lessons) {
+      for (const block of lesson.blocks) {
+        if (block.type !== 'pdf_document') continue;
+        const c = block.contentJson as PdfDocumentContent;
+        const syncKey = c.pdfFingerprint || c.fileKey;
+        if (!syncKey || seen.has(syncKey)) continue;
+        seen.add(syncKey);
+        out.push({
+          syncKey,
+          fileName: c.title || c.fileName || 'Documento PDF',
+          lessonTitle: lesson.title,
+        });
+      }
+    }
+    this.knownPdfs.set(out);
+  }
+
+  setDriveClientId(value: string): void {
+    this.syncSettings.updateSettings({ googleDriveClientId: value.trim() });
+  }
+
+  async connectDriveAccount(): Promise<void> {
+    const ok = await this.driveSync.connect(true);
+    if (ok) {
+      await this.syncDriveAndReload();
+    }
+  }
+
+  async syncDriveAndReload(): Promise<void> {
+    const res = await this.driveSync.syncNow();
+    await this.storage.refreshPendingCount();
+    if (res.ok && res.downloadedLessons > 0) {
+      this.workspace.loadLessons();
+    }
+    await this.loadKnownPdfs();
+  }
+
+  disconnectDriveAccount(): void {
+    this.driveSync.disconnect();
+    void this.storage.refreshPendingCount();
+  }
+
+  isPdfSelectedForSync(syncKey: string): boolean {
+    return this.syncSettings.settings().selectedPdfKeys.includes(syncKey);
+  }
+
+  selectedPdfSyncCount(): number {
+    const sel = new Set(this.syncSettings.settings().selectedPdfKeys);
+    return this.knownPdfs().filter((p) => sel.has(p.syncKey)).length;
+  }
+
+  togglePdfSync(syncKey: string): void {
+    this.syncSettings.togglePdfSync(syncKey);
   }
 
   setWriteMode(mode: PdfWriteMode): void {
@@ -632,12 +873,23 @@ export class PdfSettingsModalComponent implements OnChanges {
   }
 
   syncNow(): void {
+    if (this.syncSettings.settings().storageMode === 'google_drive') {
+      void this.syncDriveAndReload();
+      return;
+    }
     void this.storage.flushPendingChanges();
   }
 
   syncStatusSummary(): string {
+    const mode = this.syncSettings.settings().storageMode;
+    if (mode === 'local_only') return 'Solo en este equipo';
+    if (mode === 'google_drive') {
+      const ds = this.driveSync.state();
+      if (ds.syncing) return 'Sincronizando con tu nube…';
+      if (ds.connected) return 'Conectado a tu nube personal';
+      return 'Nube personal sin conectar';
+    }
     const st = this.storage.syncState();
-    if (st.status === 'local_only') return 'Solo en este equipo';
     if (st.status === 'syncing') return 'Sincronizando…';
     if (st.status === 'offline') return 'Sin conexión (guardado en este equipo)';
     if (st.pendingCount > 0) return `${st.pendingCount} cambio(s) por sincronizar`;

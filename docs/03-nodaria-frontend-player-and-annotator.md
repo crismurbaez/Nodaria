@@ -188,7 +188,15 @@ export interface Lesson {
 
 ---
 
-## 4. Reproductor Interactivo de YouTube y Pausas (`youtube-player` + `checkpoint-modal`)
+## 4. Reproductor Interactivo Unificado (YouTube, Video Local y Google Drive) + Sincronización BYOS + PWA
+
+### 4.0 Fuentes Soportadas (`sourceType`) y Adaptador Unificado
+- **`youtube`** *(por defecto)*: YouTube IFrame Player API + extracción de subtítulos (`/api/youtube/transcript`) + pausas, notas, textos libres, nodos y relaciones.
+- **`local_file`** (`VideoStorageService`): videos locales (`.mp4` / `.webm`) mediante File System Access API (`FileSystemFileHandle` sin duplicar espacio) o IndexedDB con reproductor nativo HTML5 `<video controls>`, 0 tráfico de red, revinculación sin pérdida de anotaciones y las mismas pausas interactivas, notas y saltos por segundo.
+- **`google_drive`** (`GoogleDriveSyncService`): extrae `driveFileId` desde enlaces de Drive y permite alternar entre:
+  - **`interactive_html5`**: descarga autenticada vía Drive API (`drive.file`) en reproductor HTML5 `<video>` con pausas, notas, textos libres y saltos por segundo.
+  - **`simple_embed`**: `<iframe>` a `https://drive.google.com/file/d/<id>/preview` compatible con cualquier formato de video sin pausas automáticas.
+- **Sincronización gratuita multi-dispositivo (`GoogleDriveSyncService`) y PWA (`PwaInstallService`, `manifest.webmanifest`, `sw.js`):** sincronización por lección (`lesson-<id>.json`), `tombstones.json` y carpeta `/Nodaria/pdfs/` respetando la política de PDFs (`auto_all` / `selective` / `never`), más instalación offline en PC, tablet y móvil.
 
 ### 4.1 Extracción de `youtubeVideoId`
 Soporte mínimo recomendado en helper puro:

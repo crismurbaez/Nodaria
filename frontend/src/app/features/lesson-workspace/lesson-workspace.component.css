@@ -418,6 +418,34 @@
   line-height: 1.65;
 }
 
+.video-source-tabs {
+  margin-bottom: 0.65rem;
+}
+
+.drive-mode-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+
+.drive-mode-pill {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-page);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.drive-mode-pill.active {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary-soft);
+}
+
 @media (max-width: 900px) {
   .section-tile {
     flex-basis: 100% !important;

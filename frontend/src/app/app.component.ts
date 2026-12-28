@@ -5,13 +5,16 @@ import { LessonSummary } from './core/models/lesson.model';
 import { LessonApiService } from './core/services/lesson-api.service';
 import { MascotService } from './core/services/mascot.service';
 import { NodariaDialogService } from './core/services/nodaria-dialog.service';
+import { PwaInstallService } from './core/services/pwa-install.service';
 import { ThemeService } from './core/services/theme.service';
 import { WindowSyncService } from './core/services/window-sync.service';
 import {
   AddBlockMode,
   WorkspaceStateService,
 } from './core/services/workspace-state.service';
+import { GoogleDriveSyncService } from './core/storage/google-drive-sync.service';
 import { HybridStorageRepository } from './core/storage/hybrid-storage.repository';
+import { SyncSettingsService } from './core/storage/sync-settings.service';
 import { KeepInViewportDirective } from './shared/directives/keep-in-viewport.directive';
 import { MascotWidgetComponent } from './shared/mascot-widget/mascot-widget.component';
 import { NodariaDialogComponent } from './shared/nodaria-dialog/nodaria-dialog.component';
@@ -40,6 +43,9 @@ export class AppComponent {
   readonly mascotService = inject(MascotService);
   readonly workspace = inject(WorkspaceStateService);
   readonly storage = inject(HybridStorageRepository);
+  readonly syncSettings = inject(SyncSettingsService);
+  readonly driveSync = inject(GoogleDriveSyncService);
+  readonly pwaInstall = inject(PwaInstallService);
   readonly windowSync = inject(WindowSyncService);
   private readonly lessonApi = inject(LessonApiService);
   private readonly dialog = inject(NodariaDialogService);
@@ -87,8 +93,15 @@ export class AppComponent {
   }
 
   syncPillLabel(): string {
+    const mode = this.syncSettings.settings().storageMode;
     const st = this.storage.syncState();
-    if (st.status === 'local_only') return 'Solo local';
+    if (mode === 'local_only') return 'Solo local';
+    if (mode === 'google_drive') {
+      const ds = this.driveSync.state();
+      if (ds.syncing) return 'Sincronizando nube…';
+      if (ds.connected) return 'Nube personal';
+      return 'Conectar nube';
+    }
     if (st.status === 'syncing') return 'Sincronizando…';
     if (st.status === 'offline') return 'Sin conexión';
     if (st.pendingCount > 0) return `Pendiente (${st.pendingCount})`;

@@ -8,10 +8,21 @@ export interface RichTextContent {
   plainText: string;
 }
 
+export type VideoSourceType = 'youtube' | 'local_file' | 'google_drive';
+export type DriveVideoPlayMode = 'interactive_html5' | 'simple_embed';
+
 export interface VideoInteractiveContent {
   title?: string;
-  youtubeUrl: string;
-  youtubeVideoId: string;
+  sourceType?: VideoSourceType;
+  youtubeUrl?: string;
+  youtubeVideoId?: string;
+  localFileKey?: string;
+  localFileName?: string;
+  localMimeType?: string;
+  driveUrl?: string;
+  driveFileId?: string;
+  driveFileName?: string;
+  drivePlayMode?: DriveVideoPlayMode;
 }
 
 export interface PdfDocumentContent {

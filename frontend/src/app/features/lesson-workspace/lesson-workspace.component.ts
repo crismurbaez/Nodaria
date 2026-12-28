@@ -17,9 +17,11 @@ import * as pdfjsLib from 'pdfjs-dist';
 import { TextAnnotation } from '../../core/models/annotation.model';
 import {
   BlockType,
+  DriveVideoPlayMode,
   LessonBlock,
   PdfDocumentContent,
   RichTextContent,
+  VideoSourceType,
 } from '../../core/models/block.model';
 import { VideoCheckpoint } from '../../core/models/checkpoint.model';
 import { LessonApiService } from '../../core/services/lesson-api.service';
@@ -33,6 +35,7 @@ import {
 } from '../../core/services/pdf-storage.service';
 import { PdfViewPrefsService } from '../../core/services/pdf-view-prefs.service';
 import { StudyLinkService } from '../../core/services/study-link.service';
+import { VideoStorageService } from '../../core/services/video-storage.service';
 import {
   RemoteNodeDraftPayload,
   WindowSyncService,
@@ -51,7 +54,10 @@ import {
   NodeFromVideoRequest,
   YoutubePlayerComponent,
 } from '../interactive-video/youtube-player.component';
-import { extractYoutubeVideoId } from '../interactive-video/youtube.util';
+import {
+  extractGoogleDriveFileId,
+  extractYoutubeVideoId,
+} from '../interactive-video/youtube.util';
 import {
   NodeFromPdfRequest,
   PdfViewerComponent,
@@ -239,6 +245,7 @@ type LessonLayoutUndoAction =
                     [lessonId]="lesson.id"
                     (checkpointsChanged)="onBlockCheckpointsChanged(section.block!.id, $event)"
                     (annotationsChanged)="onBlockAnnotationsChanged(section.block!.id, $event)"
+                    (blockUpdated)="onBlockUpdated($event)"
                     (createNodeRequested)="onNodeRequestedFromVideo($event)"
                   />
                 } @else {
@@ -382,32 +389,154 @@ type LessonLayoutUndoAction =
           @if (workspace.addBlockMode() === 'video_interactive') {
             <form class="card add-block-card no-print" (ngSubmit)="submitVideoBlock()">
               <h3>Agregar video interactivo</h3>
-              <div class="add-block-grid">
-                <input
-                  type="text"
-                  class="input"
-                  name="videoTitle"
-                  placeholder="Título del video (opcional)"
-                  [ngModel]="newBlockTitle()"
-                  (ngModelChange)="newBlockTitle.set($event)"
-                />
-                <input
-                  type="text"
-                  class="input"
-                  name="youtubeUrl"
-                  placeholder="Pega aquí el enlace del video de YouTube *"
-                  [ngModel]="newYoutubeUrl()"
-                  (ngModelChange)="newYoutubeUrl.set($event)"
-                  required
-                />
+              <div class="control-group video-source-tabs" role="group" aria-label="Origen del video">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="newVideoSourceType() === 'youtube'"
+                  (click)="newVideoSourceType.set('youtube')"
+                >
+                  YouTube
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="newVideoSourceType() === 'local_file'"
+                  (click)="newVideoSourceType.set('local_file')"
+                >
+                  Video de este equipo
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="newVideoSourceType() === 'google_drive'"
+                  (click)="newVideoSourceType.set('google_drive')"
+                >
+                  Video en tu nube personal
+                </button>
               </div>
+
+              @if (newVideoSourceType() === 'youtube') {
+                <div class="add-block-grid">
+                  <input
+                    type="text"
+                    class="input"
+                    name="videoTitle"
+                    placeholder="Título del video (opcional)"
+                    [ngModel]="newBlockTitle()"
+                    (ngModelChange)="newBlockTitle.set($event)"
+                  />
+                  <input
+                    type="text"
+                    class="input"
+                    name="youtubeUrl"
+                    placeholder="Pega aquí el enlace del video de YouTube *"
+                    [ngModel]="newYoutubeUrl()"
+                    (ngModelChange)="newYoutubeUrl.set($event)"
+                    required
+                  />
+                </div>
+              } @else if (newVideoSourceType() === 'local_file') {
+                <p class="form-help">
+                  El archivo de video permanece en tu equipo sin consumos de red (compatible con
+                  MP4 y WebM, con pausas interactivas, notas y enlaces al PDF).
+                </p>
+                <div class="add-block-grid">
+                  <input
+                    type="text"
+                    class="input"
+                    name="localVideoTitle"
+                    placeholder="Título del video (opcional)"
+                    [ngModel]="newBlockTitle()"
+                    (ngModelChange)="newBlockTitle.set($event)"
+                  />
+                  @if (videoStorage.supportsFileSystemAccess()) {
+                    <button
+                      type="button"
+                      class="btn file-upload-label"
+                      (click)="pickLocalVideoDirect()"
+                    >
+                      {{
+                        selectedVideoFile()
+                          ? selectedVideoFile()!.name
+                          : 'Elegir archivo de video desde tu equipo…'
+                      }}
+                    </button>
+                  } @else {
+                    <label class="btn file-upload-label">
+                      {{
+                        selectedVideoFile()
+                          ? selectedVideoFile()!.name
+                          : 'Elegir archivo de video (MP4 / WebM)…'
+                      }}
+                      <input
+                        type="file"
+                        accept="video/mp4,video/webm,video/ogg,video/*"
+                        (change)="onLocalVideoFileChosen($event)"
+                        hidden
+                      />
+                    </label>
+                  }
+                </div>
+              } @else {
+                <p class="form-help">
+                  Pega el enlace compartido de tu video alojado en tu nube personal y elige cómo
+                  prefieres reproducirlo (puedes cambiar de modo cuando quieras):
+                </p>
+                <div class="add-block-grid">
+                  <input
+                    type="text"
+                    class="input"
+                    name="driveVideoTitle"
+                    placeholder="Título del video (opcional)"
+                    [ngModel]="newBlockTitle()"
+                    (ngModelChange)="newBlockTitle.set($event)"
+                  />
+                  <input
+                    type="text"
+                    class="input"
+                    name="driveVideoUrl"
+                    placeholder="Pega aquí el enlace del video en tu nube *"
+                    [ngModel]="newDriveVideoUrl()"
+                    (ngModelChange)="newDriveVideoUrl.set($event)"
+                    required
+                  />
+                </div>
+                <div class="drive-mode-choices">
+                  <label class="drive-mode-pill" [class.active]="newDrivePlayMode() === 'interactive_html5'">
+                    <input
+                      type="radio"
+                      name="drivePlayMode"
+                      [checked]="newDrivePlayMode() === 'interactive_html5'"
+                      (change)="newDrivePlayMode.set('interactive_html5')"
+                    />
+                    <span>
+                      <strong>Modo interactivo con pausas</strong> (recomendado para MP4/WebM:
+                      preguntas, notas y saltos por segundo)
+                    </span>
+                  </label>
+                  <label class="drive-mode-pill" [class.active]="newDrivePlayMode() === 'simple_embed'">
+                    <input
+                      type="radio"
+                      name="drivePlayMode"
+                      [checked]="newDrivePlayMode() === 'simple_embed'"
+                      (change)="newDrivePlayMode.set('simple_embed')"
+                    />
+                    <span>
+                      <strong>Modo vista simple (sin pausas)</strong> (compatible con cualquier
+                      formato que reproduzca tu nube)
+                    </span>
+                  </label>
+                </div>
+              }
+
               <div class="add-block-actions">
                 <button
                   type="submit"
                   class="btn btn-sm btn-primary"
-                  [disabled]="busy() || !newYoutubeUrl().trim()"
+                  [disabled]="busy() || !canSubmitVideoBlock()"
                 >
-                  Agregar video
+                  {{ busy() ? 'Agregando video…' : 'Agregar video' }}
                 </button>
                 <button
                   type="button"
@@ -778,6 +907,7 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
   readonly studyLink = inject(StudyLinkService);
   readonly windowSync = inject(WindowSyncService);
   readonly pdfStorage = inject(PdfStorageService);
+  readonly videoStorage = inject(VideoStorageService);
   readonly pdfSettings = inject(PdfSettingsService);
   private readonly interop = inject(PdfAnnotationInteropService);
   private readonly mascot = inject(MascotService);
@@ -866,7 +996,11 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
 
   readonly newBlockTitle = signal('');
   readonly selectedPdfFile = signal<File | null>(null);
+  readonly newVideoSourceType = signal<VideoSourceType>('youtube');
   readonly newYoutubeUrl = signal('');
+  readonly selectedVideoFile = signal<File | null>(null);
+  readonly newDriveVideoUrl = signal('');
+  readonly newDrivePlayMode = signal<DriveVideoPlayMode>('interactive_html5');
   readonly newPlainText = signal('');
 
   readonly pendingNodeDraft = signal<PendingConceptDraft | null>(null);
@@ -882,6 +1016,7 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
   );
 
   private selectedPdfHandle: NodariaFileSystemFileHandle | null = null;
+  private selectedVideoHandle: NodariaFileSystemFileHandle | null = null;
   private loadedLayoutLessonId: string | null = null;
   private windowSyncSub: Subscription | null = null;
   private widthResizeState: {
@@ -1605,10 +1740,126 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
     }
   }
 
-  submitVideoBlock(): void {
+  canSubmitVideoBlock(): boolean {
+    const src = this.newVideoSourceType();
+    if (src === 'local_file') return this.selectedVideoFile() !== null;
+    if (src === 'google_drive') return this.newDriveVideoUrl().trim().length > 0;
+    return this.newYoutubeUrl().trim().length > 0;
+  }
+
+  async pickLocalVideoDirect(): Promise<void> {
+    try {
+      const picked = await this.videoStorage.pickVideoWithFileSystemAccess();
+      if (!picked) return;
+      this.selectedVideoFile.set(picked.file);
+      this.selectedVideoHandle = picked.handle;
+    } catch {
+      this.workspace.errorBanner.set('No se pudo abrir el archivo de video seleccionado.');
+    }
+  }
+
+  onLocalVideoFileChosen(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    this.selectedVideoFile.set(input.files?.[0] ?? null);
+    this.selectedVideoHandle = null;
+  }
+
+  async submitVideoBlock(): Promise<void> {
     const lesson = this.workspace.activeLesson();
+    if (!lesson) return;
+
+    const src = this.newVideoSourceType();
+    const cleanTitle = this.newBlockTitle().trim();
+
+    if (src === 'local_file') {
+      const file = this.selectedVideoFile();
+      if (!file) return;
+
+      this.busy.set(true);
+      this.workspace.errorBanner.set(null);
+      try {
+        const localFileKey = this.videoStorage.buildVideoKey(file);
+        if (this.selectedVideoHandle) {
+          await this.videoStorage.saveVideoHandle(localFileKey, this.selectedVideoHandle, file);
+        } else {
+          await this.videoStorage.saveVideoBlob(localFileKey, file);
+        }
+
+        this.lessonApi
+          .createBlock(lesson.id, {
+            type: 'video_interactive',
+            contentJson: {
+              ...(cleanTitle ? { title: cleanTitle } : {}),
+              sourceType: 'local_file',
+              localFileKey,
+              localFileName: file.name,
+              localMimeType: file.type || 'video/mp4',
+            },
+          })
+          .subscribe({
+            next: (createdBlock) => {
+              this.appendBlockToActiveLesson(createdBlock);
+              this.workspace.addBlockMode.set(null);
+              this.newBlockTitle.set('');
+              this.selectedVideoFile.set(null);
+              this.selectedVideoHandle = null;
+              this.busy.set(false);
+            },
+            error: () => {
+              this.workspace.errorBanner.set('No se pudo agregar el video local a la lección.');
+              this.busy.set(false);
+            },
+          });
+      } catch {
+        this.workspace.errorBanner.set('No se pudo guardar la referencia del video local.');
+        this.busy.set(false);
+      }
+      return;
+    }
+
+    if (src === 'google_drive') {
+      const rawDrive = this.newDriveVideoUrl().trim();
+      const driveFileId = extractGoogleDriveFileId(rawDrive);
+      if (!driveFileId) {
+        this.workspace.errorBanner.set(
+          'El enlace del video en la nube no parece válido. Copia el enlace completo del archivo e intenta nuevamente.',
+        );
+        return;
+      }
+
+      this.busy.set(true);
+      this.workspace.errorBanner.set(null);
+      this.lessonApi
+        .createBlock(lesson.id, {
+          type: 'video_interactive',
+          contentJson: {
+            ...(cleanTitle ? { title: cleanTitle } : {}),
+            sourceType: 'google_drive',
+            driveFileId,
+            driveUrl: rawDrive.startsWith('http')
+              ? rawDrive
+              : `https://drive.google.com/file/d/${driveFileId}/view`,
+            drivePlayMode: this.newDrivePlayMode(),
+          },
+        })
+        .subscribe({
+          next: (createdBlock) => {
+            this.appendBlockToActiveLesson(createdBlock);
+            this.workspace.addBlockMode.set(null);
+            this.newBlockTitle.set('');
+            this.newDriveVideoUrl.set('');
+            this.busy.set(false);
+          },
+          error: () => {
+            this.workspace.errorBanner.set('No se pudo agregar el video de tu nube a la lección.');
+            this.busy.set(false);
+          },
+        });
+      return;
+    }
+
     const rawUrl = this.newYoutubeUrl().trim();
-    if (!lesson || !rawUrl) {
+    if (!rawUrl) {
       return;
     }
 
@@ -1627,7 +1878,8 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
       .createBlock(lesson.id, {
         type: 'video_interactive',
         contentJson: {
-          ...(this.newBlockTitle().trim() ? { title: this.newBlockTitle().trim() } : {}),
+          ...(cleanTitle ? { title: cleanTitle } : {}),
+          sourceType: 'youtube',
           youtubeUrl:
             rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
               ? rawUrl

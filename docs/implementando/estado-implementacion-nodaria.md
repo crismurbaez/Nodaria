@@ -42,29 +42,20 @@ Este documento registra **todo lo que ya está implementado (con fecha)** y **to
 - [x] **2026-12-22** · Reproductor interactivo de **YouTube** con pausas automáticas cada 250 ms, preguntas de opción múltiple y respuesta corta, feedback inmediato, botón **Repasar pregunta**, control sin bucles al retroceder y enlace directo si el video no permite incrustación.
 - [x] **2026-12-27** · **Barra unificada de creación en videos y edición completa de pausas interactivas:** el botón **`+ Pausa interactiva`** quedó junto a **`+ Nodo`**, **`+ Nota aquí`** y **`+ Texto libre aquí`** en la barra superior del video, abriendo su formulario en el mismo formato de tarjeta debajo del reproductor (pausando automáticamente el video y cerrando el editor anterior); además se incorporó **edición completa de preguntas y tiempos (`mm:ss`)**, **nodos conceptuales desde videos** con minuto/segundo exacto y **sugerencia automática de texto desde los subtítulos** si están disponibles, **notas y textos libres arrastrables y redimensionables directamente sobre el video** que aparecen exactamente desde su inicio y desaparecen al llegar a su fin (tanto en reproducción continua como al adelantar o retroceder manualmente la barra de tiempo en pausa tras saltar desde un enlace), **bandeja completa debajo del video** (notas, textos libres, relaciones directas y conceptos con las mismas funciones que el PDF: resumen/tarjetas, subgrupos, redimensión con scroll, selección por recuadro, clic derecho y deshacer) y **relaciones directas bidireccionales sin nodos forzados** entre PDF, Video, Nodos, Notas y Textos libres (de a uno o varios, con creación opcional de nodo/nota/texto libre, salto por prioridad **`PDF → Nodo → Video → Nota → Texto libre`** al doble clic y selección libre del destino con clic derecho).
 
-### Arquitectura Freemium (Escenario C — Opción 5) · Fase 1
+### Arquitectura Freemium (Escenario C — Opción 5) · Fase 1 y Fase 2
 - [x] **2026-12-27** · **Fase 1 — Base Local-First, Doble Motor (`NodariaStorageRepository`) y Preferencias de Sincronización:**
   - Contrato unificado `NodariaStorageRepository` para desacople total entre la interfaz y el motor de almacenamiento (preparado para motor Free Local/Drive y motor Plus Nube).
   - Base local persistente en navegador (`LocalNodariaDbService`) con caché de lecciones, grafos, preferencias y cola persistente de cambios pendientes agrupados (*coalesced batch sync*) para reducir drásticamente el tráfico de red y permitir estudio sin conexión (*offline*).
   - Selector de modo de almacenamiento (**Conectado con caché local** vs. **Solo en este equipo — $0 servidor**) y preferencias de sincronización (**Sincronizar todo automáticamente** vs. **Elegir manualmente qué lecciones y PDFs sincronizar**).
   - Respaldo portátil completo (**Exportar / Importar archivo `.nodaria.json`**) e indicador discreto de estado de guardado/sincronización en la barra superior.
+- [x] **2026-12-27** · **Fase 2 — Motor Gratuito (\$0) Multi-Dispositivo con Google Drive (BYOS) + Videos Locales y de Drive + PWA:**
+  - **Sincronización con Google Drive del usuario (`GoogleDriveSyncService`, permiso acotado `drive.file`):** inicio de sesión OAuth de Google desde el navegador sin costos de servidor (\$0), carpeta propia `/Nodaria` con sincronización independiente por lección (`lesson-<id>.json`), resolución de conflictos por fecha (`updatedAt`) + registros de borrado (`tombstones.json`), y sincronización bidireccional de PDFs en `/Nodaria/pdfs/` respetando la preferencia del usuario (**todos automáticamente**, **elegir manualmente con casillas** o **solo locales**).
+  - **Reproductor de Video Unificado (`YoutubePlayerComponent` + `VideoStorageService` + `validators.ts`):** soporte completo para **YouTube**, **videos locales del equipo** (`.mp4` / `.webm` mediante File System Access API o almacenamiento local con 0 tráfico de red y revinculación sin perder notas/pausas) y **videos alojados en Google Drive** en dos modos intercambiables: (1) **Modo interactivo con pausas** (`interactive_html5` con preguntas, notas, textos libres y saltos exactos por segundo) y (2) **Modo vista simple sin pausas** (`simple_embed` compatible con cualquier formato).
+  - **Aplicación instalable sin conexión (PWA):** manifiesto web (`manifest.webmanifest`), Service Worker offline (`sw.js`) con caché segura de activos estáticos y app shell, y `PwaInstallService` con botón **`⬇ Instalar app`** en la barra superior y en Ajustes.
 
 ---
 
 ## 2. Hoja de Ruta Pendiente (Por Implementar)
-
-### Escenario C — Opción 5 (Freemium) · Fase 2: Motor Gratuito ($0) Multi-Dispositivo + Videos Locales y de Drive
-- [ ] **Conexión con Google Drive del usuario (BYOS con permiso seguro `drive.file`):**
-  - Inicio de sesión OAuth de Google opcional para sincronizar la carpeta `/Nodaria` en el Drive del usuario (costo $0 de almacenamiento y servidor para Nodaria).
-  - Sincronización inteligente por lección (`lesson-<id>.json`) con resolución de conflictos por marca de tiempo (`updatedAt`) + registros de borrado (*tombstones*).
-  - Sincronización de PDFs con Google Drive respetando la preferencia del usuario (**todos automáticamente** vs. **elegir qué PDFs sincronizar** vs. **solo locales**).
-- [ ] **Reproductor de Video Unificado (YouTube + Local + Google Drive):**
-  - Abstracción `VideoPlayerAdapter` para soportar las mismas pausas interactivas en múltiples fuentes.
-  - Soporte de **videos locales del equipo** (`.mp4` / `.webm`) con pausas interactivas y 0 tráfico.
-  - Soporte de **videos alojados en Google Drive** en dos modos elegibles por el usuario:
-    1. **Modo interactivo con pausas** (reproductor HTML5 `<video>` conectado a Drive API con streaming por rangos para `.mp4` / `.webm`).
-    2. **Modo vista simple sin pausas** (visor integrado de Drive para cualquier formato que Drive reproduzca).
-- [ ] **Instalación como app sin conexión (PWA):** manifiesto web, íconos y caché estática para usar Nodaria cómodamente en PC, tablet y celular.
 
 ### Escenario C — Opción 5 (Freemium) · Fase 3: Nodaria Plus Rentable (Lanzamiento Posterior a Pruebas Gratuitas)
 - [ ] **Autenticación multiusuario y gestión de cuentas:** registro/inicio de sesión (correo/contraseña y Google) con aislamiento estricto de datos por usuario (`userId`) en PostgreSQL.

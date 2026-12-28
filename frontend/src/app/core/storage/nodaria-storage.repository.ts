@@ -31,7 +31,7 @@ import {
 } from '../models/lesson.model';
 import { MascotMode, UserPreference } from '../models/user-preference.model';
 
-export type StorageMode = 'cloud_sync' | 'local_only';
+export type StorageMode = 'cloud_sync' | 'google_drive' | 'local_only';
 export type SyncSelectionMode = 'auto_all' | 'selective';
 export type PdfCloudSyncPolicy = 'auto_all' | 'selective' | 'never';
 
@@ -57,6 +57,7 @@ export interface SyncUserSettings {
   pdfSyncPolicy: PdfCloudSyncPolicy;
   selectedPdfKeys: string[];
   batchDelayMs: number;
+  googleDriveClientId?: string;
 }
 
 export interface NodariaBackupBundle {

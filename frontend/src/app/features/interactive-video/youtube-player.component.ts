@@ -18,13 +18,18 @@ import {
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
+import { DomSanitizer, SafeHtml, SafeResourceUrl } from '@angular/platform-browser';
 import { firstValueFrom } from 'rxjs';
 import {
   NoteFormatConfig,
   TextAnnotation,
 } from '../../core/models/annotation.model';
-import { LessonBlock, VideoInteractiveContent } from '../../core/models/block.model';
+import {
+  DriveVideoPlayMode,
+  LessonBlock,
+  VideoInteractiveContent,
+  VideoSourceType,
+} from '../../core/models/block.model';
 import {
   CheckpointQuestionType,
   VideoCheckpoint,
@@ -35,6 +40,7 @@ import { AnnotationApiService } from '../../core/services/annotation-api.service
 import { GraphApiService } from '../../core/services/graph-api.service';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
+import { NodariaFileSystemFileHandle } from '../../core/services/pdf-storage.service';
 import {
   classifyAnnotationEndpointKind,
   CrossLinkTarget,
@@ -43,6 +49,8 @@ import {
   StudyLinkService,
   StudyRelation,
 } from '../../core/services/study-link.service';
+import { VideoStorageService } from '../../core/services/video-storage.service';
+import { GoogleDriveSyncService } from '../../core/storage/google-drive-sync.service';
 import {
   renderFormattedNoteHtml,
   stripNoteFormatting,
@@ -55,6 +63,7 @@ import {
 } from '../../shared/undo-split-button/undo-split-button.component';
 import { CheckpointModalComponent } from './checkpoint-modal.component';
 import {
+  extractGoogleDriveFileId,
   extractYoutubeVideoId,
   formatTimestamp,
   loadYouTubeIframeApi,
@@ -127,11 +136,20 @@ function parseTimeStringToSeconds(raw: string | number): number {
     <section #videoRoot class="yt-block card">
       <header class="yt-header">
         <div class="yt-title-wrap">
-          <span class="badge badge-primary">Video Interactivo</span>
-          <h3>{{ videoContent().title || 'Video de YouTube' }}</h3>
-          <span class="badge yt-time-badge" title="Minuto y segundo actual del video">
-            ⏱ {{ formatTime(currentTimeSec()) }}
-          </span>
+          <span class="badge badge-primary">{{ sourceBadgeLabel() }}</span>
+          <h3>{{ videoContent().title || defaultVideoTitle() }}</h3>
+          @if (!isDriveSimpleEmbed()) {
+            <span class="badge yt-time-badge" title="Minuto y segundo actual del video">
+              ⏱ {{ formatTime(currentTimeSec()) }}
+            </span>
+          } @else {
+            <span
+              class="badge"
+              title="En vista simple las pausas automáticas no están activas; cambia a Modo interactivo para usarlas"
+            >
+              Vista simple (sin pausas)
+            </span>
+          }
           @if (transcriptSegments().length > 0) {
             <span
               class="badge badge-emerald"
@@ -142,6 +160,38 @@ function parseTimeStringToSeconds(raw: string | number): number {
           }
         </div>
         <div class="yt-header-actions no-print">
+          @if (videoSourceType() === 'google_drive') {
+            <div class="control-group" role="group" aria-label="Modo de reproducción">
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="!isDriveSimpleEmbed()"
+                (click)="switchDrivePlayMode('interactive_html5')"
+                title="Reproduce con pausas interactivas, notas y textos libres sobre el video (para archivos MP4 o WebM)"
+              >
+                Interactivo (pausas)
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="isDriveSimpleEmbed()"
+                (click)="switchDrivePlayMode('simple_embed')"
+                title="Reproduce en visor simple compatible con cualquier formato (sin pausas automáticas)"
+              >
+                Vista simple
+              </button>
+            </div>
+          }
+          @if (videoSourceType() === 'local_file') {
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="relinkLocalVideo()"
+              title="Elegir nuevamente el archivo de video en tu equipo sin perder tus pausas ni notas"
+            >
+              Revincular video
+            </button>
+          }
           <app-undo-split-button
             [items]="undoDisplayItems()"
             [busy]="undoBusy()"
@@ -150,14 +200,16 @@ function parseTimeStringToSeconds(raw: string | number): number {
             (undoItem)="undoVideoActionAt($event)"
             (undoAll)="undoAllVideoActions()"
           />
-          <a
-            class="yt-external-link"
-            [href]="watchUrl()"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Abrir en YouTube ↗
-          </a>
+          @if (videoSourceType() !== 'local_file' && watchUrl()) {
+            <a
+              class="yt-external-link"
+              [href]="watchUrl()"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {{ videoSourceType() === 'google_drive' ? 'Abrir en la nube ↗' : 'Abrir en YouTube ↗' }}
+            </a>
+          }
         </div>
       </header>
 
@@ -223,28 +275,132 @@ function parseTimeStringToSeconds(raw: string | number): number {
 
       <!-- Print fallback reference card -->
       <div class="print-video-card">
-        <strong>Video: {{ videoContent().title || 'Video de YouTube' }}</strong>
-        <p>URL: {{ watchUrl() }}</p>
+        <strong>Video: {{ videoContent().title || defaultVideoTitle() }}</strong>
+        @if (watchUrl()) {
+          <p>Enlace: {{ watchUrl() }}</p>
+        } @else if (videoContent().localFileName) {
+          <p>Archivo local: {{ videoContent().localFileName }}</p>
+        }
       </div>
 
       <!-- Video Stage + Interactive Draggable/Resizable Overlays -->
       <div class="yt-stage no-print">
-        @if (playerError()) {
+        @if (loadingVideoMedia()) {
+          <div class="yt-error-card">
+            <h4>Preparando video…</h4>
+            <p>Cargando el video para reproducirlo en modo interactivo con tus pausas y notas.</p>
+          </div>
+        } @else if (localVideoNeedsPermission()) {
+          <div class="yt-error-card">
+            <h4>Confirmar acceso al video local</h4>
+            <p>
+              El archivo <strong>{{ videoContent().localFileName || 'de video' }}</strong>
+              permanece en tu equipo sin duplicar espacio. Confirma con un clic para abrirlo.
+            </p>
+            <div class="yt-card-btn-row">
+              <button type="button" class="btn btn-primary" (click)="authorizePendingLocalVideo()">
+                Autorizar y abrir video
+              </button>
+              <button type="button" class="btn" (click)="relinkLocalVideo()">
+                Elegir otro archivo…
+              </button>
+            </div>
+          </div>
+        } @else if (localVideoMissing()) {
+          <div class="yt-error-card">
+            <h4>Video local no encontrado en este dispositivo</h4>
+            <p>
+              Selecciona nuevamente el archivo
+              <strong>{{ videoContent().localFileName || 'de video' }}</strong> en tu equipo para
+              continuar estudiando con todas tus pausas, notas y nodos intactos.
+            </p>
+            <button type="button" class="btn btn-primary" (click)="relinkLocalVideo()">
+              Elegir archivo de video…
+            </button>
+          </div>
+        } @else if (driveNeedsAuth()) {
+          <div class="yt-error-card">
+            <h4>Conecta tu nube personal para usar pausas interactivas</h4>
+            <p>
+              Para reproducir este video con pausas automáticas, notas y saltos exactos por
+              minuto y segundo, inicia sesión en tu nube personal. También puedes verlo en vista
+              simple sin pausas.
+            </p>
+            <div class="yt-card-btn-row">
+              <button type="button" class="btn btn-primary" (click)="connectDriveAndLoadVideo()">
+                Conectar tu nube personal
+              </button>
+              <button
+                type="button"
+                class="btn"
+                (click)="switchDrivePlayMode('simple_embed')"
+              >
+                Usar vista simple (sin pausas)
+              </button>
+            </div>
+          </div>
+        } @else if (playerError()) {
           <div class="yt-error-card">
             <h4>No se pudo reproducir el video integrado</h4>
             <p>{{ playerError() }}</p>
-            <a
-              class="btn btn-primary"
-              [href]="watchUrl()"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Ver directamente en YouTube ↗
-            </a>
+            <div class="yt-card-btn-row">
+              @if (videoSourceType() === 'google_drive' && !isDriveSimpleEmbed()) {
+                <button
+                  type="button"
+                  class="btn btn-emerald"
+                  (click)="switchDrivePlayMode('simple_embed')"
+                >
+                  Probar en vista simple
+                </button>
+              }
+              @if (videoSourceType() === 'local_file') {
+                <button type="button" class="btn btn-primary" (click)="relinkLocalVideo()">
+                  Elegir archivo de video…
+                </button>
+              } @else if (watchUrl()) {
+                <a
+                  class="btn btn-primary"
+                  [href]="watchUrl()"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {{
+                    videoSourceType() === 'google_drive'
+                      ? 'Abrir en tu nube ↗'
+                      : 'Ver directamente en YouTube ↗'
+                  }}
+                </a>
+              }
+            </div>
           </div>
         } @else {
           <div #videoStage class="yt-aspect">
-            <div #ytContainer class="yt-iframe-host"></div>
+            @if (isHtml5VideoMode()) {
+              <video
+                #html5Video
+                class="yt-html5-video"
+                controls
+                playsinline
+                [src]="html5VideoUrl()"
+                (loadedmetadata)="onHtml5VideoReady()"
+                (play)="onHtml5VideoPlay()"
+                (pause)="onHtml5VideoPause()"
+                (ended)="onHtml5VideoPause()"
+                (seeked)="onHtml5VideoSeeked()"
+                (timeupdate)="onHtml5VideoTimeUpdate()"
+                (error)="onHtml5VideoError()"
+              ></video>
+            } @else if (isDriveSimpleEmbed() && driveEmbedSafeUrl()) {
+              <iframe
+                class="yt-drive-iframe"
+                [src]="driveEmbedSafeUrl()!"
+                allow="autoplay; fullscreen"
+                allowfullscreen
+                title="Reproductor de video en vista simple"
+              ></iframe>
+            } @else {
+              <div #ytContainer class="yt-iframe-host"></div>
+            }
 
             <!-- Interactive Overlays Layer (Draggable & Resizable Notes & Free Texts!) -->
             <div class="yt-overlay-layer">
@@ -1486,6 +1642,8 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   private readonly annotationApi = inject(AnnotationApiService);
   private readonly graphApi = inject(GraphApiService);
   private readonly dialog = inject(NodariaDialogService);
+  private readonly videoStorage = inject(VideoStorageService);
+  readonly driveSync = inject(GoogleDriveSyncService);
   readonly studyLink = inject(StudyLinkService);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly ngZone = inject(NgZone);
@@ -1494,11 +1652,13 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   @Input({ required: true }) lessonId!: string;
   @Output() checkpointsChanged = new EventEmitter<VideoCheckpoint[]>();
   @Output() annotationsChanged = new EventEmitter<TextAnnotation[]>();
+  @Output() blockUpdated = new EventEmitter<LessonBlock>();
   @Output() createNodeRequested = new EventEmitter<NodeFromVideoRequest>();
 
   @ViewChild('videoRoot') videoRootRef?: ElementRef<HTMLElement>;
   @ViewChild('videoStage') videoStageRef?: ElementRef<HTMLDivElement>;
   @ViewChild('ytContainer') ytContainerRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('html5Video') html5VideoRef?: ElementRef<HTMLVideoElement>;
   @ViewChild('trayScrollBody') trayScrollBodyRef?: ElementRef<HTMLDivElement>;
   @ViewChild('checkpointComposerForm') checkpointComposerRef?: ElementRef<HTMLFormElement>;
 
@@ -1524,6 +1684,14 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   readonly activeCheckpoint = signal<VideoCheckpoint | null>(null);
   readonly isReviewModal = signal(false);
   readonly infoMessage = signal<string | null>(null);
+  readonly loadingVideoMedia = signal(false);
+  readonly html5VideoUrl = signal<string | null>(null);
+  readonly localVideoNeedsPermission = signal(false);
+  readonly localVideoMissing = signal(false);
+  readonly driveNeedsAuth = signal(false);
+  private pendingLocalVideoHandle: NodariaFileSystemFileHandle | null = null;
+  private activeObjectUrl: string | null = null;
+  private mountedSourceSignature: string | null = null;
 
   // Checkpoint create/edit state
   readonly showCreator = signal(false);
@@ -1743,8 +1911,62 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     return this.getSubtitleAround(sec);
   });
 
+  readonly videoSourceType = computed<VideoSourceType>(() => {
+    const c = this.videoContent();
+    if (c.sourceType === 'local_file' || c.sourceType === 'google_drive') {
+      return c.sourceType;
+    }
+    return 'youtube';
+  });
+
+  readonly isDriveSimpleEmbed = computed(
+    () =>
+      this.videoSourceType() === 'google_drive' &&
+      this.videoContent().drivePlayMode === 'simple_embed',
+  );
+
+  readonly isHtml5VideoMode = computed(
+    () =>
+      this.videoSourceType() === 'local_file' ||
+      (this.videoSourceType() === 'google_drive' && !this.isDriveSimpleEmbed()),
+  );
+
+  readonly sourceBadgeLabel = computed(() => {
+    const src = this.videoSourceType();
+    if (src === 'local_file') return 'Video local';
+    if (src === 'google_drive') return 'Video en tu nube';
+    return 'Video YouTube';
+  });
+
+  readonly defaultVideoTitle = computed(() => {
+    const c = this.videoContent();
+    if (this.videoSourceType() === 'local_file') {
+      return c.localFileName || 'Video local';
+    }
+    if (this.videoSourceType() === 'google_drive') {
+      return c.driveFileName || 'Video en tu nube personal';
+    }
+    return 'Video de YouTube';
+  });
+
+  readonly driveEmbedSafeUrl = computed<SafeResourceUrl | null>(() => {
+    if (!this.isDriveSimpleEmbed()) return null;
+    const c = this.videoContent();
+    const id = c.driveFileId || extractGoogleDriveFileId(c.driveUrl || '');
+    if (!id) return null;
+    return this.sanitizer.bypassSecurityTrustResourceUrl(
+      `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview`,
+    );
+  });
+
   readonly watchUrl = computed(() => {
     const content = this.videoContent();
+    const src = this.videoSourceType();
+    if (src === 'local_file') return '';
+    if (src === 'google_drive') {
+      const id = content.driveFileId || extractGoogleDriveFileId(content.driveUrl || '');
+      return id ? `https://drive.google.com/file/d/${id}/view` : content.driveUrl || '';
+    }
     const id =
       content.youtubeVideoId || extractYoutubeVideoId(content.youtubeUrl || '') || '';
     return id ? `https://www.youtube.com/watch?v=${id}` : content.youtubeUrl || 'https://www.youtube.com';
@@ -2121,11 +2343,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   // --- Video Concept Nodes & Cross-Links ---
   createNodeAtCurrentTime(): void {
     const sec = this.getLiveCurrentSec();
-    try {
-      this.player?.pauseVideo();
-    } catch {
-      // Ignore
-    }
+    this.pauseActiveVideo();
     const sub = this.getSubtitleAround(sec);
     const label = sub
       ? sub.slice(0, 68)
@@ -2249,11 +2467,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       this.cancelCheckpointForm();
     }
     const sec = this.getLiveCurrentSec();
-    try {
-      this.player?.pauseVideo();
-    } catch {
-      // Ignore
-    }
+    this.pauseActiveVideo();
     this.composerKind.set(kind);
     this.composerStartText.set(formatTimestamp(sec));
     this.composerEndText.set(formatTimestamp(sec + 10));
@@ -3111,11 +3325,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     }
     this.composerKind.set(null);
     const sec = this.getLiveCurrentSec();
-    try {
-      this.player?.pauseVideo();
-    } catch {
-      // Ignore
-    }
+    this.pauseActiveVideo();
     this.editingCheckpointId.set(null);
     this.newTimestampText.set(formatTimestamp(sec));
     this.newQuestionType.set('multiple_choice');
@@ -3136,11 +3346,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   startEditCheckpoint(cp: VideoCheckpoint): void {
     this.composerKind.set(null);
-    try {
-      this.player?.pauseVideo();
-    } catch {
-      // Ignore
-    }
+    this.pauseActiveVideo();
     this.editingCheckpointId.set(cp.id);
     this.newTimestampText.set(formatTimestamp(cp.timestampSec));
     this.newQuestionType.set(cp.questionType);
@@ -3472,14 +3678,10 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     }
   }
 
-  // --- Playback & YouTube IFrame API ---
+  // --- Playback & Unified Video Player Adapter (YouTube / Local File / Google Drive) ---
   openReviewModal(cp: VideoCheckpoint): void {
     this.isPlaying.set(false);
-    try {
-      this.player?.pauseVideo();
-    } catch {
-      // Ignore
-    }
+    this.pauseActiveVideo();
     this.isReviewModal.set(true);
     this.activeCheckpoint.set(cp);
   }
@@ -3489,16 +3691,36 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     this.resolvedVersion.update((v) => v + 1);
     this.activeCheckpoint.set(null);
     this.isReviewModal.set(false);
-    try {
-      this.player?.playVideo();
-    } catch {
-      // Ignore
-    }
+    this.playActiveVideo();
   }
 
   onCloseReview(): void {
     this.activeCheckpoint.set(null);
     this.isReviewModal.set(false);
+  }
+
+  private playActiveVideo(): void {
+    try {
+      if (this.isHtml5VideoMode()) {
+        void this.html5VideoRef?.nativeElement.play();
+      } else {
+        this.player?.playVideo();
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  private pauseActiveVideo(): void {
+    try {
+      if (this.isHtml5VideoMode()) {
+        this.html5VideoRef?.nativeElement.pause();
+      } else {
+        this.player?.pauseVideo();
+      }
+    } catch {
+      // Ignore
+    }
   }
 
   seekToSecond(seconds: number): void {
@@ -3507,6 +3729,24 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     this.currentTimeExact.set(safe);
     this.currentTimeSec.set(safe);
     this.studyLink.reportVideoTime(this.block.id, safe);
+
+    if (this.isHtml5VideoMode()) {
+      const vid = this.html5VideoRef?.nativeElement;
+      if (!vid || !this.playerReady()) {
+        this.pendingSeekOnReady = safe;
+        return;
+      }
+      try {
+        vid.currentTime = safe;
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+
+    if (this.isDriveSimpleEmbed()) {
+      return;
+    }
 
     if (!this.player || !this.playerReady()) {
       this.pendingSeekOnReady = safe;
@@ -3524,7 +3764,17 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   private getLiveCurrentSec(): number {
     try {
-      if (this.player) {
+      if (this.isHtml5VideoMode()) {
+        const vid = this.html5VideoRef?.nativeElement;
+        if (vid && Number.isFinite(vid.currentTime)) {
+          const exact = Math.max(0, vid.currentTime);
+          const sec = Math.floor(exact);
+          this.currentTimeExact.set(exact);
+          this.currentTimeSec.set(sec);
+          this.studyLink.reportVideoTime(this.block.id, sec);
+          return sec;
+        }
+      } else if (this.player) {
         const exact = Math.max(0, this.player.getCurrentTime());
         const sec = Math.floor(exact);
         this.currentTimeExact.set(exact);
@@ -3536,6 +3786,162 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       // Ignore
     }
     return this.currentTimeSec();
+  }
+
+  // --- HTML5 Video Event Handlers (Local File & Drive Interactive Mode) ---
+  onHtml5VideoReady(): void {
+    this.playerReady.set(true);
+    if (this.pendingSeekOnReady !== null) {
+      const target = this.pendingSeekOnReady;
+      this.pendingSeekOnReady = null;
+      this.seekToSecond(target);
+    }
+    this.startPolling();
+  }
+
+  onHtml5VideoPlay(): void {
+    this.isPlaying.set(true);
+    this.syncLiveTimeFromPlayer();
+    this.startPolling();
+  }
+
+  onHtml5VideoPause(): void {
+    this.isPlaying.set(false);
+    this.syncLiveTimeFromPlayer();
+  }
+
+  onHtml5VideoSeeked(): void {
+    this.syncLiveTimeFromPlayer();
+  }
+
+  onHtml5VideoTimeUpdate(): void {
+    this.syncLiveTimeFromPlayer();
+  }
+
+  onHtml5VideoError(): void {
+    this.isPlaying.set(false);
+    this.playerError.set(
+      this.videoSourceType() === 'google_drive'
+        ? 'Tu navegador no pudo reproducir este formato en modo interactivo. Cambia a «Vista simple» para verlo sin pausas.'
+        : 'Tu navegador no pudo reproducir este archivo de video. Asegúrate de que sea un formato compatible como MP4 o WebM.',
+    );
+  }
+
+  async authorizePendingLocalVideo(): Promise<void> {
+    if (!this.pendingLocalVideoHandle) {
+      await this.relinkLocalVideo();
+      return;
+    }
+    try {
+      const file = await this.videoStorage.requestHandlePermissionAndRead(
+        this.pendingLocalVideoHandle,
+      );
+      if (!file) return;
+      this.pendingLocalVideoHandle = null;
+      this.localVideoNeedsPermission.set(false);
+      this.setHtml5BlobSource(file);
+    } catch {
+      this.playerError.set('No se pudo abrir el archivo de video seleccionado.');
+    }
+  }
+
+  async relinkLocalVideo(): Promise<void> {
+    try {
+      let file: File | null = null;
+      let handle: NodariaFileSystemFileHandle | null = null;
+
+      if (this.videoStorage.supportsFileSystemAccess()) {
+        const picked = await this.videoStorage.pickVideoWithFileSystemAccess();
+        if (!picked) return;
+        file = picked.file;
+        handle = picked.handle;
+      } else {
+        file = await this.pickVideoViaFileInput();
+        if (!file) return;
+      }
+
+      const content = this.videoContent();
+      const key = content.localFileKey || this.videoStorage.buildVideoKey(file);
+      if (handle) {
+        await this.videoStorage.saveVideoHandle(key, handle, file);
+      } else {
+        await this.videoStorage.saveVideoBlob(key, file);
+      }
+
+      this.localVideoMissing.set(false);
+      this.localVideoNeedsPermission.set(false);
+      this.playerError.set(null);
+      this.setHtml5BlobSource(file);
+
+      if (key !== content.localFileKey || file.name !== content.localFileName) {
+        const nextContent: VideoInteractiveContent = {
+          ...content,
+          sourceType: 'local_file',
+          localFileKey: key,
+          localFileName: file.name,
+          localMimeType: file.type || 'video/mp4',
+        };
+        this.lessonApi.updateBlock(this.block.id, { contentJson: nextContent }).subscribe({
+          next: (saved) => this.blockUpdated.emit(saved),
+        });
+      }
+    } catch {
+      this.playerError.set('No se pudo vincular el archivo de video seleccionado.');
+    }
+  }
+
+  async connectDriveAndLoadVideo(): Promise<void> {
+    const ok = await this.driveSync.connect(true);
+    if (!ok) {
+      this.playerError.set(
+        this.driveSync.state().error ||
+          'No se pudo conectar tu nube personal. Configura el acceso en Ajustes → Almacenamiento y sincronización o usa «Vista simple».',
+      );
+      return;
+    }
+    this.driveNeedsAuth.set(false);
+    this.mountedSourceSignature = null;
+    await this.initPlayerIfNeeded();
+  }
+
+  switchDrivePlayMode(mode: DriveVideoPlayMode): void {
+    const content = this.videoContent();
+    if (content.drivePlayMode === mode) return;
+    const nextContent: VideoInteractiveContent = {
+      ...content,
+      sourceType: 'google_drive',
+      drivePlayMode: mode,
+    };
+    this.block = { ...this.block, contentJson: nextContent };
+    this.lessonApi.updateBlock(this.block.id, { contentJson: nextContent }).subscribe({
+      next: (saved) => this.blockUpdated.emit(saved),
+    });
+    this.mountedSourceSignature = null;
+    void this.initPlayerIfNeeded();
+  }
+
+  private pickVideoViaFileInput(): Promise<File | null> {
+    return new Promise<File | null>((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'video/mp4,video/webm,video/ogg,video/*';
+      input.onchange = () => resolve(input.files?.[0] ?? null);
+      input.click();
+    });
+  }
+
+  private setHtml5BlobSource(blob: Blob): void {
+    this.revokeActiveObjectUrl();
+    this.activeObjectUrl = URL.createObjectURL(blob);
+    this.html5VideoUrl.set(this.activeObjectUrl);
+  }
+
+  private revokeActiveObjectUrl(): void {
+    if (this.activeObjectUrl) {
+      URL.revokeObjectURL(this.activeObjectUrl);
+      this.activeObjectUrl = null;
+    }
+    this.html5VideoUrl.set(null);
   }
 
   private setAnnotationsAndBroadcast(nextList: TextAnnotation[]): void {
@@ -3552,6 +3958,80 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   private async initPlayerIfNeeded(): Promise<void> {
     const content = this.videoContent();
+    const src = this.videoSourceType();
+    const signature =
+      src === 'local_file'
+        ? `local:${content.localFileKey ?? ''}`
+        : src === 'google_drive'
+          ? `drive:${content.driveFileId ?? content.driveUrl ?? ''}:${content.drivePlayMode ?? 'interactive_html5'}`
+          : `yt:${content.youtubeVideoId ?? content.youtubeUrl ?? ''}`;
+
+    if (this.mountedSourceSignature === signature) {
+      return;
+    }
+
+    this.destroyPlayer();
+    this.mountedSourceSignature = signature;
+    this.playerError.set(null);
+    this.playerReady.set(false);
+    this.localVideoNeedsPermission.set(false);
+    this.localVideoMissing.set(false);
+    this.driveNeedsAuth.set(false);
+    this.loadingVideoMedia.set(false);
+
+    // 1. Local video file (.mp4 / .webm) — 0 server traffic!
+    if (src === 'local_file') {
+      const key = content.localFileKey;
+      if (!key) {
+        this.localVideoMissing.set(true);
+        return;
+      }
+      this.loadingVideoMedia.set(true);
+      const resolved = await this.videoStorage.resolveLocalVideo(key);
+      this.loadingVideoMedia.set(false);
+      if (resolved.status === 'ready') {
+        this.setHtml5BlobSource(resolved.file);
+      } else if (resolved.status === 'needs_permission') {
+        this.pendingLocalVideoHandle = resolved.handle;
+        this.localVideoNeedsPermission.set(true);
+      } else {
+        this.localVideoMissing.set(true);
+      }
+      return;
+    }
+
+    // 2. Google Drive video (Mode A: interactive HTML5 with pauses | Mode B: simple embed preview)
+    if (src === 'google_drive') {
+      const driveId = content.driveFileId || extractGoogleDriveFileId(content.driveUrl || '');
+      if (!driveId) {
+        this.playerError.set('El enlace del video en la nube no es válido.');
+        return;
+      }
+
+      if (content.drivePlayMode === 'simple_embed') {
+        this.playerReady.set(true);
+        return;
+      }
+
+      this.loadingVideoMedia.set(true);
+      const res = await this.driveSync.fetchDriveVideoBlobUrl(driveId);
+      this.loadingVideoMedia.set(false);
+      if (res.ok && res.objectUrl) {
+        this.revokeActiveObjectUrl();
+        this.activeObjectUrl = res.objectUrl;
+        this.html5VideoUrl.set(res.objectUrl);
+      } else if (res.needsAuth) {
+        this.driveNeedsAuth.set(true);
+      } else {
+        this.playerError.set(
+          res.error ||
+            'No se pudo abrir el video en modo interactivo. Prueba cambiar a «Vista simple».',
+        );
+      }
+      return;
+    }
+
+    // 3. YouTube video (IFrame Player API)
     const videoId =
       content.youtubeVideoId || extractYoutubeVideoId(content.youtubeUrl || '') || null;
 
@@ -3560,13 +4040,6 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       return;
     }
 
-    if (this.mountedVideoId === videoId && this.player) {
-      return;
-    }
-
-    this.destroyPlayer();
-    this.playerError.set(null);
-    this.playerReady.set(false);
     this.loadTranscript(videoId);
 
     try {
@@ -3626,13 +4099,21 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   }
 
   private syncLiveTimeFromPlayer(): number {
-    if (!this.player) return this.currentTimeSec();
-    let exact: number;
-    try {
-      exact = Math.max(0, this.player.getCurrentTime());
-    } catch {
-      return this.currentTimeSec();
+    let exact: number | null = null;
+    if (this.isHtml5VideoMode()) {
+      const vid = this.html5VideoRef?.nativeElement;
+      if (vid && Number.isFinite(vid.currentTime)) {
+        exact = Math.max(0, vid.currentTime);
+      }
+    } else if (this.player) {
+      try {
+        exact = Math.max(0, this.player.getCurrentTime());
+      } catch {
+        return this.currentTimeSec();
+      }
     }
+
+    if (exact === null) return this.currentTimeSec();
 
     // While YouTube is finishing a programmatic seek, avoid briefly snapping back to the pre-seek second
     if (this.pendingSeekTarget) {
@@ -3661,7 +4142,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     if (this.pollTimer) return;
 
     this.pollTimer = setInterval(() => {
-      if (!this.player) return;
+      if (!this.isHtml5VideoMode() && !this.player) return;
       const currentSec = this.syncLiveTimeFromPlayer();
 
       if (!this.isPlaying() || this.activeCheckpoint()) return;
@@ -3674,7 +4155,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       );
 
       if (due) {
-        this.player.pauseVideo();
+        this.pauseActiveVideo();
         this.isPlaying.set(false);
         this.isReviewModal.set(false);
         this.activeCheckpoint.set(due);
@@ -3693,6 +4174,8 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     this.stopPolling();
     this.pendingSeekTarget = null;
     this.pendingSeekOnReady = null;
+    this.pendingLocalVideoHandle = null;
+    this.revokeActiveObjectUrl();
     if (this.player) {
       try {
         this.player.destroy();
@@ -3702,6 +4185,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       this.player = null;
     }
     this.mountedVideoId = null;
+    this.mountedSourceSignature = null;
   }
 
   private mapYoutubeError(code: number): string {

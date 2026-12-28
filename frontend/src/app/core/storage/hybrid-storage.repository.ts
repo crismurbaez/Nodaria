@@ -38,6 +38,7 @@ import {
   UpdateLessonPayload,
 } from '../models/lesson.model';
 import { MascotMode, UserPreference } from '../models/user-preference.model';
+import { GoogleDriveSyncService } from './google-drive-sync.service';
 import { LocalNodariaDbService, OutboxEntry } from './local-nodaria-db.service';
 import {
   NodariaBackupBundle,
@@ -59,6 +60,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
   private readonly http = inject(HttpClient);
   private readonly localDb = inject(LocalNodariaDbService);
   private readonly syncSettings = inject(SyncSettingsService);
+  private readonly driveSync = inject(GoogleDriveSyncService);
   private readonly apiUrl = environment.apiUrl;
 
   readonly syncState = signal<SyncState>({
@@ -90,7 +92,12 @@ export class HybridStorageRepository implements NodariaStorageRepository {
   }
 
   private isLocalOnly(): boolean {
-    return this.syncSettings.settings().storageMode === 'local_only';
+    const mode = this.syncSettings.settings().storageMode;
+    return mode === 'local_only' || mode === 'google_drive';
+  }
+
+  private isGoogleDriveMode(): boolean {
+    return this.syncSettings.settings().storageMode === 'google_drive';
   }
 
   private makeLocalId(prefix: string): string {
@@ -105,6 +112,26 @@ export class HybridStorageRepository implements NodariaStorageRepository {
   async refreshPendingCount(): Promise<void> {
     const outbox = await this.localDb.getAllOutbox();
     const mode = this.syncSettings.settings().storageMode;
+    if (mode === 'google_drive') {
+      const ds = this.driveSync.state();
+      this.syncState.update((cur) => ({
+        ...cur,
+        pendingCount: 0,
+        lastSyncedAt: ds.lastSyncedAt ?? cur.lastSyncedAt,
+        lastError: ds.error,
+        status: ds.syncing
+          ? 'syncing'
+          : typeof navigator !== 'undefined' && !navigator.onLine
+            ? 'offline'
+            : ds.error
+              ? 'error'
+              : ds.connected
+                ? 'idle'
+                : 'pending',
+      }));
+      return;
+    }
+
     this.syncState.update((cur) => ({
       ...cur,
       pendingCount: outbox.length,
@@ -122,6 +149,18 @@ export class HybridStorageRepository implements NodariaStorageRepository {
   }
 
   scheduleFlush(): void {
+    if (this.isGoogleDriveMode()) {
+      if (!this.driveSync.hasValidToken()) {
+        void this.refreshPendingCount();
+        return;
+      }
+      if (this.flushTimer) clearTimeout(this.flushTimer);
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null;
+        void this.flushPendingChanges();
+      }, 6000);
+      return;
+    }
     if (this.isLocalOnly()) {
       void this.refreshPendingCount();
       return;
@@ -137,6 +176,19 @@ export class HybridStorageRepository implements NodariaStorageRepository {
   }
 
   async flushPendingChanges(): Promise<void> {
+    if (this.isGoogleDriveMode()) {
+      if (this.flushing) return;
+      this.flushing = true;
+      this.syncState.update((s) => ({ ...s, status: 'syncing', lastError: null }));
+      try {
+        await this.driveSync.syncNow();
+      } finally {
+        this.flushing = false;
+        await this.refreshPendingCount();
+      }
+      return;
+    }
+
     if (this.flushing || this.isLocalOnly()) {
       await this.refreshPendingCount();
       return;
@@ -414,8 +466,14 @@ export class HybridStorageRepository implements NodariaStorageRepository {
   }
 
   private async deleteLessonAsync(id: string): Promise<void> {
+    this.syncSettings.recordLessonTombstone(id);
     await this.localDb.deleteLesson(id);
     await this.localDb.clearOutboxForLesson(id);
+    if (this.isGoogleDriveMode()) {
+      this.scheduleFlush();
+      await this.refreshPendingCount();
+      return;
+    }
     if (this.isLocalOnly() || this.isLocalId(id) || !this.syncSettings.shouldSyncLesson(id)) {
       await this.refreshPendingCount();
       return;
