@@ -11,6 +11,13 @@ export interface RichTextContent {
 export type VideoSourceType = 'youtube' | 'local_file' | 'google_drive';
 export type DriveVideoPlayMode = 'interactive_html5' | 'simple_embed';
 
+export interface VideoChapterItem {
+  id: string;
+  title: string;
+  startSec: number;
+  source?: 'youtube' | 'user';
+}
+
 export interface VideoInteractiveContent {
   title?: string;
   sourceType?: VideoSourceType;
@@ -23,6 +30,8 @@ export interface VideoInteractiveContent {
   driveFileId?: string;
   driveFileName?: string;
   drivePlayMode?: DriveVideoPlayMode;
+  chapters?: VideoChapterItem[];
+  chaptersCustomized?: boolean;
 }
 
 export interface PdfDocumentContent {

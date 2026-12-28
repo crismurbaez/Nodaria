@@ -9,10 +9,16 @@ interface TranscriptSegment {
   text: string;
 }
 
+interface YoutubeChapterItem {
+  title: string;
+  startSec: number;
+}
+
 interface TranscriptCacheEntry {
   available: boolean;
   language: string | null;
   segments: TranscriptSegment[];
+  chapters: YoutubeChapterItem[];
   fetchedAt: number;
 }
 
@@ -143,6 +149,93 @@ function parseXmlTranscript(xml: string): TranscriptSegment[] {
   return out;
 }
 
+function parseTimestampToSeconds(raw: string): number | null {
+  const parts = raw
+    .trim()
+    .split(':')
+    .map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) return Math.floor(parts[0] * 60 + parts[1]);
+  if (parts.length === 3) return Math.floor(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+  return null;
+}
+
+function unescapeJsonString(raw: string): string {
+  try {
+    return JSON.parse(`"${raw.replace(/"/g, '\\"')}"`) as string;
+  } catch {
+    return raw
+      .replace(/\\n/g, '\n')
+      .replace(/\\u0026/g, '&')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+  }
+}
+
+function extractChaptersFromHtml(html: string): YoutubeChapterItem[] {
+  const found: YoutubeChapterItem[] = [];
+  const seenSec = new Set<number>();
+
+  const pushChapter = (title: string, startSec: number) => {
+    const cleanTitle = decodeHtmlEntities(title).replace(/^[\s\-–—•·:|]+/, '').trim();
+    const sec = Math.max(0, Math.floor(startSec));
+    if (!cleanTitle || seenSec.has(sec)) return;
+    seenSec.add(sec);
+    found.push({ title: cleanTitle.slice(0, 140), startSec: sec });
+  };
+
+  // Strategy 1: YouTube structured chapters (macroMarkersListItemRenderer / chapterRenderer)
+  const rendererRegex =
+    /"(?:macroMarkersListItemRenderer|chapterRenderer)":\{"title":\{"simpleText":"((?:\\.|[^"\\])+)"\}[\s\S]{0,600}?"timeRangeStartMillis":(?:"(\d+)"|(\d+))/g;
+  let m: RegExpExecArray | null;
+  while ((m = rendererRegex.exec(html)) !== null) {
+    const title = unescapeJsonString(m[1]);
+    const ms = Number(m[2] ?? m[3]);
+    if (Number.isFinite(ms) && ms >= 0) {
+      pushChapter(title, Math.floor(ms / 1000));
+    }
+  }
+
+  // Strategy 2: Fallback to shortDescription timestamp lines (e.g. "00:00 Intro", "1:04:15 Summary")
+  if (found.length === 0) {
+    const descMatch = /"shortDescription":"((?:\\.|[^"\\])*)"/.exec(html);
+    if (descMatch?.[1]) {
+      const desc = unescapeJsonString(descMatch[1]);
+      const lines = desc.split(/\r?\n/);
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        // Match timestamp at start or end of line: "01:23 Title" or "Title - 01:23"
+        const startMatch = /^[\[\(]?(\d{1,2}:\d{2}(?::\d{2})?)[\]\)]?\s*[-–—:|•]?\s*(.+)$/.exec(
+          trimmed,
+        );
+        if (startMatch) {
+          const sec = parseTimestampToSeconds(startMatch[1]);
+          if (sec !== null && startMatch[2].trim().length >= 2) {
+            pushChapter(startMatch[2], sec);
+            continue;
+          }
+        }
+        const endMatch = /^(.+?)\s*[-–—:|•]?\s*[\[\(]?(\d{1,2}:\d{2}(?::\d{2})?)[\]\)]?$/.exec(
+          trimmed,
+        );
+        if (endMatch) {
+          const sec = parseTimestampToSeconds(endMatch[2]);
+          if (sec !== null && endMatch[1].trim().length >= 2) {
+            pushChapter(endMatch[1], sec);
+          }
+        }
+      }
+      // YouTube requires at least 2 timestamps to be treated as chapters
+      if (found.length < 2) {
+        found.length = 0;
+      }
+    }
+  }
+
+  return found.sort((a, b) => a.startSec - b.startSec);
+}
+
 youtubeRouter.get(
   '/transcript',
   asyncHandler(async (req: Request, res: Response) => {
@@ -158,6 +251,7 @@ youtubeRouter.get(
         available: cached.available,
         language: cached.language,
         segments: cached.segments,
+        chapters: cached.chapters,
       });
       return;
     }
@@ -180,6 +274,7 @@ youtubeRouter.get(
           available: false,
           language: null,
           segments: [],
+          chapters: [],
           fetchedAt: Date.now(),
         };
         transcriptCache.set(videoId, empty);
@@ -188,6 +283,7 @@ youtubeRouter.get(
       }
 
       const html = await pageRes.text();
+      const chapters = extractChaptersFromHtml(html);
       const tracks = extractCaptionTracksFromHtml(html);
 
       if (tracks.length === 0) {
@@ -195,6 +291,7 @@ youtubeRouter.get(
           available: false,
           language: null,
           segments: [],
+          chapters,
           fetchedAt: Date.now(),
         };
         transcriptCache.set(videoId, empty);
@@ -231,6 +328,7 @@ youtubeRouter.get(
         available: segments.length > 0,
         language: segments.length > 0 ? pickTrack.languageCode : null,
         segments,
+        chapters,
         fetchedAt: Date.now(),
       };
       transcriptCache.set(videoId, entry);
@@ -239,12 +337,14 @@ youtubeRouter.get(
         available: entry.available,
         language: entry.language,
         segments: entry.segments,
+        chapters: entry.chapters,
       });
     } catch {
       const empty: TranscriptCacheEntry = {
         available: false,
         language: null,
         segments: [],
+        chapters: [],
         fetchedAt: Date.now(),
       };
       transcriptCache.set(videoId, empty);
@@ -253,6 +353,7 @@ youtubeRouter.get(
         available: false,
         language: null,
         segments: [],
+        chapters: [],
       });
     }
   }),

@@ -27,6 +27,7 @@ import {
 import {
   DriveVideoPlayMode,
   LessonBlock,
+  VideoChapterItem,
   VideoInteractiveContent,
   VideoSourceType,
 } from '../../core/models/block.model';
@@ -86,7 +87,8 @@ type VideoUndoAction =
   | { kind: 'create_annotation'; annotation: TextAnnotation; label: string }
   | { kind: 'update_annotation'; before: TextAnnotation; label: string }
   | { kind: 'batch_update_annotations'; beforeList: TextAnnotation[]; label: string }
-  | { kind: 'delete_annotations'; deleted: TextAnnotation[]; label: string };
+  | { kind: 'delete_annotations'; deleted: TextAnnotation[]; label: string }
+  | { kind: 'update_chapters'; prevChapters: VideoChapterItem[]; prevCustomized: boolean; label: string };
 
 type VideoTrayGroupBy = 'custom' | 'type' | 'color';
 type VideoTrayViewMode = 'summary' | 'cards';
@@ -257,6 +259,15 @@ function parseTimeStringToSeconds(raw: string | number): number {
           title="Relacionar el segundo actual del video con un texto, página o anotación de un PDF"
         >
           🔗 Relacionar con PDF
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          [class.btn-primary]="showChaptersIndex()"
+          (click)="toggleChaptersIndex()"
+          title="Mostrar u ocultar el índice de capítulos o cortes del video"
+        >
+          📑 Índice ({{ sortedChapters().length }})
         </button>
         <button
           type="button"
@@ -923,6 +934,123 @@ function parseTimeStringToSeconds(raw: string | number): number {
         }
       </div>
 
+      <!-- Interactive Video Chapters / Index Panel (Imported from YouTube + Add / Edit / Delete!) -->
+      @if (showChaptersIndex()) {
+        <section class="yt-chapters-section no-print">
+          <div class="yt-chapters-header">
+            <div class="yt-chapters-title-row">
+              <h4>📑 Índice del video ({{ sortedChapters().length }})</h4>
+              @if (youtubeDetectedChapters().length > 0) {
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  (click)="importChaptersFromYoutube()"
+                  title="Traer los capítulos o cortes originales de YouTube"
+                >
+                  ↺ Traer cortes de YouTube
+                </button>
+              }
+            </div>
+            <div class="yt-chapters-actions">
+              <button
+                type="button"
+                class="btn btn-sm btn-emerald"
+                (click)="openNewChapterForm()"
+              >
+                + Agregar corte
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                (click)="toggleChaptersIndex()"
+              >
+                Ocultar índice
+              </button>
+            </div>
+          </div>
+
+          @if (showChapterForm()) {
+            <form class="yt-chapter-form" (ngSubmit)="saveChapterForm()">
+              <input
+                type="text"
+                class="input yt-mmss-input"
+                name="chapterTime"
+                [ngModel]="chapterTimeInput()"
+                (ngModelChange)="chapterTimeInput.set($event)"
+                placeholder="00:00"
+                required
+              />
+              <button
+                type="button"
+                class="btn btn-sm"
+                (click)="chapterTimeInput.set(formatTime(currentTimeSec()))"
+                title="Usar el minuto y segundo actual del video"
+              >
+                ⏱ {{ formatTime(currentTimeSec()) }}
+              </button>
+              <input
+                type="text"
+                class="input yt-chapter-title-input"
+                name="chapterTitle"
+                [ngModel]="chapterTitleInput()"
+                (ngModelChange)="chapterTitleInput.set($event)"
+                placeholder="Título del capítulo o corte…"
+                required
+              />
+              <button
+                type="submit"
+                class="btn btn-sm btn-primary"
+                [disabled]="!chapterTitleInput().trim()"
+              >
+                {{ editingChapterId() ? 'Guardar' : 'Agregar' }}
+              </button>
+              <button type="button" class="btn btn-sm" (click)="cancelChapterForm()">
+                Cancelar
+              </button>
+            </form>
+          }
+
+          @if (sortedChapters().length === 0) {
+            <p class="cp-empty">
+              Este video no tiene capítulos aún. Pulsa <strong>+ Agregar corte</strong> para armar
+              tu propio índice de repaso.
+            </p>
+          } @else {
+            <ul class="yt-chapters-list">
+              @for (ch of sortedChapters(); track ch.id) {
+                <li
+                  class="yt-chapter-item"
+                  [class.is-active]="activeChapterId() === ch.id"
+                  (click)="seekToSecond(ch.startSec)"
+                  title="Ir al minuto {{ formatTime(ch.startSec) }}"
+                >
+                  <span class="badge badge-primary yt-ch-time">{{ formatTime(ch.startSec) }}</span>
+                  <span class="yt-ch-title">{{ ch.title }}</span>
+                  <div class="yt-ch-item-actions" (click)="$event.stopPropagation()">
+                    <button
+                      type="button"
+                      class="yt-ch-icon-btn"
+                      title="Editar título o tiempo de este corte"
+                      (click)="startEditChapter(ch)"
+                    >
+                      ✎
+                    </button>
+                    <button
+                      type="button"
+                      class="yt-ch-icon-btn is-danger"
+                      title="Eliminar este corte del índice"
+                      (click)="deleteChapter(ch)"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </li>
+              }
+            </ul>
+          }
+        </section>
+      }
+
       <!-- Checkpoints (Interactive Questions) Section with Full Create & Edit Support -->
       <div class="cp-section no-print">
         <div class="cp-section-header">
@@ -1309,15 +1437,33 @@ function parseTimeStringToSeconds(raw: string | number): number {
                       </span>
                       <span class="video-node-label">{{ vNode.label }}</span>
                       @for (pLink of getPdfCrossLinksForNode(vNode.id); track pLink.nodeId) {
-                        <button
-                          type="button"
-                          class="badge badge-emerald cross-jump-chip"
-                          (click)="jumpToPdfCrossLink(pLink, $event)"
-                          [title]="'Ir al PDF (pág. ' + pLink.pageNumber + ')'"
-                        >
-                          📄 p. {{ pLink.pageNumber }}
-                        </button>
+                        <span class="linked-chip-wrap">
+                          <button
+                            type="button"
+                            class="badge badge-emerald cross-jump-chip"
+                            (click)="jumpToPdfCrossLink(pLink, $event)"
+                            [title]="'Ir al PDF (pág. ' + pLink.pageNumber + ')'"
+                          >
+                            📄 p. {{ pLink.pageNumber }}
+                          </button>
+                          <button
+                            type="button"
+                            class="chip-remove-btn"
+                            title="Quitar vínculo con este elemento del PDF"
+                            (click)="removeLinkedCrossTarget(pLink, { nodeId: vNode.id }, $event)"
+                          >
+                            ×
+                          </button>
+                        </span>
                       }
+                      <button
+                        type="button"
+                        class="chip-remove-btn"
+                        title="Eliminar este concepto vinculado"
+                        (click)="deleteLinkedVideoNode(vNode, $event)"
+                      >
+                        ×
+                      </button>
                     </div>
                   }
                 </div>
@@ -1363,14 +1509,24 @@ function parseTimeStringToSeconds(raw: string | number): number {
                     }
                     <span class="summary-text-body" [innerHTML]="formatNoteHtml(ann.noteText)"></span>
                     @for (pLink of getPdfCrossLinksForAnnotation(ann.id); track pLink.nodeId) {
-                      <button
-                        type="button"
-                        class="badge badge-emerald cross-jump-chip"
-                        (click)="jumpToPdfCrossLink(pLink, $event)"
-                        [title]="'Ir al PDF (pág. ' + pLink.pageNumber + ')'"
-                      >
-                        📄 PDF p. {{ pLink.pageNumber }}
-                      </button>
+                      <span class="linked-chip-wrap">
+                        <button
+                          type="button"
+                          class="badge badge-emerald cross-jump-chip"
+                          (click)="jumpToPdfCrossLink(pLink, $event)"
+                          [title]="'Ir al PDF (pág. ' + pLink.pageNumber + ')'"
+                        >
+                          📄 PDF p. {{ pLink.pageNumber }}
+                        </button>
+                        <button
+                          type="button"
+                          class="chip-remove-btn"
+                          title="Quitar este vínculo con el PDF"
+                          (click)="removeLinkedCrossTarget(pLink, { annotationId: ann.id }, $event)"
+                        >
+                          ×
+                        </button>
+                      </span>
                     }
                   </div>
                 }
@@ -1413,17 +1569,44 @@ function parseTimeStringToSeconds(raw: string | number): number {
                           <span class="badge">📁 {{ ann.groupTitle }}</span>
                         }
                         @if (hasLinkedNode(ann.id)) {
-                          <span class="badge badge-emerald">Concepto</span>
+                          <span class="linked-chip-wrap">
+                            <button
+                              type="button"
+                              class="badge badge-emerald cross-jump-chip"
+                              (click)="jumpToLinkedNode(ann); $event.stopPropagation()"
+                              title="Ir al concepto vinculado en el mapa"
+                            >
+                              Concepto
+                            </button>
+                            <button
+                              type="button"
+                              class="chip-remove-btn"
+                              title="Eliminar concepto vinculado"
+                              (click)="deleteLinkedNodesForAnnotation(ann, $event)"
+                            >
+                              ×
+                            </button>
+                          </span>
                         }
                         @for (pLink of getPdfCrossLinksForAnnotation(ann.id); track pLink.nodeId) {
-                          <button
-                            type="button"
-                            class="badge badge-primary cross-jump-chip"
-                            (click)="jumpToPdfCrossLink(pLink, $event)"
-                            [title]="'Ir al PDF (pág. ' + pLink.pageNumber + ')'"
-                          >
-                            📄 p. {{ pLink.pageNumber }}
-                          </button>
+                          <span class="linked-chip-wrap">
+                            <button
+                              type="button"
+                              class="badge badge-primary cross-jump-chip"
+                              (click)="jumpToPdfCrossLink(pLink, $event)"
+                              [title]="'Ir al PDF (pág. ' + pLink.pageNumber + ')'"
+                            >
+                              📄 p. {{ pLink.pageNumber }}
+                            </button>
+                            <button
+                              type="button"
+                              class="chip-remove-btn"
+                              title="Quitar este vínculo con el PDF"
+                              (click)="removeLinkedCrossTarget(pLink, { annotationId: ann.id }, $event)"
+                            >
+                              ×
+                            </button>
+                          </span>
                         }
                       </div>
                     }
@@ -1480,6 +1663,14 @@ function parseTimeStringToSeconds(raw: string | number): number {
               (click)="relateVideoNodeToPdf(vn); closeContextMenu()"
             >
               🔗 Relacionar con PDF…
+            </button>
+            <div class="ctx-divider"></div>
+            <button
+              type="button"
+              class="ctx-item ctx-danger"
+              (click)="deleteLinkedVideoNode(vn); closeContextMenu()"
+            >
+              Eliminar concepto vinculado
             </button>
           } @else if (menu.bulkSelection && menu.annotations.length > 1) {
             <div class="ctx-header">
@@ -1540,6 +1731,13 @@ function parseTimeStringToSeconds(raw: string | number): number {
                 (click)="jumpToLinkedNode(target); closeContextMenu()"
               >
                 Ir al concepto en el mapa
+              </button>
+              <button
+                type="button"
+                class="ctx-item ctx-danger"
+                (click)="deleteLinkedNodesForAnnotation(target); closeContextMenu()"
+              >
+                Eliminar concepto vinculado
               </button>
             } @else {
               <button
@@ -1675,6 +1873,14 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
 
   readonly checkpoints = signal<VideoCheckpoint[]>([]);
   readonly annotations = signal<TextAnnotation[]>([]);
+  readonly chapters = signal<VideoChapterItem[]>([]);
+  readonly chaptersCustomized = signal(false);
+  readonly youtubeDetectedChapters = signal<Array<{ title: string; startSec: number }>>([]);
+  readonly showChaptersIndex = signal(false);
+  readonly showChapterForm = signal(false);
+  readonly editingChapterId = signal<string | null>(null);
+  readonly chapterTimeInput = signal('00:00');
+  readonly chapterTitleInput = signal('');
   readonly transcriptSegments = signal<YoutubeTranscriptSegment[]>([]);
   readonly currentTimeSec = signal(0);
   readonly currentTimeExact = signal(0);
@@ -1807,6 +2013,22 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   readonly sortedCheckpoints = computed(() =>
     [...this.checkpoints()].sort((a, b) => a.timestampSec - b.timestampSec),
   );
+
+  readonly sortedChapters = computed(() =>
+    [...this.chapters()].sort((a, b) => a.startSec - b.startSec),
+  );
+
+  readonly activeChapterId = computed<string | null>(() => {
+    const list = this.sortedChapters();
+    if (list.length === 0) return null;
+    const sec = this.currentTimeSec();
+    let active: string | null = null;
+    for (const ch of list) {
+      if (ch.startSec <= sec) active = ch.id;
+      else break;
+    }
+    return active;
+  });
 
   readonly sortedAnnotations = computed(() =>
     [...this.annotations()].sort((a, b) => this.compareVideoAnnByTime(a, b)),
@@ -2114,6 +2336,9 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       const anns = this.block.annotations ?? [];
       this.annotations.set(anns);
       this.studyLink.setBlockAnnotations(this.block.id, anns);
+      const vc = this.videoContent();
+      this.chapters.set(Array.isArray(vc.chapters) ? [...vc.chapters] : []);
+      this.chaptersCustomized.set(Boolean(vc.chaptersCustomized));
 
       if (this.loadedBlockId !== this.block.id) {
         this.loadedBlockId = this.block.id;
@@ -2318,11 +2543,250 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     }
   }
 
-  // --- Subtitles Helper ---
+  // --- Subtitles & YouTube Chapters Helper ---
   private loadTranscript(videoId: string): void {
     this.lessonApi.getYoutubeTranscript(videoId).subscribe((res) => {
       this.transcriptSegments.set(res.available ? res.segments : []);
+      const ytChapters = Array.isArray(res.chapters) ? res.chapters : [];
+      this.youtubeDetectedChapters.set(ytChapters);
+
+      // Auto-populate YouTube chapters as index if user hasn't customized or added chapters yet
+      if (ytChapters.length > 0 && !this.chaptersCustomized() && this.chapters().length === 0) {
+        const mapped: VideoChapterItem[] = ytChapters.map((ch, idx) => ({
+          id: `ytch-${ch.startSec}-${idx}`,
+          title: ch.title,
+          startSec: ch.startSec,
+          source: 'youtube',
+        }));
+        this.chapters.set(mapped);
+        if (!this.hasExplicitChaptersVisibilityPref) {
+          this.showChaptersIndex.set(true);
+        }
+      }
     });
+  }
+
+  private hasExplicitChaptersVisibilityPref = false;
+
+  toggleChaptersIndex(): void {
+    this.hasExplicitChaptersVisibilityPref = true;
+    this.showChaptersIndex.set(!this.showChaptersIndex());
+    this.saveVideoTrayPrefs();
+  }
+
+  openNewChapterForm(): void {
+    this.editingChapterId.set(null);
+    this.chapterTimeInput.set(formatTimestamp(this.getLiveCurrentSec()));
+    this.chapterTitleInput.set('');
+    this.showChapterForm.set(true);
+    this.showChaptersIndex.set(true);
+  }
+
+  startEditChapter(ch: VideoChapterItem): void {
+    this.editingChapterId.set(ch.id);
+    this.chapterTimeInput.set(formatTimestamp(ch.startSec));
+    this.chapterTitleInput.set(ch.title);
+    this.showChapterForm.set(true);
+  }
+
+  cancelChapterForm(): void {
+    this.showChapterForm.set(false);
+    this.editingChapterId.set(null);
+    this.chapterTitleInput.set('');
+  }
+
+  saveChapterForm(): void {
+    const title = this.chapterTitleInput().trim();
+    if (!title) return;
+    const startSec = parseTimeStringToSeconds(this.chapterTimeInput());
+    const prevChapters = this.chapters().map((c) => ({ ...c }));
+    const prevCustomized = this.chaptersCustomized();
+
+    const editId = this.editingChapterId();
+    let nextChapters: VideoChapterItem[];
+    if (editId) {
+      nextChapters = this.chapters().map((c) =>
+        c.id === editId ? { ...c, title, startSec, source: 'user' as const } : c,
+      );
+    } else {
+      const created: VideoChapterItem = {
+        id: `ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        startSec,
+        source: 'user',
+      };
+      nextChapters = [...this.chapters(), created];
+    }
+
+    this.pushVideoUndo({
+      kind: 'update_chapters',
+      prevChapters,
+      prevCustomized,
+      label: editId ? 'editar corte del índice' : 'agregar corte al índice',
+    });
+    this.persistChapters(nextChapters, true);
+    this.cancelChapterForm();
+  }
+
+  deleteChapter(ch: VideoChapterItem): void {
+    const prevChapters = this.chapters().map((c) => ({ ...c }));
+    const prevCustomized = this.chaptersCustomized();
+    const nextChapters = this.chapters().filter((c) => c.id !== ch.id);
+    this.pushVideoUndo({
+      kind: 'update_chapters',
+      prevChapters,
+      prevCustomized,
+      label: 'eliminar corte del índice',
+    });
+    this.persistChapters(nextChapters, true);
+  }
+
+  importChaptersFromYoutube(): void {
+    const yt = this.youtubeDetectedChapters();
+    if (yt.length === 0) return;
+    const prevChapters = this.chapters().map((c) => ({ ...c }));
+    const prevCustomized = this.chaptersCustomized();
+    const mapped: VideoChapterItem[] = yt.map((ch, idx) => ({
+      id: `ytch-${ch.startSec}-${idx}`,
+      title: ch.title,
+      startSec: ch.startSec,
+      source: 'youtube',
+    }));
+    this.pushVideoUndo({
+      kind: 'update_chapters',
+      prevChapters,
+      prevCustomized,
+      label: 'traer cortes de YouTube',
+    });
+    this.persistChapters(mapped, false);
+    this.showChaptersIndex.set(true);
+  }
+
+  private persistChapters(nextChapters: VideoChapterItem[], customized: boolean): void {
+    const sorted = [...nextChapters].sort((a, b) => a.startSec - b.startSec);
+    this.chapters.set(sorted);
+    this.chaptersCustomized.set(customized);
+    const nextContent: VideoInteractiveContent = {
+      ...this.videoContent(),
+      chapters: sorted,
+      chaptersCustomized: customized,
+    };
+    this.block = { ...this.block, contentJson: nextContent };
+    this.lessonApi.updateBlock(this.block.id, { contentJson: nextContent }).subscribe({
+      next: (saved) => this.blockUpdated.emit(saved),
+    });
+  }
+
+  // --- Delete ANY Linked Element Directly from the Video ---
+  async deleteLinkedVideoNode(node: ConceptNode, event?: Event): Promise<void> {
+    event?.stopPropagation();
+    const ok = await this.dialog.confirm({
+      title: 'Eliminar concepto vinculado',
+      message: `¿Seguro que quieres eliminar el concepto «${node.label}» y sus conexiones del mapa?`,
+      confirmLabel: 'Eliminar concepto',
+      cancelLabel: 'Cancelar',
+      danger: true,
+    });
+    if (!ok) return;
+    this.graphApi.deleteNode(node.id).subscribe({
+      next: () => {
+        this.studyLink.notifyNodeDeleted(node.id);
+        this.studyLink.triggerGraphRefresh();
+      },
+      error: () => {
+        this.creatorError.set('No se pudo eliminar el concepto vinculado.');
+      },
+    });
+  }
+
+  async deleteLinkedNodesForAnnotation(ann: TextAnnotation, event?: Event): Promise<void> {
+    event?.stopPropagation();
+    const linked = this.studyLink.findNodesForAnnotation(ann.id);
+    if (linked.length === 0) return;
+    const ok = await this.dialog.confirm({
+      title: 'Eliminar concepto vinculado',
+      message:
+        linked.length === 1
+          ? `¿Seguro que quieres eliminar el concepto «${linked[0].label}» vinculado a esta nota? La nota en el video se conservará.`
+          : `¿Seguro que quieres eliminar los ${linked.length} conceptos vinculados a esta nota?`,
+      confirmLabel: 'Eliminar',
+      cancelLabel: 'Cancelar',
+      danger: true,
+    });
+    if (!ok) return;
+    for (const node of linked) {
+      try {
+        await firstValueFrom(this.graphApi.deleteNode(node.id));
+        this.studyLink.notifyNodeDeleted(node.id);
+      } catch {
+        // Continue
+      }
+    }
+    this.studyLink.triggerGraphRefresh();
+  }
+
+  async removeLinkedCrossTarget(
+    link: CrossLinkTarget,
+    source: { annotationId?: string; nodeId?: string },
+    event: Event,
+  ): Promise<void> {
+    event.stopPropagation();
+
+    // 1. Try removing any matching direct StudyRelation first
+    const directMatches = this.studyLink.relations().filter((rel) => {
+      if (rel.id === link.nodeId) return true;
+      const matchesSource =
+        (source.annotationId &&
+          (rel.from.annotationId === source.annotationId ||
+            rel.to.annotationId === source.annotationId)) ||
+        (source.nodeId &&
+          (rel.from.nodeId === source.nodeId || rel.to.nodeId === source.nodeId));
+      if (!matchesSource) return false;
+      const other =
+        (source.annotationId && rel.from.annotationId === source.annotationId) ||
+        (source.nodeId && rel.from.nodeId === source.nodeId)
+          ? rel.to
+          : rel.from;
+      return (
+        other.media === link.kind &&
+        ((link.annotationId && other.annotationId === link.annotationId) ||
+          (link.pageNumber !== null && other.pageNumber === link.pageNumber))
+      );
+    });
+
+    if (directMatches.length > 0) {
+      for (const rel of directMatches) {
+        this.studyLink.removeRelation(rel.id);
+      }
+      return;
+    }
+
+    // 2. Otherwise remove the connecting graph edge between video node and PDF node
+    const seedNodeIds = source.nodeId
+      ? [source.nodeId]
+      : source.annotationId
+        ? this.studyLink.findNodesForAnnotation(source.annotationId).map((n) => n.id)
+        : [];
+    const matchingEdges = this.studyLink.edges().filter(
+      (e) =>
+        (seedNodeIds.includes(e.fromNodeId) && e.toNodeId === link.nodeId) ||
+        (seedNodeIds.includes(e.toNodeId) && e.fromNodeId === link.nodeId),
+    );
+    if (matchingEdges.length > 0) {
+      for (const edge of matchingEdges) {
+        try {
+          await firstValueFrom(this.graphApi.deleteEdge(edge.id));
+        } catch {
+          // Ignore
+        }
+      }
+      const removedIds = new Set(matchingEdges.map((e) => e.id));
+      this.studyLink.setGraphSnapshot(
+        this.studyLink.nodes(),
+        this.studyLink.edges().filter((e) => !removedIds.has(e.id)),
+      );
+      this.studyLink.triggerGraphRefresh();
+    }
   }
 
   getSubtitleAround(sec: number): string {
@@ -3287,6 +3751,10 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
           p.customTrayOrder.filter((s: unknown): s is string => typeof s === 'string'),
         );
       }
+      if (typeof p.showChaptersIndex === 'boolean') {
+        this.showChaptersIndex.set(p.showChaptersIndex);
+        this.hasExplicitChaptersVisibilityPref = true;
+      }
       if (
         p.traySortMode === 'time' ||
         p.traySortMode === 'alpha_asc' ||
@@ -3310,6 +3778,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
           savedEmptyGroups: this.savedEmptyGroups(),
           traySortMode: this.traySortMode(),
           customTrayOrder: this.customTrayOrder(),
+          showChaptersIndex: this.showChaptersIndex(),
         }),
       );
     } catch {
@@ -3518,6 +3987,9 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     if (a.kind === 'delete_annotations') {
       return `${a.deleted.length} anotación(es)`;
     }
+    if (a.kind === 'update_chapters') {
+      return `${a.prevChapters.length} corte(s)`;
+    }
     return undefined;
   }
 
@@ -3571,6 +4043,11 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   }
 
   private async executeVideoUndo(action: VideoUndoAction): Promise<void> {
+    if (action.kind === 'update_chapters') {
+      this.persistChapters(action.prevChapters, action.prevCustomized);
+      return;
+    }
+
     if (action.kind === 'create_checkpoint') {
       try {
         await firstValueFrom(this.lessonApi.deleteCheckpoint(action.checkpoint.id));

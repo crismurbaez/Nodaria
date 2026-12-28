@@ -31,11 +31,17 @@ export interface YoutubeTranscriptSegment {
   text: string;
 }
 
+export interface YoutubeTranscriptChapter {
+  title: string;
+  startSec: number;
+}
+
 export interface YoutubeTranscriptResponse {
   videoId: string;
   available: boolean;
   language: string | null;
   segments: YoutubeTranscriptSegment[];
+  chapters?: YoutubeTranscriptChapter[];
 }
 
 export interface CheckpointAttemptPayload {

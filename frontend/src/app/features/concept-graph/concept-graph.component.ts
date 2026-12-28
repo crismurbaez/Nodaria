@@ -124,6 +124,7 @@ interface InlineEdgeLabelEditorState {
 type GraphUndoAction =
   | { kind: 'create_node'; nodeId: string; label: string }
   | { kind: 'update_node'; before: ConceptNode; label: string }
+  | { kind: 'batch_move_nodes'; beforeNodes: ConceptNode[]; label: string }
   | { kind: 'delete_node'; node: ConceptNode; edges: ConceptEdge[]; label: string }
   | { kind: 'create_edge'; edgeId: string; label: string }
   | { kind: 'update_edge'; before: ConceptEdge; label: string }
@@ -155,16 +156,16 @@ type GraphUndoAction =
               class="btn btn-sm"
               [class.btn-primary]="canvasTool() === 'select' && !spacePanning()"
               (click)="canvasTool.set('select')"
-              title="Seleccionar, mover conceptos y arrastrar conectores"
+              title="Arrastra en el fondo para seleccionar con un recuadro · Shift / Ctrl + clic selecciona varios conceptos"
             >
-              Seleccionar
+              ⬚ Seleccionar
             </button>
             <button
               type="button"
               class="btn btn-sm"
               [class.btn-primary]="canvasTool() === 'pan' || spacePanning()"
               (click)="canvasTool.set('pan')"
-              title="Desplazarse por el lienzo infinito con la mano (también puedes arrastrar el fondo vacío)"
+              title="Desplazarse por el lienzo infinito con la mano (también puedes mantener Espacio + arrastrar o botón central)"
             >
               ✋ Mover
             </button>
@@ -223,13 +224,38 @@ type GraphUndoAction =
           </button>
         } @else {
           <span>
-            Arrastra el fondo para moverte por el mapa · Arrastra desde un punto azul hacia otro
-            concepto para conectar · Selecciona una conexión para mover sus puntas, curvarla o
-            cambiar su estilo · Doble clic en un concepto te lleva a su texto en el PDF · Clic
-            derecho abre opciones · Supr elimina.
+            Arrastra en el fondo para seleccionar con un recuadro · <strong>Shift / Ctrl + clic</strong>
+            selección múltiple · <strong>✋ Mover</strong> (o <strong>Espacio</strong> + arrastrar)
+            para mover el mapa · Arrastra un punto azul para conectar · Doble clic va al origen ·
+            <strong>Supr</strong> elimina.
           </span>
         }
       </div>
+
+      @if (selectedNodeIds().size > 1) {
+        <div class="graph-multiselect-bar no-print">
+          <span>
+            <strong>{{ selectedNodeIds().size }}</strong> conceptos seleccionados (arrastra
+            cualquiera para moverlos juntos)
+          </span>
+          <div class="graph-multiselect-actions">
+            <button
+              type="button"
+              class="btn btn-sm btn-danger"
+              (click)="requestDeleteSelectedNodes()"
+            >
+              Eliminar seleccionados ({{ selectedNodeIds().size }})
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              (click)="clearNodeSelection()"
+            >
+              Limpiar selección
+            </button>
+          </div>
+        </div>
+      }
 
       @if (errorMessage()) {
         <div class="graph-error">{{ errorMessage() }}</div>
@@ -240,6 +266,7 @@ type GraphUndoAction =
         #canvasWrapper
         class="svg-wrapper"
         [class.is-panning]="isPanningCanvas()"
+        [class.is-marquee-dragging]="!!marqueeWorldRect()"
         [class.pan-cursor]="canvasTool() === 'pan' || spacePanning()"
       >
         <svg
@@ -400,7 +427,7 @@ type GraphUndoAction =
               @let dims = getNodeDims(node);
               <g
                 class="node-group"
-                [class.is-selected]="selectedNodeId() === node.id"
+                [class.is-selected]="selectedNodeId() === node.id || selectedNodeIds().has(node.id)"
                 [class.is-related]="isNodeRelated(node.id)"
                 [class.has-pdf-link]="node.sourcePageNumber !== null || isVideoNode(node)"
                 [class.is-connect-target]="
@@ -589,6 +616,17 @@ type GraphUndoAction =
                   <title>Arrastra para curvar o reacomodar la trayectoria</title>
                 </rect>
               </g>
+            }
+
+            <!-- Rubber-band Marquee Selection Rectangle in World Space -->
+            @if (marqueeWorldRect(); as mr) {
+              <rect
+                class="graph-marquee-rect"
+                [attr.x]="mr.x"
+                [attr.y]="mr.y"
+                [attr.width]="mr.w"
+                [attr.height]="mr.h"
+              ></rect>
             }
           </g>
         </svg>
@@ -1025,9 +1063,19 @@ type GraphUndoAction =
               Duplicar concepto
             </button>
             <div class="ctx-divider"></div>
-            <button type="button" class="ctx-item ctx-danger" (click)="requestDeleteNode(n); closeContextMenu()">
-              Eliminar concepto
-            </button>
+            @if (selectedNodeIds().size > 1 && selectedNodeIds().has(n.id)) {
+              <button
+                type="button"
+                class="ctx-item ctx-danger"
+                (click)="requestDeleteSelectedNodes(); closeContextMenu()"
+              >
+                Eliminar {{ selectedNodeIds().size }} conceptos seleccionados
+              </button>
+            } @else {
+              <button type="button" class="ctx-item ctx-danger" (click)="requestDeleteNode(n); closeContextMenu()">
+                Eliminar concepto
+              </button>
+            }
           } @else if (menu.edge) {
             @let e = menu.edge!;
             <div class="ctx-header">
@@ -1155,6 +1203,8 @@ export class ConceptGraphComponent implements OnChanges {
 
   // Selection & In-Place Editors
   readonly selectedNodeId = signal<string | null>(null);
+  readonly selectedNodeIds = signal<Set<string>>(new Set());
+  readonly marqueeWorldRect = signal<{ x: number; y: number; w: number; h: number } | null>(null);
   readonly selectedEdgeId = signal<string | null>(null);
   readonly showEdgeStylePopover = signal(false);
   readonly showNodeOrigins = signal<boolean>(this.readShowOriginsPref());
@@ -1263,10 +1313,18 @@ export class ConceptGraphComponent implements OnChanges {
     nodeId: string;
     startClientX: number;
     startClientY: number;
-    origX: number;
-    origY: number;
-    beforeNode: ConceptNode;
+    items: Array<{ nodeId: string; origX: number; origY: number; beforeNode: ConceptNode }>;
+    shiftKey: boolean;
+    ctrlKey: boolean;
     moved: boolean;
+  } | null = null;
+
+  private canvasMarqueeState: {
+    startWorldX: number;
+    startWorldY: number;
+    additive: boolean;
+    baseIds: Set<string>;
+    active: boolean;
   } | null = null;
 
   private nodeResizeState: {
@@ -1351,14 +1409,30 @@ export class ConceptGraphComponent implements OnChanges {
         if (this.selectedNodeId() === del.nodeId) {
           this.selectedNodeId.set(null);
         }
+        if (this.selectedNodeIds().has(del.nodeId)) {
+          const next = new Set(this.selectedNodeIds());
+          next.delete(del.nodeId);
+          this.selectedNodeIds.set(next);
+        }
       },
       { allowSignalWrites: true },
     );
   }
 
+  @HostListener('window:keyup', ['$event'])
+  onWindowKeyUp(event: KeyboardEvent): void {
+    if (event.code === 'Space' && this.spacePanning()) {
+      this.spacePanning.set(false);
+    }
+  }
+
   @HostListener('window:keydown', ['$event'])
   onWindowKeyDown(event: KeyboardEvent): void {
     const isTyping = this.isEditableTarget(event.target);
+
+    if (event.code === 'Space' && !isTyping && !event.repeat) {
+      this.spacePanning.set(true);
+    }
 
     if (event.key === 'Escape') {
       this.closeContextMenu();
@@ -1366,6 +1440,8 @@ export class ConceptGraphComponent implements OnChanges {
       this.pendingConnection.set(null);
       this.endpointDrag.set(null);
       this.inlineEdgeEditor.set(null);
+      this.marqueeWorldRect.set(null);
+      this.canvasMarqueeState = null;
       return;
     }
 
@@ -1385,6 +1461,11 @@ export class ConceptGraphComponent implements OnChanges {
     }
 
     if ((event.key === 'Delete' || event.key === 'Backspace') && !isTyping) {
+      if (this.selectedNodeIds().size > 1) {
+        event.preventDefault();
+        void this.requestDeleteSelectedNodes();
+        return;
+      }
       const selNode = this.selectedNode();
       if (selNode) {
         event.preventDefault();
@@ -2077,25 +2158,46 @@ export class ConceptGraphComponent implements OnChanges {
     });
   }
 
-  // --- Pointer Interactions (Pan, Nodes, Ports, Edge Tips, Bend Handle, Edge Label Drag) ---
+  // --- Pointer Interactions (Marquee Select, Pan, Nodes, Ports, Edge Tips, Bend Handle, Edge Label Drag) ---
   onCanvasPointerDown(event: PointerEvent): void {
     if (event.button !== 0 && event.button !== 1) return;
     this.closeContextMenu();
     this.selectedEdgeId.set(null);
     this.showEdgeStylePopover.set(false);
 
-    if (event.button === 0 && !this.connectFromNodeId()) {
+    const shouldPan =
+      event.button === 1 || this.canvasTool() === 'pan' || this.spacePanning();
+
+    if (shouldPan) {
+      this.isPanningCanvas.set(true);
+      this.canvasPanState = {
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        origPanX: this.panX(),
+        origPanY: this.panY(),
+        moved: false,
+      };
+      return;
+    }
+
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    const baseIds = additive ? new Set(this.selectedNodeIds()) : new Set<string>();
+    if (!additive && !this.connectFromNodeId()) {
       this.selectedNodeId.set(null);
+      this.selectedNodeIds.set(new Set());
       this.studyLink.clearFocus();
     }
 
-    this.isPanningCanvas.set(true);
-    this.canvasPanState = {
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      origPanX: this.panX(),
-      origPanY: this.panY(),
-      moved: false,
+    const world = this.clientToWorld(event.clientX, event.clientY);
+    if (!world) return;
+
+    this.svgRef?.nativeElement.setPointerCapture?.(event.pointerId);
+    this.canvasMarqueeState = {
+      startWorldX: world.x,
+      startWorldY: world.y,
+      additive,
+      baseIds,
+      active: false,
     };
   }
 
@@ -2121,13 +2223,29 @@ export class ConceptGraphComponent implements OnChanges {
     const target = event.currentTarget as Element;
     target.setPointerCapture?.(event.pointerId);
 
+    const currentSel = this.selectedNodeIds();
+    const moveGroupIds =
+      currentSel.size > 1 && currentSel.has(node.id) && !event.ctrlKey && !event.metaKey
+        ? Array.from(currentSel)
+        : [node.id];
+
+    const items = moveGroupIds
+      .map((id) => this.nodes().find((n) => n.id === id))
+      .filter((n): n is ConceptNode => Boolean(n))
+      .map((n) => ({
+        nodeId: n.id,
+        origX: this.getNodeX(n),
+        origY: this.getNodeY(n),
+        beforeNode: this.cloneObj(n),
+      }));
+
     this.nodeDragState = {
       nodeId: node.id,
       startClientX: event.clientX,
       startClientY: event.clientY,
-      origX: this.getNodeX(node),
-      origY: this.getNodeY(node),
-      beforeNode: this.cloneObj(node),
+      items,
+      shiftKey: event.shiftKey,
+      ctrlKey: event.ctrlKey || event.metaKey,
       moved: false,
     };
   }
@@ -2344,7 +2462,7 @@ export class ConceptGraphComponent implements OnChanges {
       return;
     }
 
-    // 5. Dragging a node anywhere on the infinite canvas
+    // 5. Dragging one or multiple selected nodes anywhere on the infinite canvas
     if (this.nodeDragState) {
       const z = this.zoom();
       const dx = (event.clientX - this.nodeDragState.startClientX) / z;
@@ -2352,16 +2470,58 @@ export class ConceptGraphComponent implements OnChanges {
       if (Math.hypot(dx, dy) > 4) this.nodeDragState.moved = true;
       if (!this.nodeDragState.moved) return;
 
-      const nextX = Math.round(this.nodeDragState.origX + dx);
-      const nextY = Math.round(this.nodeDragState.origY + dy);
-      const draggingId = this.nodeDragState.nodeId;
+      const deltaById = new Map<string, { x: number; y: number }>();
+      for (const item of this.nodeDragState.items) {
+        deltaById.set(item.nodeId, {
+          x: Math.round(item.origX + dx),
+          y: Math.round(item.origY + dy),
+        });
+      }
       this.nodes.set(
-        this.nodes().map((n) => (n.id === draggingId ? { ...n, posX: nextX, posY: nextY } : n)),
+        this.nodes().map((n) => {
+          const next = deltaById.get(n.id);
+          return next ? { ...n, posX: next.x, posY: next.y } : n;
+        }),
       );
       return;
     }
 
-    // 6. Panning infinite canvas
+    // 6. Rubber-band Marquee Selection rectangle on infinite canvas
+    if (this.canvasMarqueeState) {
+      const world = this.clientToWorld(event.clientX, event.clientY);
+      if (!world) return;
+      const mq = this.canvasMarqueeState;
+      const dx = world.x - mq.startWorldX;
+      const dy = world.y - mq.startWorldY;
+      if (!mq.active && Math.hypot(dx, dy) > 4 / Math.max(0.4, this.zoom())) {
+        mq.active = true;
+      }
+      if (!mq.active) return;
+
+      const x = Math.min(mq.startWorldX, world.x);
+      const y = Math.min(mq.startWorldY, world.y);
+      const w = Math.abs(dx);
+      const h = Math.abs(dy);
+      this.marqueeWorldRect.set({ x, y, w, h });
+
+      const nextSel = new Set<string>(mq.additive ? mq.baseIds : []);
+      for (const n of this.nodes()) {
+        const nx = this.getNodeX(n);
+        const ny = this.getNodeY(n);
+        const dims = this.getNodeDims(n);
+        const intersects =
+          nx + dims.rx >= x && nx - dims.rx <= x + w && ny + dims.ry >= y && ny - dims.ry <= y + h;
+        if (intersects) {
+          nextSel.add(n.id);
+        }
+      }
+      this.selectedNodeIds.set(nextSel);
+      const firstId = Array.from(nextSel)[0] ?? null;
+      this.selectedNodeId.set(firstId);
+      return;
+    }
+
+    // 7. Panning infinite canvas
     if (this.canvasPanState) {
       const dx = event.clientX - this.canvasPanState.startClientX;
       const dy = event.clientY - this.canvasPanState.startClientY;
@@ -2481,6 +2641,17 @@ export class ConceptGraphComponent implements OnChanges {
       return;
     }
 
+    if (this.canvasMarqueeState) {
+      this.canvasMarqueeState = null;
+      this.marqueeWorldRect.set(null);
+      const selIds = Array.from(this.selectedNodeIds());
+      if (selIds.length === 1) {
+        const single = this.nodes().find((n) => n.id === selIds[0]);
+        if (single) this.studyLink.focusNode(single);
+      }
+      return;
+    }
+
     if (this.canvasPanState) {
       const moved = this.canvasPanState.moved;
       this.canvasPanState = null;
@@ -2493,23 +2664,76 @@ export class ConceptGraphComponent implements OnChanges {
     if (this.nodeDragState) {
       const state = this.nodeDragState;
       this.nodeDragState = null;
-      const node = this.nodes().find((n) => n.id === state.nodeId);
-      if (!node) return;
+      const primaryNode = this.nodes().find((n) => n.id === state.nodeId);
+      if (!primaryNode) return;
 
       if (state.moved) {
         this.studyLink.setGraphSnapshot(this.nodes(), this.edges());
-        this.graphApi
-          .updateNode(node.id, { posX: this.getNodeX(node), posY: this.getNodeY(node) })
-          .subscribe({
-            next: () => {
-              this.pushGraphUndo({ kind: 'update_node', before: state.beforeNode, label: 'mover concepto' });
-            },
-            error: () => {
-              this.errorMessage.set('No se pudo guardar la nueva posición del concepto.');
-            },
+        if (state.items.length === 1) {
+          const single = state.items[0];
+          const updated = this.nodes().find((n) => n.id === single.nodeId);
+          if (updated) {
+            this.graphApi
+              .updateNode(updated.id, { posX: this.getNodeX(updated), posY: this.getNodeY(updated) })
+              .subscribe({
+                next: () => {
+                  this.pushGraphUndo({
+                    kind: 'update_node',
+                    before: single.beforeNode,
+                    label: 'mover concepto',
+                  });
+                },
+                error: () => {
+                  this.errorMessage.set('No se pudo guardar la nueva posición del concepto.');
+                },
+              });
+          }
+        } else {
+          const beforeNodes = state.items.map((it) => it.beforeNode);
+          this.pushGraphUndo({
+            kind: 'batch_move_nodes',
+            beforeNodes,
+            label: `mover ${state.items.length} conceptos`,
           });
+          for (const it of state.items) {
+            const updated = this.nodes().find((n) => n.id === it.nodeId);
+            if (updated) {
+              this.graphApi
+                .updateNode(updated.id, {
+                  posX: this.getNodeX(updated),
+                  posY: this.getNodeY(updated),
+                })
+                .subscribe();
+            }
+          }
+        }
+      } else if (state.ctrlKey) {
+        const next = new Set(this.selectedNodeIds());
+        if (next.has(primaryNode.id)) {
+          next.delete(primaryNode.id);
+        } else {
+          next.add(primaryNode.id);
+        }
+        this.selectedNodeIds.set(next);
+        this.selectedEdgeId.set(null);
+        this.showEdgeStylePopover.set(false);
+        const activeId = next.has(primaryNode.id)
+          ? primaryNode.id
+          : (Array.from(next)[next.size - 1] ?? null);
+        this.selectedNodeId.set(activeId);
+        const focusTarget = activeId ? this.nodes().find((n) => n.id === activeId) ?? null : null;
+        if (focusTarget) this.studyLink.focusNode(focusTarget);
+        else this.studyLink.clearFocus();
+      } else if (state.shiftKey) {
+        const next = new Set(this.selectedNodeIds());
+        next.add(primaryNode.id);
+        this.selectedNodeIds.set(next);
+        this.selectedNodeId.set(primaryNode.id);
+        this.selectedEdgeId.set(null);
+        this.showEdgeStylePopover.set(false);
+        this.studyLink.focusNode(primaryNode);
       } else {
-        this.selectNode(node, true);
+        this.selectNode(primaryNode, true);
       }
     }
   }
@@ -2578,11 +2802,63 @@ export class ConceptGraphComponent implements OnChanges {
   // --- Selection, Navigation & Smart Deletion ---
   selectNode(node: ConceptNode, syncFocus = true): void {
     this.selectedNodeId.set(node.id);
+    this.selectedNodeIds.set(new Set([node.id]));
     this.selectedEdgeId.set(null);
     this.showEdgeStylePopover.set(false);
     if (syncFocus) {
       this.studyLink.focusNode(node);
     }
+  }
+
+  clearNodeSelection(): void {
+    this.selectedNodeId.set(null);
+    this.selectedNodeIds.set(new Set());
+    this.studyLink.clearFocus();
+  }
+
+  async requestDeleteSelectedNodes(): Promise<void> {
+    const ids = Array.from(this.selectedNodeIds());
+    if (ids.length === 0) return;
+    if (ids.length === 1) {
+      const single = this.nodes().find((n) => n.id === ids[0]);
+      if (single) await this.requestDeleteNode(single);
+      return;
+    }
+
+    const ok = await this.dialog.confirm({
+      title: 'Eliminar conceptos seleccionados',
+      message: `¿Seguro que quieres eliminar ${ids.length} conceptos seleccionados y sus conexiones del mapa?`,
+      confirmLabel: `Eliminar (${ids.length})`,
+      cancelLabel: 'Cancelar',
+      danger: true,
+    });
+    if (!ok) return;
+
+    for (const id of ids) {
+      const node = this.nodes().find((n) => n.id === id);
+      if (!node) continue;
+      const connectedEdges = this.edges().filter(
+        (e) => e.fromNodeId === id || e.toNodeId === id,
+      );
+      try {
+        await firstValueFrom(this.graphApi.deleteNode(id));
+        this.pushGraphUndo({
+          kind: 'delete_node',
+          node: this.cloneObj(node),
+          edges: connectedEdges.map((e) => this.cloneObj(e)),
+          label: 'eliminar concepto',
+        });
+        this.studyLink.notifyNodeDeleted(id);
+        this.nodes.set(this.nodes().filter((n) => n.id !== id));
+        this.edges.set(
+          this.edges().filter((e) => e.fromNodeId !== id && e.toNodeId !== id),
+        );
+      } catch {
+        // Continue deleting remaining selected nodes
+      }
+    }
+    this.studyLink.setGraphSnapshot(this.nodes(), this.edges());
+    this.clearNodeSelection();
   }
 
   selectEdge(edge: ConceptEdge, event: MouseEvent): void {
@@ -2824,6 +3100,9 @@ export class ConceptGraphComponent implements OnChanges {
       const n = this.nodes().find((item) => item.id === action.nodeId);
       return n ? `«${this.truncate(n.label, 34)}»` : undefined;
     }
+    if (action.kind === 'batch_move_nodes') {
+      return `${action.beforeNodes.length} conceptos`;
+    }
     if (action.kind === 'update_node') {
       return `«${this.truncate(action.before.label, 34)}»`;
     }
@@ -2902,6 +3181,20 @@ export class ConceptGraphComponent implements OnChanges {
       this.nodes.set(nextNodes);
       this.edges.set(nextEdges);
       this.studyLink.setGraphSnapshot(nextNodes, nextEdges);
+      return;
+    }
+
+    if (action.kind === 'batch_move_nodes') {
+      let current = [...this.nodes()];
+      for (const b of action.beforeNodes) {
+        if (!current.some((n) => n.id === b.id)) continue;
+        const restored = await firstValueFrom(
+          this.graphApi.updateNode(b.id, { posX: b.posX, posY: b.posY }),
+        );
+        current = current.map((n) => (n.id === restored.id ? restored : n));
+      }
+      this.nodes.set(current);
+      this.studyLink.setGraphSnapshot(current, this.edges());
       return;
     }
 

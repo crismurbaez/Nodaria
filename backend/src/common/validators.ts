@@ -10,6 +10,13 @@ export interface RichTextContent {
   plainText: string;
 }
 
+export interface VideoChapterItem {
+  id: string;
+  title: string;
+  startSec: number;
+  source?: 'youtube' | 'user';
+}
+
 export interface VideoInteractiveContent {
   title?: string;
   sourceType?: 'youtube' | 'local_file' | 'google_drive';
@@ -22,6 +29,8 @@ export interface VideoInteractiveContent {
   driveFileId?: string;
   driveFileName?: string;
   drivePlayMode?: 'interactive_html5' | 'simple_embed';
+  chapters?: VideoChapterItem[];
+  chaptersCustomized?: boolean;
 }
 
 export interface PdfDocumentContent {
@@ -372,6 +381,36 @@ export function validateBlockContent(
     };
   }
 
+  const chapters: VideoChapterItem[] | undefined = Array.isArray(contentJson.chapters)
+    ? contentJson.chapters
+        .filter((item): item is Record<string, unknown> => isPlainObject(item))
+        .map((item, idx) => {
+          const chTitle =
+            typeof item.title === 'string' ? item.title.trim().slice(0, 160) : '';
+          const startSec =
+            typeof item.startSec === 'number' && Number.isFinite(item.startSec)
+              ? Math.max(0, Math.floor(item.startSec))
+              : -1;
+          const id =
+            typeof item.id === 'string' && item.id.trim().length > 0
+              ? item.id.trim().slice(0, 80)
+              : `ch-${idx}-${startSec}`;
+          const source: 'youtube' | 'user' | undefined =
+            item.source === 'youtube' || item.source === 'user' ? item.source : undefined;
+          return { id, title: chTitle, startSec, ...(source ? { source } : {}) };
+        })
+        .filter((ch) => ch.title.length > 0 && ch.startSec >= 0)
+        .sort((a, b) => a.startSec - b.startSec)
+    : undefined;
+  const chaptersCustomized =
+    typeof contentJson.chaptersCustomized === 'boolean'
+      ? contentJson.chaptersCustomized
+      : undefined;
+  const chaptersExtra = {
+    ...(chapters !== undefined ? { chapters } : {}),
+    ...(chaptersCustomized !== undefined ? { chaptersCustomized } : {}),
+  };
+
   const sourceType =
     contentJson.sourceType === 'local_file' || contentJson.sourceType === 'google_drive'
       ? contentJson.sourceType
@@ -407,6 +446,7 @@ export function validateBlockContent(
       localFileKey,
       localFileName,
       ...(localMimeType ? { localMimeType } : {}),
+      ...chaptersExtra,
     };
   }
 
@@ -446,6 +486,7 @@ export function validateBlockContent(
       driveUrl: rawDriveUrl || `https://drive.google.com/file/d/${driveFileId}/view`,
       drivePlayMode,
       ...(driveFileName ? { driveFileName } : {}),
+      ...chaptersExtra,
     };
   }
 
@@ -495,6 +536,7 @@ export function validateBlockContent(
     sourceType: 'youtube',
     youtubeUrl: finalYoutubeUrl,
     youtubeVideoId: finalVideoId,
+    ...chaptersExtra,
   };
 }
 

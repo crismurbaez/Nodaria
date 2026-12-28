@@ -186,9 +186,11 @@ Pulsa el indicador de estado en la barra superior (por ejemplo **`Nube personal`
 
 Debajo de tus documentos se encuentra el panel **`Mapa de conceptos`**, un **lienzo infinito** pensado para sintetizar y relacionar las ideas de la lección sin límites de espacio.
 
-### Moverte por el lienzo infinito (adaptable al tamaño de la sección)
+### Moverte y seleccionar varios conceptos en el lienzo infinito
 - **El lienzo llena toda la sección:** si cambias el ancho o el alto de la sección **`Mapa de conceptos`**, el lienzo se adapta automáticamente para ocupar todo el espacio disponible.
-- **Desplazarte con la mano:** arrastra cualquier zona libre del fondo del mapa (o activa el botón **`✋ Mover`**) para moverte libremente en cualquier dirección sin topes.
+- **Cursor siempre visible en modo claro y oscuro:** el puntero y la mano del lienzo cuentan con contorno oscuro de alto contraste e interior blanco para que siempre se distingan con claridad tanto sobre el fondo claro pergamino como sobre el fondo oscuro.
+- **Selección por recuadro, `Shift` y `Ctrl`:** con la herramienta **`⬚ Seleccionar`** activa, haz clic y arrastra sobre el fondo del mapa para dibujar un rectángulo de selección sobre varios conceptos a la vez; también puedes mantener **`Shift + clic`** para sumar conceptos o **`Ctrl + clic`** para alternarlos uno por uno. Cuando tengas varios conceptos seleccionados, arrastra cualquiera de ellos para mover el grupo completo (puedes deshacer con **`Ctrl + Z`**) o elimínalos juntos con **`Delete` / `Supr`** o desde la barra de selección.
+- **Desplazarte con la mano:** activa el botón **`✋ Mover`** (o mantén presionada la barra **`Espacio`** mientras arrastras, o arrastra con el botón central del mouse) para moverte libremente en cualquier dirección sin topes.
 - **Acercar, alejar y centrar:** usa los botones **`−` / `+`** (o mantén **`Ctrl` + rueda del mouse**) para cambiar el zoom, y pulsa **`Centrar`** cuando quieras volver a ver todos tus conceptos encuadrados en pantalla. Tu posición y zoom se recuerdan automáticamente al recargar.
 
 ### Crear, editar y cambiar el tamaño de los conceptos en el lugar
@@ -240,12 +242,16 @@ Puedes sumar videos explicativos desde **YouTube**, **archivos de video en tu eq
    - **Respuesta corta:** escribe la consigna y, si lo deseas, una respuesta orientativa de referencia.
 4. Opcionalmente añade una explicación breve y pulsa **`Guardar pausa`** (o **`Guardar cambios`**). También puedes pulsar **`🔗 PDF`** en una pausa para relacionarla con una parte de tus documentos PDF.
 
+### Índice y capítulos del video (`📑 Índice`)
+- **Cortes automáticos de YouTube:** si un video de YouTube ya tiene capítulos o cortes definidos, Nodaria los detecta automáticamente para que los uses como índice interactivo (destacando el capítulo en curso y saltando al instante al hacer clic en cualquiera).
+- **Mostrar, ocultar y editar a tu gusto:** pulsa **`📑 Índice (N)`** en la barra encima del video para mostrarlo u ocultarlo (tu preferencia se guarda automáticamente). Desde el índice puedes pulsar **`+ Agregar corte`** (capturando el minuto/segundo actual), editar título y tiempo con **`✎`**, eliminar cualquier corte con **`×`** (con soporte de **`↶ Deshacer`**) o recuperar los cortes originales con **`↺ Traer cortes de YouTube`**. También puedes armar tu propio índice en videos locales o de tu nube personal.
+
 ### Crear conceptos, notas y textos libres sobre el video
 En la barra encima del video verás el tiempo actual y, si el video dispone de subtítulos, el indicador **`💬 Subtítulos listos`**:
 - **`+ Nodo en mm:ss`:** crea un concepto en el mapa vinculado al minuto y segundo exacto donde estás, sugiriéndote automáticamente el texto del subtítulo de ese momento si está disponible.
 - **`+ Nota aquí`** y **`+ Texto libre aquí`:** capturan automáticamente el minuto/segundo de inicio y te sugieren una duración editable (`+5 s`, `+10 s`, `+30 s`, `+1 min` o `mm:ss` manual). Durante la reproducción, cada nota o texto libre **aparece automáticamente al llegar a su inicio y desaparece de la vista en el video al llegar a su fin** (puedes pulsar **`👁 Solo en su tiempo`** si deseas verlas todas a la vez). También puedes pulsar **`💬 Usar subtítulo`** o **`Guardar y + Nodo`**.
 - **Mover y cambiar el tamaño sobre el video:** arrastra cualquier nota o texto libre a cualquier lugar del video y estira su **esquina inferior derecha** para cambiar su tamaño (al igual que las notas y textos libres del PDF, conservando el tamaño y permitiendo scroll si es más chico que el texto). Con **clic derecho** puedes editar texto, formato, tiempos, convertir entre nota y texto libre, crear o ir a su concepto, relacionarlo con un PDF o eliminarlo.
-- **Sección `Notas, textos libres y conceptos del video`:** debajo del video encontrarás todas tus notas, textos libres y conceptos vinculados con las mismas funciones que en el PDF: vistas **Resumen** y **Tarjetas**, ocultar/mostrar tipo y tiempo, subgrupos propios, selección múltiple (`Shift`, `Ctrl` o **recuadro arrastrando**), barra inferior para cambiar el alto con **`⇕ Ver todo completo`**, doble clic para saltar al segundo exacto y **`↶ Deshacer`** con lista desplegable.
+- **Sección `Notas, textos libres y conceptos del video` y borrado de elementos vinculados:** debajo del video encontrarás todas tus notas, textos libres, relaciones directas y conceptos vinculados con las mismas funciones que en el PDF: vistas **Resumen** y **Tarjetas**, ocultar/mostrar tipo y tiempo, subgrupos propios, selección múltiple (`Shift`, `Ctrl` o **recuadro arrastrando**), barra inferior para cambiar el alto con **`⇕ Ver todo completo`**, doble clic para saltar al segundo exacto y **`↶ Deshacer`** con lista desplegable. **Todo elemento vinculado** que aparezca en el video (conceptos vinculados, etiquetas `Concepto`, vínculos `📄 PDF p. X` y relaciones directas) cuenta con su botón **`×`** (y opción en clic derecho) para eliminarlo o desvincularlo directamente desde el video.
 
 ### Relacionar elementos del PDF, Video, Nodos, Notas y Textos libres
 - **Sin nodos forzados:** al pulsar **`🔗 Relacionar con video`** desde un PDF (o **`🔗 Relacionar con PDF`** desde un video o concepto), Nodaria crea **únicamente la relación directa** entre los elementos que elijas, sin crear nodos en el mapa a menos que tú lo marques expresamente.

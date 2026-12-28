@@ -881,6 +881,150 @@
   cursor: pointer;
 }
 
+.linked-chip-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+}
+
+.chip-remove-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 0.05rem 0.25rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.chip-remove-btn:hover {
+  background-color: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Video Chapters / Index Panel */
+.yt-chapters-section {
+  padding: 0.75rem 1rem 0.85rem;
+  border-top: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.yt-chapters-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.yt-chapters-title-row,
+.yt-chapters-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.yt-chapters-title-row h4 {
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.yt-chapter-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.55rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-page);
+}
+
+.yt-chapter-title-input {
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+
+.yt-chapters-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0.4rem;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.yt-chapter-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.38rem 0.55rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-page);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.yt-chapter-item:hover {
+  border-color: var(--accent-primary);
+}
+
+.yt-chapter-item.is-active {
+  border-color: var(--accent-emerald);
+  background-color: var(--accent-emerald-soft);
+}
+
+.yt-ch-time {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.yt-ch-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.83rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yt-ch-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  flex-shrink: 0;
+}
+
+.yt-ch-icon-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  padding: 0.1rem 0.28rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.yt-ch-icon-btn:hover {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.yt-ch-icon-btn.is-danger:hover {
+  background-color: var(--danger-soft);
+  color: var(--danger);
+}
+
 .empty-hint {
   margin: 0;
   font-size: 0.84rem;
