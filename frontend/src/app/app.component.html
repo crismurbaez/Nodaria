@@ -21,7 +21,7 @@
           title="Todos los cambios, saltos y relaciones se sincronizan en vivo con tus otras ventanas de Nodaria"
         >
           <span class="sync-dot" aria-hidden="true"></span>
-          Sincronizada en vivo
+          En vivo
         </span>
       </div>
 
@@ -35,8 +35,21 @@
               ? 'Cambiar a modo oscuro'
               : 'Cambiar a modo claro'
           "
+          [title]="themeService.theme() === 'light' ? 'Cambiar a modo oscuro' : 'Cambiar a modo claro'"
         >
-          {{ themeService.theme() === 'light' ? '☾' : '☀' }}
+          @if (themeService.theme() === 'light') {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          } @else {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <circle cx="12" cy="12" r="5"/>
+              <line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+              <line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+            </svg>
+          }
         </button>
         <button
           type="button"
@@ -44,7 +57,11 @@
           (click)="windowSync.closeSelfPopout()"
           title="Cerrar esta ventana y devolver la sección a la ventana principal"
         >
-          ↙ Devolver a ventana principal
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+            <polyline stroke-linecap="round" stroke-linejoin="round" points="17 17 7 17 7 7"/>
+            <line stroke-linecap="round" x1="17" y1="7" x2="7" y2="17"/>
+          </svg>
+          <span>Devolver a principal</span>
         </button>
       </div>
     </header>
@@ -56,21 +73,62 @@
           class="brand-logo"
           src="assets/nodaria-icon.png"
           alt="Logo de Nodaria"
-          width="32"
-          height="32"
+          width="30"
+          height="30"
         />
         <span class="brand-name">{{ title }}</span>
       </div>
 
-      <button
-        type="button"
-        class="btn btn-sm mobile-menu-toggle"
-        (click)="mobileMenuOpen.set(!mobileMenuOpen())"
-        [attr.aria-expanded]="mobileMenuOpen()"
-        aria-label="Abrir o cerrar menú de acciones"
-      >
-        {{ mobileMenuOpen() ? '✕ Cerrar menú' : '☰ Acciones' }}
-      </button>
+      <div class="mobile-quick-actions">
+        <button
+          type="button"
+          class="btn btn-sm mobile-theme-btn"
+          (click)="themeService.toggleTheme()"
+          [attr.aria-label]="
+            themeService.theme() === 'light'
+              ? 'Cambiar a modo oscuro'
+              : 'Cambiar a modo claro'
+          "
+        >
+          @if (themeService.theme() === 'light') {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          } @else {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <circle cx="12" cy="12" r="5"/>
+              <line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+              <line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+            </svg>
+          }
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-sm mobile-menu-toggle"
+          [class.btn-primary]="mobileMenuOpen()"
+          (click)="mobileMenuOpen.set(!mobileMenuOpen())"
+          [attr.aria-expanded]="mobileMenuOpen()"
+          aria-label="Abrir o cerrar menú de acciones"
+        >
+          @if (mobileMenuOpen()) {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <line stroke-linecap="round" x1="18" y1="6" x2="6" y2="18"/>
+              <line stroke-linecap="round" x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+            <span>Cerrar</span>
+          } @else {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <line stroke-linecap="round" x1="4" y1="7" x2="20" y2="7"/>
+              <line stroke-linecap="round" x1="4" y1="12" x2="20" y2="12"/>
+              <line stroke-linecap="round" x1="4" y1="17" x2="20" y2="17"/>
+            </svg>
+            <span>Menú</span>
+          }
+        </button>
+      </div>
     </div>
 
     <nav
@@ -78,7 +136,8 @@
       [class.is-open]="mobileMenuOpen()"
       aria-label="Acciones generales"
     >
-      <div class="topbar-group">
+      <!-- Zone 1: Lessons & Workspace Creation -->
+      <div class="topbar-group topbar-primary-cluster">
         <!-- Lessons dropdown -->
         <div class="lessons-dropdown-wrap" (click)="$event.stopPropagation()">
           <button
@@ -88,7 +147,15 @@
             (click)="toggleLessonsMenu($event)"
             [attr.aria-expanded]="showLessonsMenu()"
           >
-            Lecciones ({{ workspace.lessons().length }}) ▾
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+            </svg>
+            <span>Lecciones</span>
+            <span class="topbar-count-badge">{{ workspace.lessons().length }}</span>
+            <svg class="svg-icon chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <polyline stroke-linecap="round" stroke-linejoin="round" points="6 9 12 15 18 9"/>
+            </svg>
           </button>
 
           @if (showLessonsMenu()) {
@@ -138,39 +205,62 @@
           [class.is-active-action]="workspace.showCreateLesson()"
           (click)="onToggleCreateLesson()"
         >
-          + Nueva lección
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+            <line stroke-linecap="round" x1="12" y1="5" x2="12" y2="19"/>
+            <line stroke-linecap="round" x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          <span>Nueva lección</span>
         </button>
 
+        <!-- Zone 2: Add Content to Current Lesson (Segmented Pill) -->
         @if (workspace.activeLesson()) {
-          <span class="topbar-divider" aria-hidden="true"></span>
-
-          <button
-            type="button"
-            class="btn btn-sm"
-            [class.btn-primary]="workspace.addBlockMode() === 'pdf_document'"
-            (click)="onToggleAddBlock('pdf_document')"
-          >
-            + PDF local
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm"
-            [class.btn-primary]="workspace.addBlockMode() === 'video_interactive'"
-            (click)="onToggleAddBlock('video_interactive')"
-          >
-            + Video
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm"
-            [class.btn-primary]="workspace.addBlockMode() === 'rich_text'"
-            (click)="onToggleAddBlock('rich_text')"
-          >
-            + Texto
-          </button>
+          <div class="segmented-group topbar-add-group" role="group" aria-label="Agregar contenido a la lección">
+            <span class="topbar-add-prefix">Agregar:</span>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="workspace.addBlockMode() === 'pdf_document'"
+              (click)="onToggleAddBlock('pdf_document')"
+              title="Agregar un documento PDF desde tu equipo"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline stroke-linecap="round" stroke-linejoin="round" points="14 2 14 8 20 8"/>
+              </svg>
+              <span>PDF</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="workspace.addBlockMode() === 'video_interactive'"
+              (click)="onToggleAddBlock('video_interactive')"
+              title="Agregar un video de YouTube, local o desde tu nube"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="16" rx="2.5"/>
+                <polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/>
+              </svg>
+              <span>Video</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="workspace.addBlockMode() === 'rich_text'"
+              (click)="onToggleAddBlock('rich_text')"
+              title="Agregar un bloque de texto de estudio"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <line stroke-linecap="round" x1="4" y1="6" x2="20" y2="6"/>
+                <line stroke-linecap="round" x1="4" y1="12" x2="16" y2="12"/>
+                <line stroke-linecap="round" x1="4" y1="18" x2="13" y2="18"/>
+              </svg>
+              <span>Texto</span>
+            </button>
+          </div>
         }
       </div>
 
+      <!-- Zone 3: Status, Settings & Theme Utilities -->
       <div class="topbar-group topbar-utilities">
         @if (pwaInstall.canInstall() && !pwaInstall.isStandalone()) {
           <button
@@ -179,7 +269,12 @@
             (click)="pwaInstall.promptInstall()"
             title="Instalar Nodaria como aplicación en este equipo o celular para usarla incluso sin conexión"
           >
-            ⬇ Instalar app
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline stroke-linecap="round" stroke-linejoin="round" points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span>Instalar</span>
           </button>
         }
 
@@ -193,7 +288,7 @@
           title="Ver estado de guardado, sincronización y respaldo portátil"
         >
           <span class="sync-dot" aria-hidden="true"></span>
-          {{ syncPillLabel() }}
+          <span>{{ syncPillLabel() }}</span>
         </button>
 
         <button
@@ -202,7 +297,11 @@
           (click)="openSettings('pdf')"
           title="Configurar documentos PDF, almacenamiento y sincronización"
         >
-          ⚙ Ajustes
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span class="topbar-util-label">Ajustes</span>
         </button>
 
         @if (mascotService.mode() === 'hidden') {
@@ -212,21 +311,36 @@
             (click)="mascotService.setMode('active')"
             title="Volver a mostrar la mascota"
           >
-            Mostrar mascota
+            <span>Mascota</span>
           </button>
         }
 
         <button
           type="button"
-          class="btn btn-sm"
+          class="btn btn-sm desktop-theme-btn"
           (click)="themeService.toggleTheme()"
           [attr.aria-label]="
             themeService.theme() === 'light'
               ? 'Cambiar a modo oscuro'
               : 'Cambiar a modo claro'
           "
+          [title]="themeService.theme() === 'light' ? 'Cambiar a modo oscuro' : 'Cambiar a modo claro'"
         >
-          {{ themeService.theme() === 'light' ? '☾ Modo oscuro' : '☀ Modo claro' }}
+          @if (themeService.theme() === 'light') {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+            <span class="topbar-util-label">Oscuro</span>
+          } @else {
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <circle cx="12" cy="12" r="5"/>
+              <line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+              <line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+            </svg>
+            <span class="topbar-util-label">Claro</span>
+          }
         </button>
       </div>
     </nav>

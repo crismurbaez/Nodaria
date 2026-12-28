@@ -683,7 +683,10 @@ type LessonLayoutUndoAction =
                         title="Cambiar nombre de la sección"
                         aria-label="Cambiar nombre de la sección"
                       >
-                        ✎
+                        <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M12 20h9"/>
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+                        </svg>
                       </button>
                     }
                   </div>
@@ -728,28 +731,36 @@ type LessonLayoutUndoAction =
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      class="mini-size-btn"
-                      [disabled]="$index === 0"
-                      (click)="moveSectionStep(section.key, -1)"
-                      title="Mover sección antes"
-                    >
-                      ←
-                    </button>
-                    <button
-                      type="button"
-                      class="mini-size-btn"
-                      [disabled]="$index === orderedSections().length - 1"
-                      (click)="moveSectionStep(section.key, 1)"
-                      title="Mover sección después"
-                    >
-                      →
-                    </button>
+                    <div class="section-order-group" role="group" aria-label="Orden de la sección">
+                      <button
+                        type="button"
+                        class="mini-size-btn"
+                        [disabled]="$index === 0"
+                        (click)="moveSectionStep(section.key, -1)"
+                        title="Mover sección antes"
+                        aria-label="Mover sección antes"
+                      >
+                        <svg class="svg-icon mini-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                          <polyline stroke-linecap="round" stroke-linejoin="round" points="15 18 9 12 15 6"/>
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-size-btn"
+                        [disabled]="$index === orderedSections().length - 1"
+                        (click)="moveSectionStep(section.key, 1)"
+                        title="Mover sección después"
+                        aria-label="Mover sección después"
+                      >
+                        <svg class="svg-icon mini-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                          <polyline stroke-linecap="round" stroke-linejoin="round" points="9 18 15 12 9 6"/>
+                        </svg>
+                      </button>
+                    </div>
 
                     <button
                       type="button"
-                      class="mini-size-btn"
+                      class="mini-size-btn section-act-btn"
                       [class.active]="windowSync.isSectionDetached(lesson.id, section.key)"
                       (click)="onDetachOrFocusSection(lesson.id, section.key)"
                       [title]="
@@ -758,16 +769,23 @@ type LessonLayoutUndoAction =
                           : 'Abrir esta sección en una ventana aparte para llevarla a otra pantalla'
                       "
                     >
-                      {{
-                        windowSync.isSectionDetached(lesson.id, section.key)
-                          ? '↗ En otra pantalla'
-                          : '↗ Otra ventana'
-                      }}
+                      <svg class="svg-icon mini-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                        <polyline stroke-linecap="round" stroke-linejoin="round" points="15 3 21 3 21 9"/>
+                        <line stroke-linecap="round" x1="10" y1="14" x2="21" y2="3"/>
+                      </svg>
+                      <span class="section-act-label">
+                        {{
+                          windowSync.isSectionDetached(lesson.id, section.key)
+                            ? 'En otra pantalla'
+                            : 'Otra ventana'
+                        }}
+                      </span>
                     </button>
 
                     <button
                       type="button"
-                      class="mini-size-btn"
+                      class="mini-size-btn section-act-btn"
                       [class.active]="fullscreenSectionKey() === section.key"
                       (click)="toggleSectionFullscreen(section.key)"
                       [title]="
@@ -776,16 +794,39 @@ type LessonLayoutUndoAction =
                           : 'Ver esta sección en pantalla completa'
                       "
                     >
-                      {{ fullscreenSectionKey() === section.key ? '✕ Salir' : '⛶ Pantalla completa' }}
+                      @if (fullscreenSectionKey() === section.key) {
+                        <svg class="svg-icon mini-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                          <polyline stroke-linecap="round" stroke-linejoin="round" points="4 14 10 14 10 20"/>
+                          <polyline stroke-linecap="round" stroke-linejoin="round" points="20 10 14 10 14 4"/>
+                          <line stroke-linecap="round" x1="14" y1="10" x2="21" y2="3"/>
+                          <line stroke-linecap="round" x1="3" y1="21" x2="10" y2="14"/>
+                        </svg>
+                        <span class="section-act-label">Salir</span>
+                      } @else {
+                        <svg class="svg-icon mini-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                          <polyline stroke-linecap="round" stroke-linejoin="round" points="15 3 21 3 21 9"/>
+                          <polyline stroke-linecap="round" stroke-linejoin="round" points="9 21 3 21 3 15"/>
+                          <line stroke-linecap="round" x1="21" y1="3" x2="14" y2="10"/>
+                          <line stroke-linecap="round" x1="3" y1="21" x2="10" y2="14"/>
+                        </svg>
+                        <span class="section-act-label">Pantalla completa</span>
+                      }
                     </button>
 
                     @if (section.block) {
                       <button
                         type="button"
-                        class="btn btn-sm btn-danger"
+                        class="mini-size-btn section-act-btn is-danger-btn"
                         (click)="deleteBlock(section.block)"
+                        title="Eliminar esta sección"
+                        aria-label="Eliminar esta sección"
                       >
-                        Eliminar sección
+                        <svg class="svg-icon mini-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                          <polyline stroke-linecap="round" stroke-linejoin="round" points="3 6 5 6 21 6"/>
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M10 11v6M14 11v6"/>
+                        </svg>
+                        <span class="section-act-label">Eliminar</span>
                       </button>
                     }
                   </div>

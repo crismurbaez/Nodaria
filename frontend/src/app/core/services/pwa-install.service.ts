@@ -65,11 +65,31 @@ export class PwaInstallService {
 
   private registerServiceWorker(): void {
     if (!('serviceWorker' in navigator)) return;
-    const isSecure =
-      window.location.protocol === 'https:' ||
-      window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1';
-    if (!isSecure) return;
+
+    const isLocalDev =
+      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+
+    // In local development, unregister any previously installed SW & clear stale caches
+    // so live code edits always appear immediately without needing a hard refresh.
+    if (isLocalDev) {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => undefined);
+      if ('caches' in window) {
+        caches
+          .keys()
+          .then((keys) =>
+            Promise.all(
+              keys.filter((k) => k.startsWith('nodaria-')).map((k) => caches.delete(k)),
+            ),
+          )
+          .catch(() => undefined);
+      }
+      return;
+    }
+
+    if (window.location.protocol !== 'https:') return;
 
     window.addEventListener('load', () => {
       navigator.serviceWorker

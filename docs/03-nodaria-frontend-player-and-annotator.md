@@ -302,3 +302,4 @@ Al confirmar, se aplican clases en el contenedor de la lección:
 3. **Paso 5:** probar `annotatable-text` resaltando, subrayando y agregando/editando/borrando notas, recargando la página para validar `startOffset` y `endOffset`.
 4. **Paso 6:** probar `print-options-modal` y `@media print` en *"Guardar como PDF"* con marcas/notas, solo marcas y versión limpia.
 5. **Paso 7:** probar `mascot-widget` en los modos `active`, `muted` y `hidden` y verificar persistencia tras recargar.
+6. **Paso 8 (UX/UI, navegación PDF y responsivo):** verificar flechas flotantes laterales sobre el PDF (se ocultan automáticamente al editar/escribir notas o textos libres), navegación con `Alt + ←/→`, `Alt + rueda` (y opción opcional en el menú `Más`) y swipe táctil, nueva agrupación en 2 filas de la barra PDF y 3 zonas en la barra superior con íconos SVG, y adaptación responsiva en escritorio, tablet y móvil.

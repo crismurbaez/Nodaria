@@ -198,197 +198,38 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
   template: `
     <section class="pdf-viewer card">
       <header class="pdf-toolbar no-print">
-        <div class="pdf-title-group">
-          <span class="badge badge-primary">PDF</span>
-          <div>
-            <h3 class="pdf-title">{{ pdfContent().title || pdfContent().fileName }}</h3>
-            <div class="pdf-meta-line">
-              <span class="pdf-filename">{{ pdfContent().fileName }}</span>
-              @if (canWriteDirect()) {
-                <span
-                  class="badge badge-emerald"
-                  title="Archivo conectado directamente desde tu equipo sin duplicar espacio"
-                >
-                  Conectado a tu archivo
-                </span>
-              } @else if (pdfLoaded()) {
-                <span class="badge" title="Copia abierta en el navegador">
-                  Copia en el navegador
-                </span>
-              }
+        <!-- Row 1: Document Identity + Primary Actions -->
+        <div class="pdf-toolbar-top">
+          <div class="pdf-title-group">
+            <span class="pdf-doc-icon" aria-hidden="true">
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline stroke-linecap="round" stroke-linejoin="round" points="14 2 14 8 20 8"/>
+                <line x1="8" y1="13" x2="16" y2="13"/>
+                <line x1="8" y1="17" x2="13" y2="17"/>
+              </svg>
+            </span>
+            <div class="pdf-title-meta">
+              <h3 class="pdf-title">{{ pdfContent().title || pdfContent().fileName }}</h3>
+              <div class="pdf-meta-line">
+                <span class="pdf-filename">{{ pdfContent().fileName }}</span>
+                @if (canWriteDirect()) {
+                  <span
+                    class="badge badge-emerald"
+                    title="Archivo conectado directamente desde tu equipo sin duplicar espacio"
+                  >
+                    Conectado a tu archivo
+                  </span>
+                } @else if (pdfLoaded()) {
+                  <span class="badge" title="Copia abierta en el navegador">
+                    Copia en el navegador
+                  </span>
+                }
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="pdf-controls">
-          <!-- 1 page vs 2 pages spread toggle -->
-          <div class="control-group" role="group" aria-label="Disposición de páginas">
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="pageLayout() === 'single'"
-              (click)="setPageLayout('single')"
-              title="Ver 1 página a ancho completo"
-            >
-              1 página
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="pageLayout() === 'double'"
-              (click)="setPageLayout('double')"
-              [disabled]="totalPages() < 2"
-              title="Ver 2 páginas lado a lado"
-            >
-              2 páginas
-            </button>
-          </div>
-
-          <!-- Interactive tool mode -->
-          <div class="control-group" role="group" aria-label="Herramienta del visor">
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="toolMode() === 'text'"
-              (click)="setToolMode('text')"
-              title="Seleccionar texto del PDF (incluso sobre textos ya resaltados)"
-            >
-              Texto
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="toolMode() === 'select'"
-              (click)="setToolMode('select')"
-              title="Dibujar un recuadro arrastrando el ratón para seleccionar una o varias anotaciones en el PDF"
-            >
-              ⬚ Seleccionar
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="toolMode() === 'box'"
-              (click)="setToolMode('box')"
-              title="Arrastrar caja sobre diagramas o ilustraciones"
-            >
-              Caja / Diagrama
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="toolMode() === 'free_note'"
-              (click)="setToolMode('free_note')"
-              title="Hacer clic en cualquier parte del PDF para agregar una tarjeta de nota"
-            >
-              + Nota
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="toolMode() === 'free_text'"
-              (click)="setToolMode('free_text')"
-              title="Escribir texto libre directamente sobre cualquier zona del PDF"
-            >
-              + Texto libre
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="toolMode() === 'pan' || spacePanning()"
-              (click)="setToolMode('pan')"
-              title="Mover el documento arrastrando con la mano (también puedes mantener Espacio)"
-            >
-              ✋ Mover
-            </button>
-          </div>
-
-          <!-- Navigation -->
-          <div class="control-group" role="group" aria-label="Navegación de página">
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="stepPages(-1)"
-              [disabled]="!pdfLoaded() || currentPage() <= 1"
-            >
-              ← Anterior
-            </button>
-
-            <label class="page-jump">
-              <span class="sr-only">Página</span>
-              <input
-                type="number"
-                class="input page-input"
-                [min]="1"
-                [max]="totalPages()"
-                [ngModel]="pageInput()"
-                (ngModelChange)="pageInput.set($event)"
-                (keydown.enter)="jumpToInputPage()"
-                (blur)="jumpToInputPage()"
-                [disabled]="!pdfLoaded()"
-              />
-              <span class="page-total">/ {{ totalPages() }}</span>
-            </label>
-
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="stepPages(1)"
-              [disabled]="!pdfLoaded() || !canGoNext()"
-            >
-              Siguiente →
-            </button>
-          </div>
-
-          <!-- Zoom (editable percentage!) & Fit Width -->
-          <div class="control-group" role="group" aria-label="Zoom">
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="changeZoom(-0.15)"
-              [disabled]="!pdfLoaded() || scale() <= 0.45"
-              title="Alejar"
-            >
-              −
-            </button>
-            <label class="zoom-input-wrap" title="Escribe el porcentaje de zoom y pulsa Enter">
-              <span class="sr-only">Porcentaje de zoom</span>
-              <input
-                type="number"
-                class="input zoom-input"
-                min="45"
-                max="300"
-                step="5"
-                [ngModel]="zoomInput()"
-                (ngModelChange)="zoomInput.set($event)"
-                (keydown.enter)="applyZoomInput()"
-                (blur)="applyZoomInput()"
-                [disabled]="!pdfLoaded()"
-              />
-              <span class="zoom-suffix">%</span>
-            </label>
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="changeZoom(0.15)"
-              [disabled]="!pdfLoaded() || scale() >= 3.0"
-              title="Acercar"
-            >
-              +
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-emerald]="fitWidth()"
-              (click)="enableFitWidth()"
-              [disabled]="!pdfLoaded()"
-              title="Ajustar al ancho completo disponible"
-            >
-              Ajustar ancho
-            </button>
-          </div>
-
-          <!-- Interop & Relink -->
-          <div class="control-group" role="group" aria-label="Sincronización PDF">
+          <div class="pdf-primary-actions">
             <button
               type="button"
               class="btn btn-sm"
@@ -397,45 +238,30 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               [disabled]="!pdfLoaded()"
               title="Buscar texto dentro del documento PDF (Ctrl+F)"
             >
-              🔍 Buscar
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"/>
+                <line x1="20" y1="20" x2="16.65" y2="16.65"/>
+              </svg>
+              <span class="btn-label-md">Buscar</span>
             </button>
+
             <button
               type="button"
               class="btn btn-sm"
               [class.btn-primary]="showBookmarksPanel()"
               (click)="toggleBookmarksPanel()"
               [disabled]="!pdfLoaded()"
-              title="Mostrar u ocultar el panel de marcadores (índice) del PDF"
+              title="Mostrar u ocultar el índice de marcadores del PDF"
             >
-              📑 Marcadores{{ totalBookmarksCount() > 0 ? ' (' + totalBookmarksCount() + ')' : '' }}
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+              </svg>
+              <span class="btn-label-md">Marcadores</span>
+              @if (totalBookmarksCount() > 0) {
+                <span class="btn-count-pill">{{ totalBookmarksCount() }}</span>
+              }
             </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="relinkPdfFile()"
-              [disabled]="loadingPdf() || interopBusy()"
-              title="Cambiar o volver a seleccionar el archivo PDF sin borrar tus anotaciones ni nodos"
-            >
-              Revincular archivo
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="importAllExternalAnnotations()"
-              [disabled]="!pdfLoaded() || interopBusy()"
-              title="Buscar e integrar anotaciones y resaltados creados en otros lectores de PDF"
-            >
-              Traer anotaciones del PDF
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="repairPdfCopy()"
-              [disabled]="!pdfLoaded() || interopBusy() || repairBusy()"
-              title="Crear una copia reparada de este PDF conservando el texto seleccionable y tus anotaciones"
-            >
-              {{ repairBusy() ? 'Reparando PDF…' : 'Reparar copia' }}
-            </button>
+
             <app-undo-split-button
               [items]="undoDisplayItems()"
               [busy]="undoBusy() || interopBusy()"
@@ -444,6 +270,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               (undoItem)="undoPdfActionAt($event)"
               (undoAll)="undoAllPdfActions()"
             />
+
             <button
               type="button"
               class="btn btn-sm"
@@ -457,14 +284,330 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   : 'Descargar una copia del PDF con todas tus anotaciones, resaltados y subrayados'
               "
             >
-              @if (interopBusy()) {
-                Guardando PDF…
-              } @else if (shouldWriteDirectToDisk()) {
-                Guardar en PDF{{ unsavedPdfChanges() > 0 ? ' (' + unsavedPdfChanges() + ')' : '' }}
-              } @else {
-                Exportar copia PDF ({{ annotations().length }})
-              }
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                <polyline stroke-linecap="round" stroke-linejoin="round" points="17 21 17 13 7 13 7 21"/>
+                <polyline stroke-linecap="round" stroke-linejoin="round" points="7 3 7 8 15 8"/>
+              </svg>
+              <span>
+                @if (interopBusy()) {
+                  Guardando…
+                } @else if (shouldWriteDirectToDisk()) {
+                  Guardar PDF{{ unsavedPdfChanges() > 0 ? ' (' + unsavedPdfChanges() + ')' : '' }}
+                } @else {
+                  Exportar PDF ({{ annotations().length }})
+                }
+              </span>
             </button>
+
+            <!-- Secondary PDF options dropdown ("Más") -->
+            <div class="pdf-more-wrap" (click)="$event.stopPropagation()">
+              <button
+                type="button"
+                class="btn btn-sm btn-icon-label"
+                [class.btn-primary]="showPdfMoreMenu()"
+                (click)="togglePdfMoreMenu($event)"
+                [attr.aria-expanded]="showPdfMoreMenu()"
+                title="Más opciones del documento y navegación"
+                aria-label="Más opciones del documento"
+              >
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <circle cx="12" cy="5" r="1.5" fill="currentColor" stroke="none"/>
+                  <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+                  <circle cx="12" cy="19" r="1.5" fill="currentColor" stroke="none"/>
+                </svg>
+                <span class="btn-label-lg">Más</span>
+              </button>
+
+              @if (showPdfMoreMenu()) {
+                <div class="pdf-more-popover card" [appKeepInViewport]="showPdfMoreMenu()">
+                  <div class="pdf-more-section-label">Archivo PDF</div>
+                  <button
+                    type="button"
+                    class="ctx-item pdf-more-item"
+                    (click)="relinkPdfFile(); showPdfMoreMenu.set(false)"
+                    [disabled]="loadingPdf() || interopBusy()"
+                  >
+                    <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                    </svg>
+                    <span>Revincular archivo PDF</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="ctx-item pdf-more-item"
+                    (click)="importAllExternalAnnotations(); showPdfMoreMenu.set(false)"
+                    [disabled]="!pdfLoaded() || interopBusy()"
+                  >
+                    <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline stroke-linecap="round" stroke-linejoin="round" points="7 10 12 15 17 10"/>
+                      <line x1="12" y1="15" x2="12" y2="3"/>
+                    </svg>
+                    <span>Traer anotaciones del PDF</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="ctx-item pdf-more-item"
+                    (click)="repairPdfCopy(); showPdfMoreMenu.set(false)"
+                    [disabled]="!pdfLoaded() || interopBusy() || repairBusy()"
+                  >
+                    <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+                    </svg>
+                    <span>{{ repairBusy() ? 'Reparando copia…' : 'Reparar copia del PDF' }}</span>
+                  </button>
+
+                  <div class="ctx-divider"></div>
+                  <div class="pdf-more-section-label">Navegación de páginas</div>
+
+                  <button
+                    type="button"
+                    class="ctx-item pdf-more-toggle"
+                    (click)="toggleWheelPageTurn()"
+                    title="Si lo activas, girar la rueda del ratón sobre el PDF cambiará de página directamente. Desactivado por defecto para no bloquear el desplazamiento vertical por las secciones."
+                  >
+                    <span class="pdf-more-toggle-text">
+                      <strong>Cambiar página con la rueda</strong>
+                      <small>Siempre disponible con Alt + rueda</small>
+                    </span>
+                    <span class="mini-switch" [class.is-on]="wheelPageTurnEnabled()">
+                      {{ wheelPageTurnEnabled() ? 'Sí' : 'No' }}
+                    </span>
+                  </button>
+
+                  <div class="pdf-more-shortcuts">
+                    <span><strong>Alt + ← / →</strong> pasar página</span>
+                    <span><strong>Alt + rueda</strong> pasar página</span>
+                    <span><strong>Espacio</strong> mover con mano</span>
+                  </div>
+                </div>
+              }
+            </div>
+          </div>
+        </div>
+
+        <!-- Row 2: Studio Bar (Tools | Page Navigation | Layout & Zoom) -->
+        <div class="pdf-toolbar-studio">
+          <!-- Interactive tool mode -->
+          <div class="segmented-group pdf-tools-group" role="group" aria-label="Herramienta del visor">
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="toolMode() === 'text' && !spacePanning()"
+              (click)="setToolMode('text')"
+              title="Seleccionar texto del PDF (incluso sobre textos ya resaltados)"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 7V4h16v3M9 20h6M12 4v16"/>
+              </svg>
+              <span class="tool-btn-label">Texto</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="toolMode() === 'select' && !spacePanning()"
+              (click)="setToolMode('select')"
+              title="Dibujar un recuadro arrastrando el ratón para seleccionar una o varias anotaciones en el PDF"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2.5"/>
+              </svg>
+              <span class="tool-btn-label">Seleccionar</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="toolMode() === 'box' && !spacePanning()"
+              (click)="setToolMode('box')"
+              title="Arrastrar caja sobre diagramas o ilustraciones"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <circle cx="8.5" cy="8.5" r="1.5"/>
+                <polyline points="21 15 16 10 5 21"/>
+              </svg>
+              <span class="tool-btn-label">Diagrama</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="toolMode() === 'free_note' && !spacePanning()"
+              (click)="setToolMode('free_note')"
+              title="Hacer clic en cualquier parte del PDF para agregar una tarjeta de nota"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3z"/>
+                <polyline points="14 3 14 9 20 9"/>
+              </svg>
+              <span class="tool-btn-label">Nota</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="toolMode() === 'free_text' && !spacePanning()"
+              (click)="setToolMode('free_text')"
+              title="Escribir texto libre directamente sobre cualquier zona del PDF"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 20h9"/>
+                <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+              </svg>
+              <span class="tool-btn-label">Texto libre</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="toolMode() === 'pan' || spacePanning()"
+              (click)="setToolMode('pan')"
+              title="Mover el documento arrastrando con la mano (también puedes mantener Espacio)"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M18 11V6a2 2 0 0 0-4 0v4M14 10V4a2 2 0 0 0-4 0v6M10 10V5a2 2 0 0 0-4 0v8l-1.2-1.2a2 2 0 0 0-2.8 2.8l4.4 4.8A5 5 0 0 0 10.1 21H14a6 6 0 0 0 6-6v-4a2 2 0 0 0-2-2z"/>
+              </svg>
+              <span class="tool-btn-label">Mover</span>
+            </button>
+          </div>
+
+          <div class="pdf-studio-right">
+            <!-- Navigation -->
+            <div class="segmented-group pdf-nav-group" role="group" aria-label="Navegación de página">
+              <button
+                type="button"
+                class="seg-btn seg-btn-icon"
+                (click)="stepPages(-1)"
+                [disabled]="!pdfLoaded() || currentPage() <= 1"
+                title="Página anterior (Alt + ←)"
+                aria-label="Página anterior"
+              >
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <polyline stroke-linecap="round" stroke-linejoin="round" points="15 18 9 12 15 6"/>
+                </svg>
+              </button>
+
+              <label class="page-jump">
+                <span class="sr-only">Página</span>
+                <input
+                  type="number"
+                  class="input page-input"
+                  [min]="1"
+                  [max]="totalPages()"
+                  [ngModel]="pageInput()"
+                  (ngModelChange)="pageInput.set($event)"
+                  (keydown.enter)="jumpToInputPage()"
+                  (blur)="jumpToInputPage()"
+                  [disabled]="!pdfLoaded()"
+                />
+                <span class="page-total">/ {{ totalPages() }}</span>
+              </label>
+
+              <button
+                type="button"
+                class="seg-btn seg-btn-icon"
+                (click)="stepPages(1)"
+                [disabled]="!pdfLoaded() || !canGoNext()"
+                title="Página siguiente (Alt + →)"
+                aria-label="Página siguiente"
+              >
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <polyline stroke-linecap="round" stroke-linejoin="round" points="9 18 15 12 9 6"/>
+                </svg>
+              </button>
+            </div>
+
+            <!-- 1 page vs 2 pages spread toggle -->
+            <div class="segmented-group pdf-layout-group" role="group" aria-label="Disposición de páginas">
+              <button
+                type="button"
+                class="seg-btn"
+                [class.is-active]="pageLayout() === 'single'"
+                (click)="setPageLayout('single')"
+                title="Ver 1 página a ancho completo"
+              >
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <rect x="5" y="3" width="14" height="18" rx="2"/>
+                </svg>
+                <span class="tool-btn-label-sm">1 pág.</span>
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                [class.is-active]="pageLayout() === 'double'"
+                (click)="setPageLayout('double')"
+                [disabled]="totalPages() < 2"
+                title="Ver 2 páginas lado a lado"
+              >
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <rect x="2.5" y="4" width="8.5" height="16" rx="1.5"/>
+                  <rect x="13" y="4" width="8.5" height="16" rx="1.5"/>
+                </svg>
+                <span class="tool-btn-label-sm">2 págs.</span>
+              </button>
+            </div>
+
+            <!-- Zoom (editable percentage!) & Fit Width -->
+            <div class="segmented-group pdf-zoom-group" role="group" aria-label="Zoom">
+              <button
+                type="button"
+                class="seg-btn seg-btn-icon"
+                (click)="changeZoom(-0.15)"
+                [disabled]="!pdfLoaded() || scale() <= 0.45"
+                title="Alejar"
+                aria-label="Alejar"
+              >
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <line x1="5" y1="12" x2="19" y2="12"/>
+                </svg>
+              </button>
+              <label class="zoom-input-wrap" title="Escribe el porcentaje de zoom y pulsa Enter">
+                <span class="sr-only">Porcentaje de zoom</span>
+                <input
+                  type="number"
+                  class="input zoom-input"
+                  min="45"
+                  max="300"
+                  step="5"
+                  [ngModel]="zoomInput()"
+                  (ngModelChange)="zoomInput.set($event)"
+                  (keydown.enter)="applyZoomInput()"
+                  (blur)="applyZoomInput()"
+                  [disabled]="!pdfLoaded()"
+                />
+                <span class="zoom-suffix">%</span>
+              </label>
+              <button
+                type="button"
+                class="seg-btn seg-btn-icon"
+                (click)="changeZoom(0.15)"
+                [disabled]="!pdfLoaded() || scale() >= 3.0"
+                title="Acercar"
+                aria-label="Acercar"
+              >
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19"/>
+                  <line x1="5" y1="12" x2="19" y2="12"/>
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                [class.is-emerald-active]="fitWidth()"
+                (click)="enableFitWidth()"
+                [disabled]="!pdfLoaded()"
+                title="Ajustar al ancho completo disponible"
+              >
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9"/>
+                  <polyline points="9 21 3 21 3 15"/>
+                  <line x1="21" y1="3" x2="14" y2="10"/>
+                  <line x1="3" y1="21" x2="10" y2="14"/>
+                </svg>
+                <span class="tool-btn-label-sm">Ajustar</span>
+              </button>
+            </div>
           </div>
         </div>
       </header>
@@ -884,6 +1027,52 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
           </aside>
         }
 
+      <!-- Stage Viewport Wrapper: houses sticky floating page arrows (non-blocking) + PDF canvas scroll -->
+      <div class="pdf-stage-viewport">
+        @if (pdfLoaded() && totalPages() > 1) {
+          <div
+            class="pdf-floating-nav-rail no-print"
+            [class.is-hidden-while-editing]="isPdfFloatingNavHidden()"
+            aria-label="Navegación rápida de páginas"
+          >
+            <button
+              type="button"
+              class="pdf-float-arrow is-prev"
+              [disabled]="currentPage() <= 1"
+              (mousedown)="$event.stopPropagation()"
+              (click)="stepPages(-1); $event.stopPropagation()"
+              [title]="
+                currentPage() > 1
+                  ? 'Página anterior (Alt + ← · Alt + rueda)'
+                  : 'Estás en la primera página'
+              "
+              aria-label="Página anterior"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <polyline stroke-linecap="round" stroke-linejoin="round" points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              class="pdf-float-arrow is-next"
+              [disabled]="!canGoNext()"
+              (mousedown)="$event.stopPropagation()"
+              (click)="stepPages(1); $event.stopPropagation()"
+              [title]="
+                canGoNext()
+                  ? 'Página siguiente (Alt + → · Alt + rueda)'
+                  : 'Estás en la última página'
+              "
+              aria-label="Página siguiente"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <polyline stroke-linecap="round" stroke-linejoin="round" points="9 18 15 12 9 6"/>
+              </svg>
+            </button>
+          </div>
+        }
+
       <!-- Full vertical height PDF viewport (horizontal scroll only when zoomed wider than viewport!) -->
       <div
         #canvasScroll
@@ -894,6 +1083,9 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
         (mousemove)="onScrollContainerMouseMove($event)"
         (mouseup)="onScrollContainerMouseUp()"
         (mouseleave)="onScrollContainerMouseUp()"
+        (wheel)="onPdfStageWheel($event)"
+        (touchstart)="onPdfTouchStart($event)"
+        (touchend)="onPdfTouchEnd($event)"
       >
         <div
           #pagesHost
@@ -1497,6 +1689,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             </div>
           }
         </div>
+      </div>
       </div>
       </div>
 
@@ -2855,6 +3048,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly isPanDragging = signal(false);
   readonly showAnnotationsTray = signal(true);
   readonly trayBodyHeightPx = signal<number | null>(null);
+  readonly showPdfMoreMenu = signal(false);
+  readonly wheelPageTurnEnabled = signal<boolean>(this.readWheelPageTurnPref());
+  private lastWheelTurnAt = 0;
+  private pdfTouchStart: { x: number; y: number; time: number } | null = null;
 
   // Full-Document PDF Text Search (Ctrl+F)
   readonly showSearchBar = signal(false);
@@ -2973,6 +3170,28 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly trayMarqueeRect = signal<{ left: number; top: number; width: number; height: number } | null>(null);
 
   readonly isPanActive = computed(() => this.toolMode() === 'pan' || this.spacePanning());
+
+  /**
+   * Automatically hides & disables the floating side arrows whenever the user is writing,
+   * editing a note/free text, placing text on the PDF, selecting, dragging, or opening a menu,
+   * so the arrows NEVER obstruct or intercept clicks/typing over the document.
+   */
+  readonly isPdfFloatingNavHidden = computed(
+    () =>
+      !this.pdfLoaded() ||
+      this.totalPages() <= 1 ||
+      this.editingAnnotationId() !== null ||
+      this.showNoteComposer() ||
+      this.pendingSelection() !== null ||
+      this.draggingNoteId() !== null ||
+      this.isPanDragging() ||
+      this.draftBox() !== null ||
+      this.pdfMarqueeBox() !== null ||
+      this.contextMenu() !== null ||
+      this.overlapPicker() !== null ||
+      this.toolMode() === 'free_note' ||
+      this.toolMode() === 'free_text',
+  );
 
   readonly totalBookmarksCount = computed<number>(() => {
     const countItems = (items: PdfBookmarkItem[]): number =>
@@ -3600,6 +3819,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
 
     if (event.key === 'Escape') {
+      if (this.showPdfMoreMenu()) {
+        this.showPdfMoreMenu.set(false);
+        return;
+      }
       if (this.showSearchBar()) {
         this.closeSearchBar();
         return;
@@ -3609,6 +3832,27 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.clearPendingSelection();
       this.clearTraySelection();
       return;
+    }
+
+    // Conflict-free keyboard page navigation: Alt + ArrowLeft / ArrowRight
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !isTyping &&
+      this.pdfLoaded() &&
+      this.totalPages() > 1
+    ) {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        this.stepPages(-1);
+        return;
+      }
+      if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        this.stepPages(1);
+        return;
+      }
     }
 
     if (event.code === 'Space' && !isTyping && this.pdfLoaded() && !this.spacePanning()) {
@@ -3645,6 +3889,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   @HostListener('window:click')
   onWindowClick(): void {
+    if (this.showPdfMoreMenu()) {
+      this.showPdfMoreMenu.set(false);
+    }
     if (this.contextMenu()) {
       this.closeContextMenu();
     }
@@ -7609,6 +7856,92 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   // --- Navigation & Editable Zoom (persisted per PDF!) ---
+  togglePdfMoreMenu(event: MouseEvent): void {
+    event.stopPropagation();
+    this.showPdfMoreMenu.set(!this.showPdfMoreMenu());
+  }
+
+  toggleWheelPageTurn(): void {
+    const next = !this.wheelPageTurnEnabled();
+    this.wheelPageTurnEnabled.set(next);
+    try {
+      localStorage.setItem('nodaria_pdf_wheel_nav', next ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private readWheelPageTurnPref(): boolean {
+    try {
+      return localStorage.getItem('nodaria_pdf_wheel_nav') === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  onPdfStageWheel(event: WheelEvent): void {
+    if (!this.pdfLoaded() || this.totalPages() <= 1) return;
+    if (event.ctrlKey || event.metaKey) return; // preserve browser pinch/zoom
+    if (this.isEditableTarget(event.target)) return;
+
+    // Trigger page turn ONLY when Alt is held OR when the user explicitly opted into wheel-page-turn.
+    // Default behavior keeps normal vertical scrolling completely intact across the tall PDF and sections below.
+    const shouldTurnPage = event.altKey || this.wheelPageTurnEnabled();
+    if (!shouldTurnPage) return;
+
+    const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    if (Math.abs(delta) < 12) return;
+
+    const direction: -1 | 1 = delta > 0 ? 1 : -1;
+    const canMove = direction === 1 ? this.canGoNext() : this.currentPage() > 1;
+    if (!canMove) {
+      // At the first/last page: release wheel so user can still scroll naturally to other sections!
+      return;
+    }
+
+    event.preventDefault();
+    const now = Date.now();
+    if (now - this.lastWheelTurnAt < 240) return;
+    this.lastWheelTurnAt = now;
+    this.stepPages(direction);
+  }
+
+  onPdfTouchStart(event: TouchEvent): void {
+    if (event.touches.length !== 1 || !this.pdfLoaded() || this.totalPages() <= 1) {
+      this.pdfTouchStart = null;
+      return;
+    }
+    if (this.isPdfFloatingNavHidden()) {
+      this.pdfTouchStart = null;
+      return;
+    }
+    const t = event.touches[0];
+    this.pdfTouchStart = { x: t.clientX, y: t.clientY, time: Date.now() };
+  }
+
+  onPdfTouchEnd(event: TouchEvent): void {
+    const start = this.pdfTouchStart;
+    this.pdfTouchStart = null;
+    if (!start || event.changedTouches.length !== 1) return;
+    const elapsed = Date.now() - start.time;
+    if (elapsed > 650) return;
+
+    // Do not hijack swipe if horizontally zoomed wider than the container
+    const scroller = this.canvasScrollRef?.nativeElement;
+    if (scroller && scroller.scrollWidth > scroller.clientWidth + 12) return;
+
+    const t = event.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 72 && Math.abs(dx) > Math.abs(dy) * 1.8) {
+      if (dx < 0 && this.canGoNext()) {
+        this.stepPages(1);
+      } else if (dx > 0 && this.currentPage() > 1) {
+        this.stepPages(-1);
+      }
+    }
+  }
+
   stepPages(direction: -1 | 1): void {
     const step = this.pageLayout() === 'double' ? 2 : 1;
     this.goToPage(this.currentPage() + direction * step);

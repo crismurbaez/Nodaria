@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nodaria-static-v1';
+const CACHE_NAME = 'nodaria-static-v2';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
@@ -36,6 +36,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
+  // Never cache local development server assets so live edits always appear immediately
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return;
+
   // Never cache API calls
   if (url.pathname.startsWith('/api')) return;
 
@@ -55,7 +58,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets (JS/CSS/WASM/worker/images): stale-while-revalidate
+  // App bundles (JS / CSS): network-first so new updates appear immediately, falling back to cache offline
+  if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css')) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok && res.type === 'basic') {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req)),
+    );
+    return;
+  }
+
+  // Static media/assets (images, icons, wasm, manifest): stale-while-revalidate
   event.respondWith(
     caches.match(req).then((cached) => {
       const fetchPromise = fetch(req)

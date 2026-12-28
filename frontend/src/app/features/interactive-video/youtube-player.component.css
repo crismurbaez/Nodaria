@@ -10,9 +10,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.7rem 1rem;
+  padding: 0.7rem 0.95rem;
   border-bottom: 1px solid var(--border-color);
-  background-color: var(--bg-subtle);
+  background-color: var(--bg-toolbar);
 }
 
 .yt-title-wrap {
@@ -1124,6 +1124,37 @@
   border-radius: 3px;
   pointer-events: none;
   z-index: 1150;
+}
+
+@media (max-width: 768px) {
+  .yt-header,
+  .yt-study-bar,
+  .yt-chapters-section {
+    padding: 0.6rem 0.7rem;
+  }
+
+  .yt-chapters-list {
+    grid-template-columns: 1fr;
+  }
+
+  .video-ann-card {
+    width: 100%;
+  }
+}
+
+@media (max-width: 520px) {
+  .yt-header-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .yt-study-bar {
+    gap: 0.35rem;
+  }
+
+  .yt-study-bar .btn {
+    flex: 1 1 auto;
+  }
 }
 
 @media print {

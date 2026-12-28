@@ -11,7 +11,7 @@
 
 Al abrir Nodaria verás cuatro zonas principales:
 
-1. **Barra superior fija:** concentra todas las acciones generales de la aplicación (`Lecciones`, `+ Nueva lección`, `+ PDF local`, `+ Video YouTube`, `+ Texto`, indicador de estado de guardado/sincronización, `⚙ Ajustes`, control para mostrar la mascota si la ocultaste y el selector de `Modo oscuro / Modo claro`). En pantallas pequeñas se agrupa bajo el botón **`☰ Acciones`**.
+1. **Barra superior fija:** concentra las acciones generales organizadas en tres zonas claras con íconos: navegación de lecciones (`Lecciones` y `Nueva lección`), creación de contenido (`PDF`, `Video`, `Texto`) y utilidades (estado de guardado/sincronización, `Ajustes`, botón de mascota si la ocultaste y selector de tema `Oscuro / Claro`). En pantallas pequeñas el botón de tema permanece a mano y el resto se agrupa bajo el botón **`Menú`**.
 2. **Área principal de estudio:** ocupa todo el ancho disponible de la pantalla para que puedas leer tus documentos PDF, ver videos y repasar textos con comodidad.
 3. **Mapa de conceptos (Red Conceptual):** se ubica debajo de tu material de estudio para que puedas organizar las ideas importantes de la lección y saltar directamente a las páginas del PDF vinculadas.
 4. **Mascota motivadora:** aparece de forma discreta en la esquina inferior derecha para acompañarte con mensajes breves (puedes silenciarla u ocultarla cuando prefieras).
@@ -62,14 +62,20 @@ Nodaria te permite estudiar libros y apuntes extensos manteniendo los archivos e
 
 > **Nota sobre privacidad y espacio:** tu archivo PDF permanece en tu equipo o navegador y nunca se sube como archivo pesado a un almacenamiento externo. Al volver a abrir tu navegador en una nueva sesión, es posible que aparezca un botón **`Autorizar y abrir`** para confirmar con un clic el acceso al documento en tu equipo.
 
-### Leer, hacer zoom y conservar tus preferencias de vista
-En la barra del visor de PDF dispones de los siguientes controles:
-- **`1 página` / `2 páginas`:** alterna entre leer una página a ancho completo o dos páginas lado a lado (como un libro abierto).
-- **`← Anterior` / `Siguiente →`:** avanza o retrocede de a una página (o de a dos si estás en vista de 2 páginas).
-- **Cuadro de número de página:** escribe el número de página al que quieres ir y pulsa `Enter`.
-- **Zoom editable (`−` / porcentaje / `+`) y `Ajustar ancho`:** acerca o aleja con los botones, **escribe directamente el porcentaje que prefieras** (por ejemplo `150` y pulsa `Enter`), o vuelve al ajuste automático al ancho disponible.
-- **Página completa en vertical y desplazamiento horizontal:** el documento se muestra completo a lo alto según el zoom elegido (sin barras de desplazamiento verticales internas), apareciendo desplazamiento horizontal únicamente cuando el ancho supera tu pantalla. Puedes activar **`✋ Mover`** (o mantener **`Espacio`** mientras arrastras) para desplazarte con la mano.
-- **Buscar texto dentro del PDF (`🔍 Buscar` o `Ctrl + F`):** pulsa **`🔍 Buscar`** en la barra del visor (o **`Ctrl + F`**) y escribe cualquier palabra o frase. Nodaria busca en todo el documento, resalta todas las coincidencias sobre la página y te permite saltar entre ellas con **`▲` / `▼`** (o **`Enter`** / **`Shift + Enter`**), con opción **`Aa`** para distinguir mayúsculas y minúsculas.
+### Leer, navegar páginas, hacer zoom y conservar tus preferencias de vista
+La barra del visor de PDF está organizada en dos filas limpias con íconos para trabajar sin distracciones:
+- **Fila superior (documento y acciones principales):** título y estado del archivo, **`Buscar`** (`Ctrl + F`), **`Marcadores`** (índice), **`Deshacer`** con historial desplegable, **`Guardar PDF`** / **`Exportar PDF`** (`Ctrl + S`) y el menú **`Más`** (donde se agrupan acciones ocasionales como **`Revincular archivo PDF`**, **`Traer anotaciones del PDF`**, **`Reparar copia del PDF`** y el ajuste opcional de navegación con la rueda).
+- **Fila de herramientas y vista:** herramientas de estudio agrupadas (**`Texto`**, **`Seleccionar`**, **`Diagrama`**, **`Nota`**, **`Texto libre`**, **`Mover`**), controles de página (**`←` / número de página / `→`**), disposición (**`1 pág.` / `2 págs.`**) y zoom (**`−` / porcentaje editable / `+` / `Ajustar`**).
+- **Flechas flotantes laterales sobre el PDF (sin estorbar la escritura):** verás dos botones discretos con flecha a izquierda y derecha que te acompañan verticalmente al recorrer páginas largas para pasar de hoja con un clic. Se ocultan automáticamente mientras escribes, editas una nota o texto libre, colocas anotaciones o abres un menú, para que nunca interfieran con tu escritura sobre el documento.
+- **Formas cómodas de cambiar de página sin romper el desplazamiento por las secciones:**
+  - **Flechas flotantes laterales** sobre el documento o botones **`←` / `→`** en la barra.
+  - **Atajo de teclado:** **`Alt + ←`** (página anterior) y **`Alt + →`** (página siguiente).
+  - **Rueda del ratón con `Alt`:** mantén **`Alt`** y gira la rueda del ratón sobre el PDF para avanzar o retroceder páginas sin bloquear el desplazamiento vertical habitual hacia *Anotaciones y resaltados* y el *Mapa de conceptos*. Si prefieres cambiar de página solo con la rueda del ratón, puedes activar **`Cambiar página con la rueda`** dentro del menú **`Más`**.
+  - **Deslizamiento táctil:** en tablets o teléfonos, desliza el dedo a la izquierda o a la derecha para cambiar de página.
+  - **Cuadro de número de página:** escribe el número de página al que quieres ir y pulsa `Enter`.
+- **Zoom editable (`−` / porcentaje / `+`) y `Ajustar`:** acerca o aleja con los botones, **escribe directamente el porcentaje que prefieras** (por ejemplo `150` y pulsa `Enter`), o vuelve al ajuste automático al ancho disponible.
+- **Página completa en vertical y desplazamiento horizontal:** el documento se muestra completo a lo alto según el zoom elegido (sin barras de desplazamiento verticales internas), apareciendo desplazamiento horizontal únicamente cuando el ancho supera tu pantalla. Puedes activar **`Mover`** (o mantener **`Espacio`** mientras arrastras) para desplazarte con la mano.
+- **Buscar texto dentro del PDF (`Buscar` o `Ctrl + F`):** pulsa **`Buscar`** en la barra del visor (o **`Ctrl + F`**) y escribe cualquier palabra o frase. Nodaria busca en todo el documento, resalta todas las coincidencias sobre la página y te permite saltar entre ellas con **`▲` / `▼`** (o **`Enter`** / **`Shift + Enter`**), con opción **`Aa`** para distinguir mayúsculas y minúsculas.
 - **Preferencias recordadas siempre:** Nodaria guarda automáticamente tu última página leída, el nivel de zoom y si prefieres ver 1 o 2 páginas, incluso si quitas la sección del PDF y vuelves a vincular el mismo libro más adelante.
 
 ### Usar y crear marcadores (índice) del PDF
@@ -299,8 +305,9 @@ La mascota búho en la esquina inferior derecha celebra tus avances con mensajes
 - **`Enter`** en el cuadro de página o de porcentaje de zoom del visor PDF: aplica el valor ingresado al instante.
 - **¿Por qué al reabrir el navegador me pide confirmar el acceso al PDF?**  
   Por protección de seguridad de tu navegador, el permiso para leer y guardar directamente sobre un archivo de tu equipo se confirma una vez por sesión con un solo clic en **`Autorizar y abrir`**.
-- **¿Qué pasa si abro Nodaria en una pantalla pequeña o celular?**  
-  La barra superior agrupa las acciones en **`☰ Acciones`**, el visor de PDF ajusta el documento automáticamente al ancho disponible y la vista de 2 páginas se acomoda de forma vertical para facilitar la lectura.
+- **`Alt + ←` / `Alt + →`** y **`Alt + rueda del ratón`** sobre el visor PDF: avanza o retrocede páginas rápidamente sin interferir con el desplazamiento vertical por las demás secciones.
+- **¿Qué pasa si abro Nodaria en una pantalla pequeña, tablet o celular?**  
+  La barra superior agrupa las acciones bajo **`Menú`** dejando el cambio de tema a mano, las herramientas y botones se compactan con íconos claros, las secciones se apilan a ancho completo, el panel de marcadores se reubica arriba automáticamente y puedes pasar páginas del PDF con las flechas flotantes o deslizando con el dedo.
 
 ---
 
