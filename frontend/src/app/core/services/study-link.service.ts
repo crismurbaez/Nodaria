@@ -477,14 +477,18 @@ export class StudyLinkService {
 
   /**
    * Returns ALL related targets for an annotation (direct relations + linked Concept Nodes + graph neighbors),
-   * sorted strictly by: 1. PDF -> 2. Nodo -> 3. Video -> 4. Nota -> 5. Texto libre
+   * sorted strictly by:
+   * - Direct targets first: 1. PDF -> 2. Nodo -> 3. Video -> 4. Nota -> 5. Texto libre
+   * - Indirect (2-hop) graph neighbors after direct targets, so a neighbor node's PDF/Video origin
+   *   NEVER hijacks jumping to the annotation's own linked Concept Node.
    */
   getResolvedTargetsForAnnotation(ann: TextAnnotation): ResolvedRelationTarget[] {
     const targets: ResolvedRelationTarget[] = [];
     const seen = new Set<string>();
     const pushTarget = (t: ResolvedRelationTarget) => {
       const k = this.endpointKey(t.endpoint);
-      if (t.endpoint.annotationId === ann.id) return;
+      // Skip pointing back to the same annotation itself, EXCEPT when the target is its linked Concept Node!
+      if (t.endpoint.kind !== 'node' && t.endpoint.annotationId === ann.id) return;
       if (seen.has(k)) return;
       seen.add(k);
       targets.push(t);
@@ -509,7 +513,7 @@ export class StudyLinkService {
       }
     }
 
-    // 2. Linked Concept Nodes (Priority 2: Nodo) & their connected nodes
+    // 2. Linked Concept Nodes (Priority 2: Nodo) & their indirect graph neighbors (lower priority)
     const linkedNodes = this.findNodesForAnnotation(ann.id);
     for (const node of linkedNodes) {
       pushTarget({
@@ -526,7 +530,8 @@ export class StudyLinkService {
         priority: RELATION_PRIORITY.node,
       });
 
-      // Graph neighbors of this node
+      // Graph neighbors of this node (2-hop indirect targets: kept available in right-click menu,
+      // but ranked after direct targets so double-clicking the highlight opens its own Concept Node!)
       for (const edge of this.edges()) {
         const neighborId =
           edge.fromNodeId === node.id
@@ -542,7 +547,7 @@ export class StudyLinkService {
           relationId: null,
           endpoint: nbEndpoint,
           relationLabel: edge.relationLabel,
-          priority: RELATION_PRIORITY[nbEndpoint.kind],
+          priority: 10 + RELATION_PRIORITY[nbEndpoint.kind],
         });
       }
     }
