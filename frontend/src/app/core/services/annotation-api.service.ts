@@ -37,4 +37,8 @@ export class AnnotationApiService {
   deleteAnnotation(annotationId: string): Observable<void> {
     return this.storage.deleteAnnotation(annotationId);
   }
+
+  deleteAnnotationsBatch(blockId: string, annotationIds: string[]): Observable<void> {
+    return this.storage.deleteAnnotationsBatch(blockId, annotationIds);
+  }
 }

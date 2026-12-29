@@ -1161,6 +1161,67 @@ export class HybridStorageRepository implements NodariaStorageRepository {
     return from(this.deleteAnnotationAsync(annotationId));
   }
 
+  deleteAnnotationsBatch(blockId: string, annotationIds: string[]): Observable<void> {
+    return from(this.deleteAnnotationsBatchAsync(blockId, annotationIds));
+  }
+
+  private async deleteAnnotationsBatchAsync(
+    blockId: string,
+    annotationIds: string[],
+  ): Promise<void> {
+    const uniqueIds = Array.from(new Set(annotationIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return;
+
+    const idSet = new Set(uniqueIds);
+    const lessons = await this.localDb.getAllLessons();
+    let targetLesson: Lesson | null = null;
+    for (const lesson of lessons) {
+      const idx = lesson.blocks.findIndex((b) => b.id === blockId);
+      if (idx >= 0) {
+        const block = lesson.blocks[idx];
+        const nextBlock: LessonBlock = {
+          ...block,
+          annotations: (block.annotations ?? []).filter((a) => !idSet.has(a.id)),
+        };
+        targetLesson = {
+          ...lesson,
+          updatedAt: new Date().toISOString(),
+          blocks: lesson.blocks.map((b) => (b.id === blockId ? nextBlock : b)),
+        };
+        await this.localDb.putLesson(targetLesson);
+        break;
+      }
+    }
+
+    for (const id of uniqueIds) {
+      await this.localDb.removeOutbox(`ann:${id}`);
+    }
+
+    if (
+      this.isLocalOnly() ||
+      (targetLesson && !this.syncSettings.shouldSyncLesson(targetLesson.id))
+    ) {
+      await this.refreshPendingCount();
+      return;
+    }
+
+    const remoteIds = uniqueIds.filter((id) => !this.isLocalId(id));
+    if (remoteIds.length === 0) {
+      await this.refreshPendingCount();
+      return;
+    }
+
+    try {
+      for (const id of remoteIds) {
+        await firstValueFrom(this.http.delete<void>(`${this.apiUrl}/annotations/${id}`));
+      }
+      this.markOnlineIdle();
+    } catch {
+      this.markOffline();
+    }
+    await this.refreshPendingCount();
+  }
+
   private async deleteAnnotationAsync(annotationId: string): Promise<void> {
     const found = await this.findAnnotationInLocalLessons(annotationId);
     if (found) {

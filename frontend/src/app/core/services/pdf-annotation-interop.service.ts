@@ -228,11 +228,49 @@ export class PdfAnnotationInteropService {
   }
 
   buildGeomSignatureForAnnotation(ann: TextAnnotation): string | null {
+    return this.buildGeomSignaturesForAnnotation(ann)[0] ?? null;
+  }
+
+  /**
+   * Builds geometric deletion signatures for BOTH the first line rect AND the union bounding box
+   * of all rects so multi-line highlights/underlines match reliably in pdf-lib (/Rect + /QuadPoints)
+   * and pdfjs-dist alike.
+   */
+  buildGeomSignaturesForAnnotation(ann: TextAnnotation): string[] {
     if (ann.pageNumber === null || !ann.rectsJson || ann.rectsJson.length === 0) {
-      return null;
+      return [];
     }
-    const r = ann.rectsJson[0];
-    return `pdfrect:${ann.pageNumber}:${Math.round(r.x * 100)}:${Math.round(r.y * 100)}:${Math.round(r.width * 100)}:${Math.round(r.height * 100)}`;
+    const sigs: string[] = [];
+    const pushRect = (r: PdfAnnotationRect): void => {
+      const sig = `pdfrect:${ann.pageNumber}:${Math.round(r.x * 100)}:${Math.round(r.y * 100)}:${Math.round(r.width * 100)}:${Math.round(r.height * 100)}`;
+      if (!sigs.includes(sig)) {
+        sigs.push(sig);
+      }
+    };
+    pushRect(ann.rectsJson[0]);
+    if (ann.rectsJson.length > 1) {
+      pushRect(this.computeNormalizedUnionRect(ann.rectsJson));
+    }
+    return sigs;
+  }
+
+  private computeNormalizedUnionRect(rects: PdfAnnotationRect[]): PdfAnnotationRect {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const r of rects) {
+      minX = Math.min(minX, r.x);
+      minY = Math.min(minY, r.y);
+      maxX = Math.max(maxX, r.x + r.width);
+      maxY = Math.max(maxY, r.y + r.height);
+    }
+    return {
+      x: this.clamp01(minX),
+      y: this.clamp01(minY),
+      width: this.clamp01(Math.max(0, maxX - minX)),
+      height: this.clamp01(Math.max(0, maxY - minY)),
+    };
   }
 
   /**
@@ -428,6 +466,7 @@ export class PdfAnnotationInteropService {
       // Strip previous `nodaria-*` annotations AND any external annotations deleted by user
       let hadRemovedAnnots = false;
       const keptRefs: unknown[] = [];
+      const removedRefSet = new Set<unknown>();
 
       if (existingAnnots) {
         for (let i = 0; i < existingAnnots.size(); i += 1) {
@@ -435,6 +474,7 @@ export class PdfAnnotationInteropService {
           const dict = pdfDoc.context.lookupMaybe(ref, PDFDict);
           if (dict && this.isNodariaOwnedPdfDict(dict)) {
             hadRemovedAnnots = true;
+            removedRefSet.add(ref);
             continue;
           }
           if (
@@ -443,18 +483,37 @@ export class PdfAnnotationInteropService {
             this.isDeletedExternalPdfDict(dict, pageNumber, box, rotation, deletedSet, deletedExternalUids)
           ) {
             hadRemovedAnnots = true;
+            removedRefSet.add(ref);
             continue;
           }
           keptRefs.push(ref);
         }
       }
 
+      // Also drop orphaned /Popup annotations whose /Parent annotation was deleted
+      const finalKeptRefs =
+        removedRefSet.size > 0
+          ? keptRefs.filter((ref) => {
+              const dict = pdfDoc.context.lookupMaybe(ref as PDFRef, PDFDict);
+              if (!dict) return true;
+              const subtype = dict.get(PDFName.of('Subtype'));
+              if (subtype instanceof PDFName && subtype.decodeText() === 'Popup') {
+                const parentRef = dict.get(PDFName.of('Parent'));
+                if (parentRef && removedRefSet.has(parentRef)) {
+                  hadRemovedAnnots = true;
+                  return false;
+                }
+              }
+              return true;
+            })
+          : keptRefs;
+
       if (!hadRemovedAnnots && pageAnnotations.length === 0) {
         continue;
       }
 
       const newAnnotsArray = pdfDoc.context.obj([]);
-      for (const kept of keptRefs) {
+      for (const kept of finalKeptRefs) {
         newAnnotsArray.push(kept as Parameters<PDFArray['push']>[0]);
       }
 
@@ -885,6 +944,75 @@ export class PdfAnnotationInteropService {
     return false;
   }
 
+  private pdfBoxToNormalized(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    box: { x: number; y: number; width: number; height: number },
+    rotation: number,
+  ): PdfAnnotationRect {
+    let nx: number;
+    let ny: number;
+    let nw: number;
+    let nh: number;
+
+    if (rotation === 90) {
+      nx = (minY - box.y) / box.height;
+      nw = (maxY - minY) / box.height;
+      ny = (minX - box.x) / box.width;
+      nh = (maxX - minX) / box.width;
+    } else if (rotation === 180) {
+      nx = 1 - (maxX - box.x) / box.width;
+      nw = (maxX - minX) / box.width;
+      ny = (minY - box.y) / box.height;
+      nh = (maxY - minY) / box.height;
+    } else if (rotation === 270) {
+      nx = 1 - (maxY - box.y) / box.height;
+      nw = (maxY - minY) / box.height;
+      ny = 1 - (maxX - box.x) / box.width;
+      nh = (maxX - minX) / box.width;
+    } else {
+      nx = (minX - box.x) / box.width;
+      nw = (maxX - minX) / box.width;
+      ny = 1 - (maxY - box.y) / box.height;
+      nh = (maxY - minY) / box.height;
+    }
+
+    return { x: nx, y: ny, width: nw, height: nh };
+  }
+
+  private matchesAnyDeletedRectSig(
+    candidates: PdfAnnotationRect[],
+    pageNumber: number,
+    deletedList: string[],
+    posTol = 0.045,
+    sizeTol = 0.055,
+  ): boolean {
+    if (candidates.length === 0) return false;
+    for (const sig of deletedList) {
+      const m = /^pdfrect:(\d+):(\d+):(\d+):(\d+):(\d+)$/.exec(sig);
+      if (!m || Number(m[1]) !== pageNumber) {
+        continue;
+      }
+      const sx = Number(m[2]) / 100;
+      const sy = Number(m[3]) / 100;
+      const sw = Number(m[4]) / 100;
+      const sh = Number(m[5]) / 100;
+      for (const c of candidates) {
+        if (
+          Math.abs(c.x - sx) <= posTol &&
+          Math.abs(c.y - sy) <= posTol &&
+          Math.abs(c.width - sw) <= sizeTol &&
+          Math.abs(c.height - sh) <= sizeTol
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private isDeletedExternalPdfDict(
     dict: PDFDict,
     pageNumber: number,
@@ -901,61 +1029,63 @@ export class PdfAnnotationInteropService {
       }
     }
 
+    if (box.width <= 0 || box.height <= 0) {
+      return false;
+    }
+
+    const candidates: PdfAnnotationRect[] = [];
+
+    // 1. Check /Rect (union bounding box of all lines)
     const rectArr = dict.lookupMaybe(PDFName.of('Rect'), PDFArray);
-    if (!rectArr || rectArr.size() < 4 || box.width <= 0 || box.height <= 0) {
-      return false;
-    }
-    const nums: number[] = [];
-    for (let i = 0; i < 4; i += 1) {
-      const item = rectArr.get(i);
-      if (item instanceof PDFNumber) {
-        nums.push(item.asNumber());
+    if (rectArr && rectArr.size() >= 4) {
+      const nums: number[] = [];
+      for (let i = 0; i < 4; i += 1) {
+        const item = rectArr.get(i);
+        if (item instanceof PDFNumber) {
+          nums.push(item.asNumber());
+        }
+      }
+      if (nums.length === 4) {
+        candidates.push(
+          this.pdfBoxToNormalized(
+            Math.min(nums[0], nums[2]),
+            Math.min(nums[1], nums[3]),
+            Math.max(nums[0], nums[2]),
+            Math.max(nums[1], nums[3]),
+            box,
+            rotation,
+          ),
+        );
       }
     }
-    if (nums.length < 4) {
-      return false;
-    }
 
-    const minX = Math.min(nums[0], nums[2]);
-    const maxX = Math.max(nums[0], nums[2]);
-    const minY = Math.min(nums[1], nums[3]);
-    const maxY = Math.max(nums[1], nums[3]);
-
-    let nx: number;
-    let ny: number;
-    let nw: number;
-    let nh: number;
-    if (rotation === 0) {
-      nx = (minX - box.x) / box.width;
-      nw = (maxX - minX) / box.width;
-      ny = 1 - (maxY - box.y) / box.height;
-      nh = (maxY - minY) / box.height;
-    } else {
-      nx = (minX - box.x) / box.width;
-      nw = (maxX - minX) / box.width;
-      ny = (minY - box.y) / box.height;
-      nh = (maxY - minY) / box.height;
-    }
-
-    for (const sig of deletedList) {
-      const m = /^pdfrect:(\d+):(\d+):(\d+):(\d+):(\d+)$/.exec(sig);
-      if (!m || Number(m[1]) !== pageNumber) {
-        continue;
+    // 2. Also check first quad from /QuadPoints (critical for multi-line Highlights / Underlines!)
+    const qpArr = dict.lookupMaybe(PDFName.of('QuadPoints'), PDFArray);
+    if (qpArr && qpArr.size() >= 8) {
+      const qp: number[] = [];
+      for (let i = 0; i < 8; i += 1) {
+        const item = qpArr.get(i);
+        if (item instanceof PDFNumber) {
+          qp.push(item.asNumber());
+        }
       }
-      const sx = Number(m[2]) / 100;
-      const sy = Number(m[3]) / 100;
-      const sw = Number(m[4]) / 100;
-      const sh = Number(m[5]) / 100;
-      if (
-        Math.abs(nx - sx) <= 0.04 &&
-        Math.abs(ny - sy) <= 0.04 &&
-        Math.abs(nw - sw) <= 0.05 &&
-        Math.abs(nh - sh) <= 0.05
-      ) {
-        return true;
+      if (qp.length === 8) {
+        const xs = [qp[0], qp[2], qp[4], qp[6]];
+        const ys = [qp[1], qp[3], qp[5], qp[7]];
+        candidates.push(
+          this.pdfBoxToNormalized(
+            Math.min(...xs),
+            Math.min(...ys),
+            Math.max(...xs),
+            Math.max(...ys),
+            box,
+            rotation,
+          ),
+        );
       }
     }
-    return false;
+
+    return this.matchesAnyDeletedRectSig(candidates, pageNumber, deletedList, 0.045, 0.055);
   }
 
   private matchesDeletedGeomSignature(
@@ -963,24 +1093,11 @@ export class PdfAnnotationInteropService {
     deletedList: string[],
   ): boolean {
     if (ext.rectsJson.length === 0) return false;
-    const r = ext.rectsJson[0];
-    for (const sig of deletedList) {
-      const m = /^pdfrect:(\d+):(\d+):(\d+):(\d+):(\d+)$/.exec(sig);
-      if (!m || Number(m[1]) !== ext.pageNumber) continue;
-      const sx = Number(m[2]) / 100;
-      const sy = Number(m[3]) / 100;
-      const sw = Number(m[4]) / 100;
-      const sh = Number(m[5]) / 100;
-      if (
-        Math.abs(r.x - sx) <= 0.035 &&
-        Math.abs(r.y - sy) <= 0.035 &&
-        Math.abs(r.width - sw) <= 0.045 &&
-        Math.abs(r.height - sh) <= 0.045
-      ) {
-        return true;
-      }
+    const candidates: PdfAnnotationRect[] = [ext.rectsJson[0]];
+    if (ext.rectsJson.length > 1) {
+      candidates.push(this.computeNormalizedUnionRect(ext.rectsJson));
     }
-    return false;
+    return this.matchesAnyDeletedRectSig(candidates, ext.pageNumber, deletedList, 0.04, 0.05);
   }
 
   private matchesDeletedRawPdfJs(
@@ -995,24 +1112,11 @@ export class PdfAnnotationInteropService {
   ): boolean {
     const rects = this.extractNormalizedRects(raw, viewport);
     if (rects.length === 0) return false;
-    const r = rects[0];
-    for (const sig of deletedList) {
-      const m = /^pdfrect:(\d+):(\d+):(\d+):(\d+):(\d+)$/.exec(sig);
-      if (!m || Number(m[1]) !== pageNumber) continue;
-      const sx = Number(m[2]) / 100;
-      const sy = Number(m[3]) / 100;
-      const sw = Number(m[4]) / 100;
-      const sh = Number(m[5]) / 100;
-      if (
-        Math.abs(r.x - sx) <= 0.035 &&
-        Math.abs(r.y - sy) <= 0.035 &&
-        Math.abs(r.width - sw) <= 0.045 &&
-        Math.abs(r.height - sh) <= 0.045
-      ) {
-        return true;
-      }
+    const candidates: PdfAnnotationRect[] = [rects[0]];
+    if (rects.length > 1) {
+      candidates.push(this.computeNormalizedUnionRect(rects));
     }
-    return false;
+    return this.matchesAnyDeletedRectSig(candidates, pageNumber, deletedList, 0.04, 0.05);
   }
 
   private extractNormalizedRects(

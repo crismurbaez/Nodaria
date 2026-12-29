@@ -5547,9 +5547,57 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       });
     }
 
-    for (const item of list) {
-      this.executeDeleteAnnotation(item, false);
+    // 1. Collect ALL external deletion signatures (first line + union box + externalUid) in ONE pass
+    const additions: string[] = [];
+    const deletedIdSet = new Set<string>();
+    const persistIds: string[] = [];
+
+    for (const ann of list) {
+      deletedIdSet.add(ann.id);
+      if (!ann.id.startsWith('local-')) {
+        persistIds.push(ann.id);
+      }
+      if (ann.externalUid) {
+        additions.push(ann.externalUid);
+      }
+      additions.push(...this.interop.buildGeomSignaturesForAnnotation(ann));
+      if (ann.pageNumber !== null) {
+        this.touchedPages.add(ann.pageNumber);
+      }
     }
+
+    const mergedDeleted = Array.from(new Set([...this.deletedExternalUids(), ...additions]));
+    this.deletedExternalUids.set(mergedDeleted);
+
+    // 2. Update UI state atomically in ONE pass
+    const nextList = this.annotations().filter((item) => !deletedIdSet.has(item.id));
+    this.setAnnotationsAndBroadcast(nextList);
+    this.unsavedPdfChanges.update((c) => c + list.length);
+
+    if (this.selectedAnnotationId() && deletedIdSet.has(this.selectedAnnotationId()!)) {
+      this.selectedAnnotationId.set(null);
+      this.studyLink.clearFocus();
+    }
+    if (this.expandedNoteId() && deletedIdSet.has(this.expandedNoteId()!)) {
+      this.expandedNoteId.set(null);
+    }
+
+    // 3. Persist batch deletion atomically to IndexedDB / backend FIRST, then persist block metadata ONCE
+    if (persistIds.length > 0) {
+      try {
+        await firstValueFrom(
+          this.annotationApi.deleteAnnotationsBatch(this.block.id, persistIds),
+        );
+      } catch (err) {
+        const msg =
+          (err as { error?: { error?: string } })?.error?.error ??
+          'No se pudieron eliminar algunas anotaciones.';
+        this.errorMessage.set(msg);
+      }
+    }
+
+    this.saveCurrentViewPrefs();
+    this.persistBlockMetadata(this.totalPages(), this.currentPage());
   }
 
   private executeDeleteAnnotation(ann: TextAnnotation, recordUndo = true): void {
@@ -5599,10 +5647,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     if (ann.externalUid) {
       additions.push(ann.externalUid);
     }
-    const geomSig = this.interop.buildGeomSignatureForAnnotation(ann);
-    if (geomSig) {
-      additions.push(geomSig);
-    }
+    additions.push(...this.interop.buildGeomSignaturesForAnnotation(ann));
     if (additions.length === 0) return;
 
     const merged = Array.from(new Set([...this.deletedExternalUids(), ...additions]));
@@ -7715,7 +7760,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
       if (writeDirect && this.activeFileHandle) {
         await this.pdfStorage.writeBlobToHandle(this.activeFileHandle, updatedBlob);
-        this.activeBlob = updatedBlob;
+        await this.reloadInMemoryPdfAfterSave(updatedBlob);
         this.unsavedPdfChanges.set(0);
         this.bookmarksDirty.set(false);
         this.saveCurrentViewPrefs();
@@ -7728,7 +7773,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         return;
       }
 
-      const baseName = this.pdfContent().fileName.replace(/\.pdf$/i, '');
+      // In browser-copy mode, ALSO persist updatedBlob into local browser storage and reload in memory
+      // so moving to other pages in Nodaria immediately reflects the saved deletions/changes!
+      const content = this.pdfContent();
+      const updatedFile = new File([updatedBlob], content.fileName || 'documento.pdf', {
+        type: 'application/pdf',
+      });
+      await this.pdfStorage.saveFile(content.fileKey, updatedFile, content.pdfFingerprint);
+      await this.reloadInMemoryPdfAfterSave(updatedBlob);
+
+      const baseName = content.fileName.replace(/\.pdf$/i, '');
       const downloadUrl = URL.createObjectURL(updatedBlob);
       const link = document.createElement('a');
       link.href = downloadUrl;
@@ -9258,6 +9312,25 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       }
     } finally {
       this.downloadingFromCloud.set(false);
+    }
+  }
+
+  /**
+   * Seamlessly replaces the in-memory PDF.js document with the freshly saved PDF blob,
+   * preserving exact current page, zoom, and layout so navigating pages in Nodaria
+   * never reads stale annotations from the pre-save PDF.
+   */
+  private async reloadInMemoryPdfAfterSave(updatedBlob: Blob): Promise<void> {
+    this.cleanupPdfInstance();
+    this.activeBlob = updatedBlob;
+    this.objectUrl = URL.createObjectURL(updatedBlob);
+    try {
+      const doc = await pdfjsLib.getDocument({ url: this.objectUrl }).promise;
+      this.pdfDoc = doc;
+      this.pageSearchTextCache.clear();
+      await this.renderVisiblePages();
+    } catch {
+      // Non-blocking fallback
     }
   }
 
