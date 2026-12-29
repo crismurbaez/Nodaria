@@ -53,6 +53,8 @@ import {
   SummaryItemPos,
   TraySortMode,
 } from '../../core/services/pdf-view-prefs.service';
+import { GoogleDriveSyncService } from '../../core/storage/google-drive-sync.service';
+import { SyncSettingsService } from '../../core/storage/sync-settings.service';
 import {
   classifyAnnotationEndpointKind,
   CrossLinkTarget,
@@ -798,10 +800,14 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
         </div>
       } @else if (!pdfLoaded() && !loadingPdf()) {
         <div class="pdf-relink-box">
-          <h4>Conectar archivo PDF desde tu equipo</h4>
+          <h4>Conectar archivo PDF</h4>
           <p>
-            Tu archivo <strong>{{ pdfContent().fileName }}</strong> permanece siempre en tu equipo.
-            @if (pdfSettings.supportsDirectFileAccess) {
+            Tu archivo <strong>{{ pdfContent().fileName }}</strong> todavía no está guardado en este
+            equipo.
+            @if (canOfferCloudPdfDownload()) {
+              Puedes traerlo directamente desde tu nube personal (si ya lo sincronizaste desde otro
+              equipo) o elegirlo desde este dispositivo.
+            } @else if (pdfSettings.supportsDirectFileAccess) {
               En tu navegador actual puedes conectarlo directamente para leerlo y guardar tus
               anotaciones y resaltados sobre el mismo documento.
             } @else {
@@ -809,9 +815,25 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               con todas tus anotaciones y resaltados.
             }
           </p>
-          <button type="button" class="btn btn-primary" (click)="relinkPdfFile()">
-            Elegir archivo PDF desde tu equipo
-          </button>
+          <div class="relink-actions">
+            @if (canOfferCloudPdfDownload()) {
+              <button
+                type="button"
+                class="btn btn-emerald"
+                [disabled]="downloadingFromCloud()"
+                (click)="downloadPdfFromPersonalCloud()"
+              >
+                {{
+                  downloadingFromCloud()
+                    ? 'Descargando desde tu nube…'
+                    : 'Traer desde tu nube personal'
+                }}
+              </button>
+            }
+            <button type="button" class="btn btn-primary" (click)="relinkPdfFile()">
+              Elegir archivo PDF desde tu equipo
+            </button>
+          </div>
         </div>
       }
 
@@ -2983,6 +3005,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private readonly pdfViewPrefs = inject(PdfViewPrefsService);
   readonly pdfSettings = inject(PdfSettingsService);
   readonly studyLink = inject(StudyLinkService);
+  readonly driveSync = inject(GoogleDriveSyncService);
+  private readonly syncSettings = inject(SyncSettingsService);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly ngZone = inject(NgZone);
 
@@ -3017,6 +3041,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   readonly pdfLoaded = signal(false);
   readonly loadingPdf = signal(false);
+  readonly downloadingFromCloud = signal(false);
   readonly interopBusy = signal(false);
   readonly repairBusy = signal(false);
   readonly needsRepairNotice = signal(false);
@@ -3620,6 +3645,22 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private pendingScrollToGhostNodeId: string | null = null;
 
   constructor() {
+    // Automatically open the PDF as soon as a personal cloud sync downloads it in the background
+    let lastCloudPdfTick = this.driveSync.pdfsUpdatedTick();
+    effect(
+      () => {
+        const tick = this.driveSync.pdfsUpdatedTick();
+        if (tick === lastCloudPdfTick) return;
+        lastCloudPdfTick = tick;
+        if (this.block && !this.pdfLoaded() && !this.loadingPdf()) {
+          untracked(() => {
+            void this.loadStoredPdf();
+          });
+        }
+      },
+      { allowSignalWrites: true },
+    );
+
     // React to double-click jump requests from the Concept Graph (including ghost origin when highlight was deleted!)
     effect(
       () => {
@@ -9192,6 +9233,32 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       pdfFingerprint: content.pdfFingerprint,
     });
     return resolved.status === 'ready' ? resolved.blob : null;
+  }
+
+  canOfferCloudPdfDownload(): boolean {
+    return (
+      this.syncSettings.settings().storageMode === 'google_drive' ||
+      this.driveSync.state().connected ||
+      Boolean(this.driveSync.getConfiguredClientId())
+    );
+  }
+
+  async downloadPdfFromPersonalCloud(): Promise<void> {
+    if (this.downloadingFromCloud()) return;
+    this.downloadingFromCloud.set(true);
+    this.errorMessage.set(null);
+    this.infoMessage.set(null);
+    try {
+      const res = await this.driveSync.downloadPdfForBlock(this.pdfContent());
+      if (res.ok) {
+        await this.loadStoredPdf();
+        this.infoMessage.set('Documento PDF descargado desde tu nube personal y listo para estudiar.');
+      } else if (res.error) {
+        this.errorMessage.set(res.error);
+      }
+    } finally {
+      this.downloadingFromCloud.set(false);
+    }
   }
 
   private async loadStoredPdf(): Promise<void> {

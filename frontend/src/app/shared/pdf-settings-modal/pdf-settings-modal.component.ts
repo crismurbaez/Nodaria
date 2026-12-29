@@ -655,6 +655,20 @@ interface KnownPdfItem {
                       Documentos PDF elegidos ({{ selectedPdfSyncCount() }} de
                       {{ knownPdfs().length }})
                     </span>
+                    @if (
+                      syncSettings.settings().storageMode === 'google_drive' &&
+                      driveSync.state().connected &&
+                      knownPdfs().length > 0
+                    ) {
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        [disabled]="driveSync.state().syncing"
+                        (click)="syncDriveAndReload()"
+                      >
+                        {{ driveSync.state().syncing ? 'Sincronizando…' : 'Sincronizar PDFs ahora' }}
+                      </button>
+                    }
                   </div>
                   @if (knownPdfs().length === 0) {
                     <p class="empty-sync-hint">
@@ -797,7 +811,7 @@ export class PdfSettingsModalComponent implements OnChanges {
   async syncDriveAndReload(): Promise<void> {
     const res = await this.driveSync.syncNow();
     await this.storage.refreshPendingCount();
-    if (res.ok && res.downloadedLessons > 0) {
+    if (res.ok && (res.downloadedLessons > 0 || res.downloadedPdfs > 0)) {
       this.workspace.loadLessons();
     }
     await this.loadKnownPdfs();

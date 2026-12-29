@@ -111,6 +111,14 @@ export class SyncSettingsService {
     this.updateSettings({ selectedPdfKeys: nextKeys });
   }
 
+  ensurePdfIncluded(pdfKey: string | null | undefined): void {
+    if (!pdfKey) return;
+    const cur = this.settings().selectedPdfKeys;
+    if (!cur.includes(pdfKey)) {
+      this.updateSettings({ selectedPdfKeys: [...cur, pdfKey] });
+    }
+  }
+
   private loadInitial(): SyncUserSettings {
     const defaultMode: StorageMode = environment.defaultStorageMode || 'cloud_sync';
     const defaults: SyncUserSettings = {

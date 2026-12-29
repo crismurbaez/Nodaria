@@ -94,6 +94,9 @@ export class GoogleDriveSyncService {
     error: null,
   });
 
+  /** Incremented whenever one or more PDFs are downloaded from Drive into local storage. */
+  readonly pdfsUpdatedTick = signal(0);
+
   private accessToken: string | null = null;
   private tokenExpiresAt = 0;
   private gisLoadedPromise: Promise<void> | null = null;
@@ -308,7 +311,13 @@ export class GoogleDriveSyncService {
       }
 
       // 3. Sync PDFs respecting user's pdfSyncPolicy (auto_all | selective | never)
+      // - DOWNLOAD: If a PDF already exists in /Nodaria/pdfs on Drive (because the user chose to
+      //   sync it from another device), ALWAYS download it on this device unless policy === 'never',
+      //   and automatically mark it in selectedPdfKeys so the user never has to re-check it per device!
+      // - UPLOAD: Only upload local PDFs when shouldSyncPdf(syncKey) is true.
       const pdfPolicy = this.syncSettings.settings().pdfSyncPolicy;
+      const needsPermissionPdfs: string[] = [];
+
       if (pdfPolicy !== 'never') {
         const refreshedLessons = await this.localDb.getAllLessons();
         const remotePdfFiles = await this.listFilesInFolder(pdfsId);
@@ -326,27 +335,26 @@ export class GoogleDriveSyncService {
             if (!syncKey || seenPdfKeys.has(syncKey)) continue;
             seenPdfKeys.add(syncKey);
 
-            if (!this.syncSettings.shouldSyncPdf(syncKey)) continue;
+            const candidateNames = this.buildDrivePdfCandidateNames(content);
+            const primaryDrivePdfName = candidateNames[0];
+            const remotePdf = candidateNames
+              .map((name) => remotePdfByName.get(name))
+              .find((hit): hit is DriveFileMeta => !!hit);
 
-            const safeDrivePdfName = `${syncKey.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-            const remotePdf = remotePdfByName.get(safeDrivePdfName);
             const localPdf = await this.pdfStorage.resolveLocalPdf({
               fileKey: content.fileKey,
               pdfFingerprint: content.pdfFingerprint,
             });
 
-            if (localPdf.status === 'ready' && !remotePdf) {
-              await this.uploadBinaryFile(
-                pdfsId,
-                safeDrivePdfName,
-                localPdf.blob,
-                'application/pdf',
-              );
-              uploadedPdfs += 1;
-            } else if (localPdf.status === 'missing' && remotePdf) {
+            if (localPdf.status === 'missing' && remotePdf) {
+              // Auto-download PDF that already lives in the user's Drive
+              this.state.update((s) => ({
+                ...s,
+                lastSummary: `Descargando ${content.title || content.fileName || 'PDF'} desde tu nube personal…`,
+              }));
               const blob = await this.downloadBinaryFile(remotePdf.id);
               if (blob) {
-                const file = new File([blob], content.fileName || safeDrivePdfName, {
+                const file = new File([blob], content.fileName || primaryDrivePdfName, {
                   type: 'application/pdf',
                 });
                 await this.pdfStorage.saveFile(
@@ -354,11 +362,42 @@ export class GoogleDriveSyncService {
                   file,
                   content.pdfFingerprint,
                 );
+                this.syncSettings.ensurePdfIncluded(syncKey);
                 downloadedPdfs += 1;
               }
+              continue;
+            }
+
+            // If this PDF is already in Drive and already on this device, keep checkbox aligned
+            if (remotePdf) {
+              this.syncSettings.ensurePdfIncluded(syncKey);
+              continue;
+            }
+
+            // Upload only when enabled by user policy (auto_all or checked in selective)
+            if (!this.syncSettings.shouldSyncPdf(syncKey)) continue;
+
+            if (localPdf.status === 'ready') {
+              this.state.update((s) => ({
+                ...s,
+                lastSummary: `Subiendo ${content.title || content.fileName || 'PDF'} a tu nube personal…`,
+              }));
+              await this.uploadBinaryFile(
+                pdfsId,
+                primaryDrivePdfName,
+                localPdf.blob,
+                'application/pdf',
+              );
+              uploadedPdfs += 1;
+            } else if (localPdf.status === 'needs_permission') {
+              needsPermissionPdfs.push(content.title || content.fileName || 'Documento PDF');
             }
           }
         }
+      }
+
+      if (downloadedPdfs > 0) {
+        this.pdfsUpdatedTick.update((v) => v + 1);
       }
 
       const summaryParts: string[] = [];
@@ -366,6 +405,11 @@ export class GoogleDriveSyncService {
       if (downloadedLessons > 0) summaryParts.push(`${downloadedLessons} lección(es) traída(s)`);
       if (uploadedPdfs > 0) summaryParts.push(`${uploadedPdfs} PDF(s) subido(s)`);
       if (downloadedPdfs > 0) summaryParts.push(`${downloadedPdfs} PDF(s) traído(s)`);
+
+      const permissionWarning =
+        needsPermissionPdfs.length > 0
+          ? `Para subir ${needsPermissionPdfs.join(', ')} a tu nube personal, primero pulsa «Autorizar y abrir» sobre el documento en este equipo y vuelve a sincronizar.`
+          : null;
 
       this.state.update((s) => ({
         ...s,
@@ -375,7 +419,7 @@ export class GoogleDriveSyncService {
           summaryParts.length > 0
             ? `Sincronizado: ${summaryParts.join(', ')}.`
             : 'Todo al día con tu nube personal.',
-        error: null,
+        error: permissionWarning,
       }));
       this.persistSessionMeta();
 
@@ -651,6 +695,86 @@ export class GoogleDriveSyncService {
     await this.uploadBinaryFile(folderId, fileName, blob, 'application/json', existingFileId);
   }
 
+  /**
+   * Direct on-demand download of a specific PDF from /Nodaria/pdfs into local storage.
+   * Connects the user's personal cloud first if not signed in yet.
+   */
+  async downloadPdfForBlock(
+    content: PdfDocumentContent,
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.hasValidToken()) {
+      const connected = await this.connect(true);
+      if (!connected) {
+        return {
+          ok: false,
+          error:
+            this.state().error ||
+            'Conecta tu nube personal para traer este documento PDF.',
+        };
+      }
+    }
+
+    try {
+      const rootId = await this.ensureNodariaFolder();
+      const pdfsId = await this.ensurePdfsFolder(rootId);
+      const remotePdfFiles = await this.listFilesInFolder(pdfsId);
+      const remotePdfByName = new Map<string, DriveFileMeta>(
+        remotePdfFiles.map((f) => [f.name, f]),
+      );
+
+      const candidateNames = this.buildDrivePdfCandidateNames(content);
+      const remotePdf = candidateNames
+        .map((name) => remotePdfByName.get(name))
+        .find((hit): hit is DriveFileMeta => !!hit);
+
+      if (!remotePdf) {
+        return {
+          ok: false,
+          error:
+            'Este PDF todavía no se encuentra en tu nube personal. En el equipo donde tienes el archivo, marca el PDF en Ajustes → Almacenamiento y sincronización y pulsa «Sincronizar ahora».',
+        };
+      }
+
+      const blob = await this.downloadBinaryFile(remotePdf.id);
+      if (!blob) {
+        return {
+          ok: false,
+          error: 'No se pudo descargar el documento PDF desde tu nube personal.',
+        };
+      }
+
+      const file = new File([blob], content.fileName || candidateNames[0], {
+        type: 'application/pdf',
+      });
+      await this.pdfStorage.saveFile(content.fileKey, file, content.pdfFingerprint);
+      const syncKey = content.pdfFingerprint || content.fileKey;
+      if (syncKey) {
+        this.syncSettings.ensurePdfIncluded(syncKey);
+      }
+      this.pdfsUpdatedTick.update((v) => v + 1);
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Ocurrió un problema al descargar el PDF desde tu nube personal.',
+      };
+    }
+  }
+
+  private buildDrivePdfCandidateNames(content: PdfDocumentContent): string[] {
+    const names: string[] = [];
+    const addKey = (key: string | undefined): void => {
+      if (!key) return;
+      const safe = `${key.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
+      if (!names.includes(safe)) {
+        names.push(safe);
+      }
+    };
+    addKey(content.pdfFingerprint);
+    addKey(content.fileKey);
+    return names;
+  }
+
   private async uploadBinaryFile(
     folderId: string,
     fileName: string,
@@ -661,6 +785,44 @@ export class GoogleDriveSyncService {
     const metadata = existingFileId
       ? { name: fileName, mimeType }
       : { name: fileName, mimeType, parents: [folderId] };
+
+    // Google Drive multipart upload is officially intended for files <= 5 MB.
+    // Use resumable upload for larger files (e.g., 48 MB–200 MB PDFs) for reliability.
+    const FOUR_MB = 4 * 1024 * 1024;
+    if (blob.size > FOUR_MB) {
+      const initUrl = existingFileId
+        ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=resumable`
+        : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable';
+
+      const initRes = await fetch(initUrl, {
+        method: existingFileId ? 'PATCH' : 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': mimeType,
+          'X-Upload-Content-Length': String(blob.size),
+        },
+        body: JSON.stringify(metadata),
+      });
+
+      const uploadUrl = initRes.headers.get('Location');
+      if (!initRes.ok || !uploadUrl) {
+        throw new Error(`No se pudo iniciar la subida de ${fileName} a tu nube personal.`);
+      }
+
+      const putRes = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': mimeType,
+        },
+        body: blob,
+      });
+
+      if (!putRes.ok) {
+        throw new Error(`No se pudo subir ${fileName} a tu nube personal.`);
+      }
+      return;
+    }
 
     const form = new FormData();
     form.append(
