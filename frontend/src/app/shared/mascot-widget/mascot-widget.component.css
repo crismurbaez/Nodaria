@@ -1,29 +1,93 @@
+.mascot-sparkle-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1540;
+}
+
+.mascot-sparkle-layer.is-above-dialog {
+  z-index: 2240;
+}
+
+.mascot-sparkle {
+  position: fixed;
+  border-radius: 50%;
+  background: radial-gradient(circle, #34d399 0%, rgba(16, 185, 129, 0.35) 60%, transparent 100%);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.65);
+  transform: translate(-50%, -50%);
+  animation: nodariaSparkleFade 0.62s ease-out forwards;
+}
+
+.mascot-sparkle.is-gold {
+  background: radial-gradient(circle, #fde68a 0%, rgba(245, 158, 11, 0.4) 60%, transparent 100%);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.55);
+}
+
 .mascot-dock {
   position: fixed;
-  right: 1.25rem;
-  bottom: 1.25rem;
+  top: 0;
+  left: 0;
+  width: 112px;
   z-index: 60;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 0.55rem;
+  align-items: center;
   pointer-events: none;
+  will-change: transform;
+}
+
+.mascot-dock.is-flying {
+  z-index: 2255;
+}
+
+.mascot-dock.at-toast {
+  z-index: 1550;
+}
+
+.mascot-dock.at-dialog {
+  z-index: 2250;
+}
+
+.mascot-dock.is-muted .mascot-avatar {
+  opacity: 0.72;
 }
 
 .mascot-bubble {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 4px;
   pointer-events: auto;
-  max-width: 280px;
+  width: max-content;
+  max-width: 270px;
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
-  padding: 0.65rem 0.85rem;
-  border-radius: 12px;
-  background-color: var(--bg-surface);
+  padding: 0.62rem 0.85rem;
+  border-radius: 14px;
+  background:
+    linear-gradient(var(--accent-emerald-soft), var(--accent-emerald-soft)),
+    var(--bg-surface);
   border: 1px solid var(--accent-emerald);
-  box-shadow: var(--shadow-md);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.2);
   color: var(--text-primary);
   font-size: 0.84rem;
   line-height: 1.4;
+  animation: nodariaBubblePop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mascot-bubble::after {
+  content: '';
+  position: absolute;
+  right: 36px;
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+  background:
+    linear-gradient(var(--accent-emerald-soft), var(--accent-emerald-soft)),
+    var(--bg-surface);
+  border-right: 1px solid var(--accent-emerald);
+  border-bottom: 1px solid var(--accent-emerald);
+  transform: rotate(45deg);
 }
 
 .mascot-bubble p {
@@ -37,39 +101,23 @@
   font-size: 1rem;
   line-height: 1;
   padding: 0 0.15rem;
+  cursor: pointer;
 }
 
 .bubble-close:hover {
   color: var(--text-primary);
 }
 
-.mascot-card {
+/* Frameless moth — no box, no border, just Nodaria floating freely + compact icons underneath */
+.mascot-figure {
   pointer-events: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.25rem;
-  padding: 0.35rem 0.45rem 0.4rem;
-  border-radius: 18px;
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-color);
-  box-shadow: var(--shadow-md);
-  transition: opacity 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
-}
-
-.mascot-card:hover {
-  border-color: var(--accent-emerald);
-}
-
-.mascot-card.is-celebrating {
-  border-color: var(--accent-emerald);
-  box-shadow:
-    0 6px 20px rgba(16, 185, 129, 0.24),
-    var(--shadow-md);
-}
-
-.mascot-card.is-muted {
-  opacity: 0.72;
+  gap: 0.2rem;
+  background: transparent;
+  border: none;
+  box-shadow: none;
 }
 
 .mascot-avatar {
@@ -77,9 +125,19 @@
   height: 108px;
   object-fit: contain;
   display: block;
-  transform-origin: center 68%;
-  filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.16));
-  transition: transform 0.2s ease;
+  transform-origin: center 65%;
+  filter: drop-shadow(0 6px 14px rgba(15, 23, 42, 0.28));
+  transition: transform 0.22s ease, filter 0.22s ease, opacity 0.2s ease;
+}
+
+.mascot-avatar.is-flying-avatar {
+  filter: drop-shadow(0 12px 22px rgba(16, 185, 129, 0.36));
+  transition: none;
+}
+
+.mascot-avatar.is-presenting {
+  animation: nodariaPresentFloat 2.4s ease-in-out infinite;
+  filter: drop-shadow(0 8px 16px rgba(16, 185, 129, 0.26));
 }
 
 .mascot-avatar.is-mood-happy {
@@ -108,6 +166,83 @@
 
 .mascot-avatar.is-hover-flutter {
   animation: nodariaHoverFloat 1.6s ease-in-out infinite;
+}
+
+.mascot-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.mascot-actions.is-hidden-controls {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-4px);
+}
+
+.mascot-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.mascot-icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.mascot-icon-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--accent-emerald);
+  transform: translateY(-1px);
+}
+
+.mascot-icon-btn.is-muted-btn {
+  color: var(--text-muted);
+}
+
+@keyframes nodariaBubblePop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nodariaSparkleFade {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 12px)) scale(0.2);
+  }
+}
+
+@keyframes nodariaPresentFloat {
+  0%, 100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-5px) rotate(2.5deg);
+  }
 }
 
 @keyframes nodariaFlutterHappyA {
@@ -210,44 +345,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .mascot-dock {
+    transition: none !important;
+  }
   .mascot-avatar {
     animation: none !important;
   }
-}
-
-.mascot-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
-}
-
-.mascot-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: 999px;
-  border: 1px solid var(--border-color);
-  background-color: var(--bg-subtle);
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.mascot-icon-btn svg {
-  width: 14px;
-  height: 14px;
-}
-
-.mascot-icon-btn:hover {
-  background-color: var(--bg-hover);
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-}
-
-.mascot-icon-btn.is-muted-btn {
-  color: var(--text-muted);
 }

@@ -1,9 +1,11 @@
 import { CommonModule } from '@angular/common';
 import { Component, inject } from '@angular/core';
+import { MascotService } from '../../core/services/mascot.service';
 import {
   NodariaToastItem,
   NodariaToastService,
 } from '../../core/services/nodaria-toast.service';
+import { WindowSyncService } from '../../core/services/window-sync.service';
 
 @Component({
   selector: 'app-nodaria-toast-host',
@@ -13,6 +15,7 @@ import {
     @if (toastService.toasts().length > 0) {
       <div
         class="nodaria-toast-stack no-print"
+        [class.has-mascot-companion]="mascotService.mode() === 'active' && !windowSync.isPopoutMode()"
         role="region"
         aria-label="Notificaciones de Nodaria"
       >
@@ -104,6 +107,51 @@ import {
         gap: 0.55rem;
         width: min(440px, calc(100vw - 24px));
         pointer-events: none;
+        transition: right 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .nodaria-toast-stack.has-mascot-companion {
+        right: 130px;
+        width: min(420px, calc(100vw - 146px));
+      }
+
+      .nodaria-toast-stack.has-mascot-companion .nodaria-toast-card:first-child {
+        overflow: visible;
+      }
+
+      .nodaria-toast-stack.has-mascot-companion .nodaria-toast-card:first-child::after {
+        content: '';
+        position: absolute;
+        right: -7px;
+        top: 22px;
+        width: 11px;
+        height: 11px;
+        transform: rotate(45deg);
+        background: inherit;
+        border-top: 1px solid currentColor;
+        border-right: 1px solid currentColor;
+        opacity: 0.65;
+        pointer-events: none;
+      }
+
+      .nodaria-toast-stack.has-mascot-companion .nodaria-toast-card.is-info:first-child::after {
+        border-color: var(--accent-emerald);
+        opacity: 1;
+      }
+
+      .nodaria-toast-stack.has-mascot-companion .nodaria-toast-card.is-hint:first-child::after {
+        border-color: var(--accent-primary);
+        opacity: 1;
+      }
+
+      .nodaria-toast-stack.has-mascot-companion .nodaria-toast-card.is-warning:first-child::after {
+        border-color: #d97706;
+        opacity: 1;
+      }
+
+      .nodaria-toast-stack.has-mascot-companion .nodaria-toast-card.is-error:first-child::after {
+        border-color: var(--danger);
+        opacity: 1;
       }
 
       .nodaria-toast-card {
@@ -232,6 +280,7 @@ import {
         bottom: 0;
         height: 2.5px;
         width: 100%;
+        border-radius: 0 0 12px 12px;
         transform-origin: left center;
         opacity: 0.65;
         animation-name: nodariaToastShrink;
@@ -272,12 +321,17 @@ import {
       }
 
       @media (max-width: 640px) {
-        .nodaria-toast-stack {
+        .nodaria-toast-stack,
+        .nodaria-toast-stack.has-mascot-companion {
           top: auto;
-          bottom: 72px;
+          bottom: 154px;
           right: 12px;
           left: 12px;
           width: auto;
+        }
+
+        .nodaria-toast-stack.has-mascot-companion .nodaria-toast-card:first-child::after {
+          display: none;
         }
       }
     `,
@@ -285,6 +339,8 @@ import {
 })
 export class NodariaToastHostComponent {
   readonly toastService = inject(NodariaToastService);
+  readonly mascotService = inject(MascotService);
+  readonly windowSync = inject(WindowSyncService);
 
   onActionClick(item: NodariaToastItem): void {
     item.action?.onClick();
