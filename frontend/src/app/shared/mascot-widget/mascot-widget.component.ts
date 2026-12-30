@@ -17,7 +17,7 @@ import { MascotService } from '../../core/services/mascot.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
 import { NodariaToastService } from '../../core/services/nodaria-toast.service';
 
-type MascotFlightTarget = 'rest' | 'toast' | 'dialog';
+type MascotFlightMode = 'rest' | 'toast' | 'popup';
 
 interface FlightSparkle {
   id: number;
@@ -27,8 +27,34 @@ interface FlightSparkle {
   gold: boolean;
 }
 
+interface DetectedPopupTarget {
+  mode: MascotFlightMode;
+  el: HTMLElement | null;
+  key: string;
+}
+
 const MOTH_BOX_WIDTH = 112;
 const MOTH_BOX_HEIGHT = 140;
+
+/**
+ * Ordered by visual stacking priority (topmost popup window wins):
+ * 1. Nodaria confirm/prompt/checklist dialogs (z-index 2200)
+ * 2. Cross-link modal PDF <-> Video <-> Nodes (z-index 2150)
+ * 3. Floating toast notifications (z-index 1500)
+ * 4. Concept-graph floating editors & edge style popover (z-index 1200)
+ * 5. Settings modal (z-index 110)
+ * 6. Interactive video checkpoint quiz modal (z-index 100)
+ */
+const POPUP_SELECTORS: Array<{ selector: string; mode: 'toast' | 'popup'; key: string }> = [
+  { selector: '.nodaria-dialog-card', mode: 'popup', key: 'dialog' },
+  { selector: '.cl-card', mode: 'popup', key: 'cross-link' },
+  { selector: '.nodaria-toast-card', mode: 'toast', key: 'toast' },
+  { selector: '.inline-canvas-editor', mode: 'popup', key: 'graph-node-editor' },
+  { selector: '.inline-edge-editor', mode: 'popup', key: 'graph-edge-editor' },
+  { selector: '.inline-edge-style-popover', mode: 'popup', key: 'graph-edge-style' },
+  { selector: '.settings-card', mode: 'popup', key: 'settings' },
+  { selector: '.modal-card', mode: 'popup', key: 'checkpoint' },
+];
 
 @Component({
   selector: 'app-mascot-widget',
@@ -39,7 +65,6 @@ const MOTH_BOX_HEIGHT = 140;
       @if (sparkles().length > 0) {
         <div
           class="mascot-sparkle-layer no-print"
-          [class.is-above-dialog]="flightTarget() === 'dialog'"
           aria-hidden="true"
         >
           @for (sp of sparkles(); track sp.id) {
@@ -59,8 +84,8 @@ const MOTH_BOX_HEIGHT = 140;
         #dockEl
         class="mascot-dock no-print"
         [class.is-flying]="isFlying()"
-        [class.at-toast]="flightTarget() === 'toast'"
-        [class.at-dialog]="flightTarget() === 'dialog'"
+        [class.at-toast]="flightMode() === 'toast'"
+        [class.at-popup]="flightMode() === 'popup'"
         [class.is-muted]="mascot.mode() === 'muted'"
         aria-label="Mascota motivadora Nodaria"
       >
@@ -87,11 +112,11 @@ const MOTH_BOX_HEIGHT = 140;
             #avatarEl
             class="mascot-avatar"
             [class.is-flying-avatar]="isFlying()"
-            [class.is-presenting]="flightTarget() !== 'rest' && !isFlying()"
-            [class.is-mood-happy]="flightTarget() === 'rest' && !isFlying() && mascot.mode() === 'active' && mascot.mood() === 'happy'"
-            [class.is-mood-curious]="flightTarget() === 'rest' && !isFlying() && mascot.mode() === 'active' && mascot.mood() === 'curious'"
-            [class.is-mood-encourage]="flightTarget() === 'rest' && !isFlying() && mascot.mode() === 'active' && mascot.mood() === 'encourage'"
-            [class.is-hover-flutter]="flightTarget() === 'rest' && !isFlying() && mascot.mode() === 'active' && mascot.mood() === 'idle' && hovered()"
+            [class.is-presenting]="flightMode() !== 'rest' && !isFlying()"
+            [class.is-mood-happy]="flightMode() === 'rest' && !isFlying() && mascot.mode() === 'active' && mascot.mood() === 'happy'"
+            [class.is-mood-curious]="flightMode() === 'rest' && !isFlying() && mascot.mode() === 'active' && mascot.mood() === 'curious'"
+            [class.is-mood-encourage]="flightMode() === 'rest' && !isFlying() && mascot.mode() === 'active' && mascot.mood() === 'encourage'"
+            [class.is-hover-flutter]="flightMode() === 'rest' && !isFlying() && mascot.mode() === 'active' && mascot.mood() === 'idle' && hovered()"
             [class.is-pulse-alt]="mascot.reactionTick() % 2 === 1"
             [src]="avatarSrc()"
             alt="Mascota polilla Nodaria"
@@ -101,7 +126,7 @@ const MOTH_BOX_HEIGHT = 140;
 
           <div
             class="mascot-actions"
-            [class.is-hidden-controls]="isFlying() || flightTarget() === 'dialog'"
+            [class.is-hidden-controls]="isFlying() || flightMode() === 'popup'"
           >
             <button
               type="button"
@@ -156,6 +181,7 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
 
   readonly hovered = signal(false);
   readonly isFlying = signal(false);
+  readonly flightMode = signal<MascotFlightMode>('rest');
   readonly sparkles = signal<FlightSparkle[]>([]);
   readonly viewportSize = signal<{ w: number; h: number }>({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -164,28 +190,17 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
 
   private currentPos: { x: number; y: number } = { x: 0, y: 0 };
   private hasInitializedPos = false;
-  private lastTarget: MascotFlightTarget = 'rest';
+  private activeTargetKey = 'rest';
+  private activeTargetEl: HTMLElement | null = null;
   private flightRafId: number | null = null;
-  private measureRafId: number | null = null;
+  private scanRafId: number | null = null;
+  private domObserver: MutationObserver | null = null;
   private sparkleSeq = 0;
-
-  readonly flightTarget = computed<MascotFlightTarget>(() => {
-    if (this.mascot.mode() !== 'active') {
-      return 'rest';
-    }
-    if (this.dialogService.activeDialog()) {
-      return 'dialog';
-    }
-    if (this.toastService.toasts().length > 0) {
-      return 'toast';
-    }
-    return 'rest';
-  });
 
   readonly showStandaloneBubble = computed(
     () =>
       this.mascot.mode() === 'active' &&
-      this.flightTarget() === 'rest' &&
+      this.flightMode() === 'rest' &&
       !this.isFlying() &&
       Boolean(this.mascot.message()),
   );
@@ -196,7 +211,7 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
     }
     if (
       this.isFlying() ||
-      this.flightTarget() !== 'rest' ||
+      this.flightMode() !== 'rest' ||
       this.mascot.mood() !== 'idle' ||
       this.hovered()
     ) {
@@ -209,40 +224,38 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
     effect(
       () => {
         const mode = this.mascot.mode();
-        const target = this.flightTarget();
-        const activeDialog = this.dialogService.activeDialog();
+        // Also subscribe to reactive dialog & toast signals for instant response
+        this.dialogService.activeDialog();
+        this.toastService.toasts();
+
         untracked(() => {
           if (mode === 'hidden') {
             this.stopFlight();
             this.hasInitializedPos = false;
-            this.lastTarget = 'rest';
+            this.activeTargetKey = 'rest';
+            this.activeTargetEl = null;
+            this.flightMode.set('rest');
+            return;
+          }
+
+          if (mode === 'muted') {
+            this.activeTargetKey = 'rest';
+            this.activeTargetEl = null;
+            this.flightMode.set('rest');
+            if (this.hasInitializedPos) {
+              this.snapTo(this.computeRestPos());
+            } else {
+              this.scheduleInitPosition();
+            }
             return;
           }
 
           if (!this.hasInitializedPos) {
-            // Wait for DOM element to appear (e.g. after unhiding mascot)
-            requestAnimationFrame(() => {
-              if (this.hasInitializedPos || this.mascot.mode() === 'hidden') return;
-              const currentTarget = this.flightTarget();
-              const initial = this.computeTargetPos(currentTarget);
-              this.snapTo(initial);
-              this.hasInitializedPos = true;
-              this.lastTarget = currentTarget;
-            });
+            this.scheduleInitPosition();
             return;
           }
 
-          if (target === 'dialog' && activeDialog) {
-            this.lastTarget = 'dialog';
-            this.flyToMeasuredDialog();
-            return;
-          }
-
-          if (target !== this.lastTarget) {
-            this.lastTarget = target;
-            const dest = this.computeTargetPos(target);
-            this.flyTo(dest);
-          }
+          this.schedulePopupScan();
         });
       },
       { allowSignalWrites: true },
@@ -251,11 +264,18 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
 
   ngAfterViewInit(): void {
     if (this.mascot.mode() !== 'hidden') {
-      const initial = this.computeTargetPos(this.flightTarget());
-      this.snapTo(initial);
+      const target = this.mascot.mode() === 'active' ? this.detectTopmostPopup() : null;
+      const initialPos = target
+        ? this.computeTargetPos(target)
+        : this.computeRestPos();
+      this.activeTargetKey = target?.key ?? 'rest';
+      this.activeTargetEl = target?.el ?? null;
+      this.flightMode.set(target?.mode ?? 'rest');
+      this.snapTo(initialPos);
       this.hasInitializedPos = true;
-      this.lastTarget = this.flightTarget();
     }
+
+    this.startPopupObserver();
   }
 
   @HostListener('window:resize')
@@ -265,45 +285,124 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
       h: window.innerHeight,
     });
     if (!this.hasInitializedPos || this.mascot.mode() === 'hidden') return;
-    const target = this.flightTarget();
-    if (target === 'dialog') {
-      const measured = this.measureDialogPos();
-      this.snapTo(measured ?? this.computeTargetPos('dialog'));
-    } else {
-      this.snapTo(this.computeTargetPos(target));
-    }
+    const target = this.mascot.mode() === 'active' ? this.detectTopmostPopup() : null;
+    this.snapTo(target ? this.computeTargetPos(target) : this.computeRestPos());
   }
 
   ngOnDestroy(): void {
     this.stopFlight();
-    if (this.measureRafId !== null) {
-      cancelAnimationFrame(this.measureRafId);
-      this.measureRafId = null;
+    if (this.scanRafId !== null) {
+      cancelAnimationFrame(this.scanRafId);
+      this.scanRafId = null;
+    }
+    this.domObserver?.disconnect();
+    this.domObserver = null;
+  }
+
+  private startPopupObserver(): void {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+    this.ngZone.runOutsideAngular(() => {
+      this.domObserver = new MutationObserver((mutations) => {
+        if (this.mascot.mode() !== 'active' || !this.hasInitializedPos) return;
+        // Ignore mutations inside our own mascot dock or sparkle layer
+        const relevant = mutations.some((m) => {
+          const node = m.target as HTMLElement | null;
+          if (!node || typeof node.closest !== 'function') return true;
+          return !node.closest('.mascot-dock') && !node.closest('.mascot-sparkle-layer');
+        });
+        if (relevant) {
+          this.schedulePopupScan();
+        }
+      });
+      this.domObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+      });
+    });
+  }
+
+  private scheduleInitPosition(): void {
+    if (typeof window === 'undefined') return;
+    requestAnimationFrame(() => {
+      if (this.hasInitializedPos || this.mascot.mode() === 'hidden') return;
+      const target = this.mascot.mode() === 'active' ? this.detectTopmostPopup() : null;
+      this.activeTargetKey = target?.key ?? 'rest';
+      this.activeTargetEl = target?.el ?? null;
+      this.flightMode.set(target?.mode ?? 'rest');
+      this.snapTo(target ? this.computeTargetPos(target) : this.computeRestPos());
+      this.hasInitializedPos = true;
+    });
+  }
+
+  private schedulePopupScan(): void {
+    if (typeof window === 'undefined') return;
+    if (this.scanRafId !== null) {
+      cancelAnimationFrame(this.scanRafId);
+    }
+    this.scanRafId = requestAnimationFrame(() => {
+      this.scanRafId = null;
+      this.syncToTopmostPopup();
+    });
+  }
+
+  private syncToTopmostPopup(): void {
+    if (this.mascot.mode() !== 'active' || !this.hasInitializedPos) return;
+
+    const detected = this.detectTopmostPopup();
+    const nextMode: MascotFlightMode = detected?.mode ?? 'rest';
+    const nextKey = detected?.key ?? 'rest';
+    const nextEl = detected?.el ?? null;
+    const dest = detected ? this.computeTargetPos(detected) : this.computeRestPos();
+
+    const targetChanged =
+      nextKey !== this.activeTargetKey ||
+      (nextMode === 'popup' && nextEl !== this.activeTargetEl);
+
+    this.activeTargetKey = nextKey;
+    this.activeTargetEl = nextEl;
+
+    if (this.flightMode() !== nextMode) {
+      this.ngZone.run(() => {
+        this.flightMode.set(nextMode);
+      });
+    }
+
+    const dist = Math.hypot(dest.x - this.currentPos.x, dest.y - this.currentPos.y);
+    if (targetChanged && dist >= 24) {
+      this.flyTo(dest);
+    } else if (!this.isFlying() && dist >= 28) {
+      // Same popup moved significantly (e.g. repositioned by KeepInViewport or different node opened)
+      this.flyTo(dest);
+    } else if (!this.isFlying() && dist > 2) {
+      this.snapTo(dest);
     }
   }
 
-  private computeTargetPos(target: MascotFlightTarget): { x: number; y: number } {
+  private detectTopmostPopup(): DetectedPopupTarget | null {
+    if (typeof document === 'undefined') return null;
+    for (const entry of POPUP_SELECTORS) {
+      const el = document.querySelector<HTMLElement>(entry.selector);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 10 && rect.height > 10) {
+        return { mode: entry.mode, el, key: entry.key };
+      }
+    }
+    return null;
+  }
+
+  private computeRestPos(): { x: number; y: number } {
+    const { w, h } = this.viewportSize();
+    return {
+      x: Math.round(Math.max(12, w - MOTH_BOX_WIDTH - 16)),
+      y: Math.round(Math.max(12, h - MOTH_BOX_HEIGHT - 14)),
+    };
+  }
+
+  private computeTargetPos(target: DetectedPopupTarget): { x: number; y: number } {
     const { w, h } = this.viewportSize();
 
-    if (target === 'dialog') {
-      const measured = this.measureDialogPos();
-      if (measured) return measured;
-      const cardW = Math.min(480, w - 24);
-      const cardRight = (w + cardW) / 2;
-      const approxTop = Math.max(72, h * 0.28);
-      if (cardRight + MOTH_BOX_WIDTH + 8 <= w) {
-        return {
-          x: Math.round(cardRight - 6),
-          y: Math.round(Math.max(12, approxTop - 22)),
-        };
-      }
-      return {
-        x: Math.round(Math.max(12, (w - cardW) / 2 + 8)),
-        y: Math.round(Math.max(8, approxTop - 98)),
-      };
-    }
-
-    if (target === 'toast') {
+    if (target.mode === 'toast') {
       if (w <= 640) {
         return {
           x: Math.round(Math.max(10, w - MOTH_BOX_WIDTH - 12)),
@@ -316,42 +415,32 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
       };
     }
 
-    return {
-      x: Math.round(Math.max(12, w - MOTH_BOX_WIDTH - 16)),
-      y: Math.round(Math.max(12, h - MOTH_BOX_HEIGHT - 14)),
-    };
-  }
-
-  private measureDialogPos(): { x: number; y: number } | null {
-    if (typeof document === 'undefined') return null;
-    const card = document.querySelector('.nodaria-dialog-card');
-    if (!card) return null;
-    const rect = card.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-
-    const { w, h } = this.viewportSize();
-    if (rect.right + MOTH_BOX_WIDTH + 6 <= w) {
-      return {
-        x: Math.round(rect.right - 6),
-        y: Math.round(Math.max(10, Math.min(h - MOTH_BOX_HEIGHT - 10, rect.top - 22))),
-      };
+    if (target.el) {
+      const rect = target.el.getBoundingClientRect();
+      if (rect.width > 10 && rect.height > 10) {
+        // 1. Prefer perching right beside the top-right outer shoulder (never covers close button!)
+        if (rect.right + MOTH_BOX_WIDTH + 6 <= w) {
+          return {
+            x: Math.round(rect.right - 6),
+            y: Math.round(Math.max(10, Math.min(h - MOTH_BOX_HEIGHT - 10, rect.top - 20))),
+          };
+        }
+        // 2. Otherwise try the top-left outer shoulder
+        if (rect.left - MOTH_BOX_WIDTH - 6 >= 4) {
+          return {
+            x: Math.round(rect.left - MOTH_BOX_WIDTH + 6),
+            y: Math.round(Math.max(10, Math.min(h - MOTH_BOX_HEIGHT - 10, rect.top - 20))),
+          };
+        }
+        // 3. On very narrow screens, perch right above the top-left of the popup
+        return {
+          x: Math.round(Math.max(10, Math.min(w - MOTH_BOX_WIDTH - 10, rect.left + 8))),
+          y: Math.round(Math.max(8, rect.top - 96)),
+        };
+      }
     }
-    return {
-      x: Math.round(Math.max(10, Math.min(w - MOTH_BOX_WIDTH - 10, rect.left + 8))),
-      y: Math.round(Math.max(8, rect.top - 96)),
-    };
-  }
 
-  private flyToMeasuredDialog(): void {
-    if (typeof window === 'undefined') return;
-    if (this.measureRafId !== null) {
-      cancelAnimationFrame(this.measureRafId);
-    }
-    this.measureRafId = requestAnimationFrame(() => {
-      this.measureRafId = null;
-      const dest = this.measureDialogPos() ?? this.computeTargetPos('dialog');
-      this.flyTo(dest);
-    });
+    return this.computeRestPos();
   }
 
   private snapTo(pos: { x: number; y: number }): void {
@@ -373,7 +462,9 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
       this.flightRafId = null;
     }
     if (this.isFlying()) {
-      this.isFlying.set(false);
+      this.ngZone.run(() => {
+        this.isFlying.set(false);
+      });
     }
   }
 
@@ -417,7 +508,9 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
     const startTime = performance.now();
     let lastSparkleAt = 0;
 
-    this.isFlying.set(true);
+    this.ngZone.run(() => {
+      this.isFlying.set(true);
+    });
 
     this.ngZone.runOutsideAngular(() => {
       const step = (now: number) => {
