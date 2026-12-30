@@ -9992,6 +9992,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.setAnnotationsAndBroadcast(this.mergeAnnotationIntoList(this.annotations(), localAnn));
       this.touchedPages.add(pageNumber);
       this.unsavedPdfChanges.update((c) => c + 1);
+      this.mascot.onDrawingSaved(this.formatAnnotationKind(localAnn));
       return;
     }
 
@@ -10015,6 +10016,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.setAnnotationsAndBroadcast(this.mergeAnnotationIntoList(this.annotations(), created));
       this.touchedPages.add(pageNumber);
       this.unsavedPdfChanges.update((c) => c + 1);
+      this.mascot.onDrawingSaved(this.formatAnnotationKind(created));
     } catch {
       this.errorMessage.set('No se pudo guardar el dibujo en el documento.');
     }

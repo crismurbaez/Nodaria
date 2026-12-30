@@ -12,7 +12,7 @@ Este documento define el **MVP Core (Fase 1)** de **Nodaria**, una aplicación w
 - **Pausas interactivas (*checkpoints*):** detención automática en `timestamp_sec` con preguntas `multiple_choice` o `text_input`, retroalimentación inmediata y prevención de bucles al retroceder o reintentar.
 - **Texto anotable por *offsets*:** resaltar, subrayar y agregar notas guardando `start_offset` y `end_offset` sobre el texto plano base sin mutar el contenido original.
 - **Impresión y exportación a PDF (`@media print`):** modal previo a `window.print()` para elegir entre versión con resaltados/subrayados/notas o versión limpia, ocultando navegación/controles, forzando fondo claro y texto oscuro, convirtiendo videos en tarjetas de referencia con URL y respetando cortes de página.
-- **Identidad visual, tema claro/oscuro y mascota motivadora silenciable:** modo claro marfil/pergamino por defecto y modo oscuro pizarra persistidos en `localStorage` (`nodaria_theme`), logo propio y widget flotante de mascota búho (con animaciones en modo activo y versión estática en modo silenciado) con estados **Activa / Silenciada / Oculta** persistidos en `localStorage` y en base de datos.
+- **Identidad visual, tema claro/oscuro y mascota motivadora silenciable:** modo claro marfil/pergamino por defecto y modo oscuro pizarra persistidos en `localStorage` (`nodaria_theme`), logo propio y widget flotante de la mascota polilla **Nodaria** (con animación `Nodaria.gif` en modo activo y versión estática `mascot-nodaria.png` en reposo/modo silenciado) con estados **Activa / Silenciada / Oculta** persistidos en `localStorage` y en base de datos.
 
 ### 1.2 Qué NO incluye este MVP (Fases Posteriores)
 - Red conceptual global entre múltiples libros/lecciones ni ventanas emergentes (*modals/drawers*) de consulta cruzada de otros libros o capítulos.
@@ -75,8 +75,8 @@ Este documento define el **MVP Core (Fase 1)** de **Nodaria**, una aplicación w
 ### HU-06: Mascota motivadora silenciable y ocultable
 - **Historia:** Como usuario de Nodaria, quiero una mascota motivadora con mensajes breves y discretos que pueda silenciar u ocultar cuando lo necesite.
 - **Criterios de aceptación:**
-  - La mascota muestra mensajes cortos y animaciones discretas (`mascot-owl-*.gif`) ante eventos como cargar lección, vincular PDF, guardar una anotación, crear nodos/aristas o responder una pausa, sin bloquear clics en el contenido principal.
-  - Incluye controles accesibles para alternar entre **Activa**, **Silenciada** (imagen estática `mascot-owl.png`, sin mensajes emergentes ni animaciones) y **Oculta** (con botón para volver a mostrarla en la barra superior).
+  - La mascota polilla Nodaria muestra mensajes cortos y animación discreta (`Nodaria.gif`) ante eventos como cargar lección, vincular PDF, guardar una anotación, crear nodos/aristas o responder una pausa, sin bloquear clics en el contenido principal.
+  - Incluye controles accesibles para alternar entre **Activa**, **Silenciada** (imagen estática `mascot-nodaria.png`, sin mensajes emergentes ni animaciones) y **Oculta** (con botón para volver a mostrarla en la barra superior).
   - El estado elegido se guarda en `localStorage` (`nodaria_mascot_mode`) y se sincroniza con el backend (`PATCH /api/preferences`).
 
 ### HU-07: Visualizar y anotar documentos PDF locales a ancho completo (1 o 2 páginas)
@@ -228,7 +228,7 @@ Ejecutá **un paso a la vez**. No avances al siguiente paso hasta haber probado 
 3. **Qué probar:** migración incremental sin borrar tablas previas, creación de bloque `pdf_document`, anotaciones por página con coordenadas `0..1`, creación/conexión de nodos y borrado en cascada / `SET NULL`.
 
 ### Paso 3: Visor PDF anotable + Red Conceptual (3A) y Reproductor interactivo de YouTube (3B)
-1. **Paso 3A:** implementá el tema claro/oscuro, mascota búho, barra superior de lecciones, `pdf-viewer.component.ts` (ancho completo responsive, 1 o 2 páginas, IndexedDB, selección de texto y caja/diagrama, importación y exportación bidireccional ISO 32000 con `pdf-lib`) y `concept-graph.component.ts` debajo del PDF con drag & drop y salto a página.
+1. **Paso 3A:** implementá el tema claro/oscuro, mascota polilla Nodaria, barra superior de lecciones, `pdf-viewer.component.ts` (ancho completo responsive, 1 o 2 páginas, IndexedDB, selección de texto, estudio de dibujo/figuras, importación y exportación bidireccional ISO 32000 con `pdf-lib`) y `concept-graph.component.ts` debajo del PDF con drag & drop y salto a página.
 2. **Paso 3B:** implementá `youtube-player.component.ts` cargando la YouTube IFrame Player API, helper de extracción de `youtubeVideoId`, polling cada 250 ms, `checkpoint-modal.component.ts` y `resolvedCheckpointIds` en memoria para evitar bucles.
 3. **Qué probar:** cargá un PDF real (incluyendo marcas externas), probá 1 y 2 páginas, creá anotaciones, exportá el PDF y verificá las marcas en otro visor, creá nodos/aristas y saltá a páginas del PDF; luego probá un video de YouTube con checkpoints sin bucles al retroceder.
 4. **Ajustes:** afiná layout responsive, tiempos de polling, estilos y mensajes de error antes del Paso 4.

@@ -40,8 +40,8 @@ Este documento cierra la especificación del **MVP Core (Fase 1)** de **Nodaria*
 - [ ] Verificar que los bloques no se corten bruscamente entre páginas A4.
 
 ### 2.5 Mascota Motivadora Silenciable (HU-06)
-- [ ] En modo `active`, confirmar que la mascota muestra mensajes breves (y GIFs de estado) al cargar lección, vincular PDF, guardar una nota/nodo o responder una pausa.
-- [ ] Cambiar a `muted` y verificar que pasa a imagen estática (`mascot-owl.png`) sin mensajes emergentes ni animaciones.
+- [ ] En modo `active`, confirmar que la mascota polilla Nodaria muestra mensajes breves y se anima (`Nodaria.gif`) al cargar lección, vincular PDF, guardar una nota/nodo o responder una pausa.
+- [ ] Cambiar a `muted` y verificar que pasa a imagen estática (`mascot-nodaria.png`) sin mensajes emergentes ni animaciones.
 - [ ] Cambiar a `hidden` y verificar que desaparece y se puede volver a mostrar desde el botón en la barra superior.
 - [ ] Recargar la página (`F5`) y confirmar que `mascotMode` persiste en `localStorage` y en la base de datos.
 

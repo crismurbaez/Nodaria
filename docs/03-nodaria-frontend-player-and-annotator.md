@@ -26,7 +26,7 @@ Sirve como guía técnica para ejecutar los **Pasos 3 al 7** de `01-nodaria-mvp-
 - **Impresión (`@media print`):** forzar siempre colores de fondo blanco/limpio y texto oscuro para ahorrar tinta, independientemente de si el usuario está en modo oscuro.
 - **Activos gráficos:**
   - **Logo / Ícono de la aplicación:** `frontend/public/assets/nodaria-logo.png` (con letra **N** protagonista, libro semiabierto vertical a la izquierda y nodos a la derecha) y `favicon.ico` en `index.html`.
-  - **Mascota (búho):** `frontend/public/assets/mascot-owl.png` (usada en `mascot-widget.component.ts`).
+  - **Mascota (polilla Nodaria):** `frontend/public/assets/mascot-nodaria.png` (estática) y `frontend/public/assets/Nodaria.gif` (animada en modo activo, usadas en `mascot-widget.component.ts`).
 
 ---
 
@@ -151,7 +151,7 @@ export interface Lesson {
   - **Modo oscuro (pizarra):** `--bg-page: #141923`, `--bg-surface: #1D2432`, `--text-primary: #E5E7EB`, `--border-color: #2D3748`.
   - **Acentos:** azul (`#2563EB`) y verde esmeralda (`#059669` / `#10B981`).
 - **Persistencia:** el toggle de la barra superior aplica `data-theme="light" | "dark"` en `<html>` y guarda en `localStorage` (`nodaria_theme`). En `@media print` siempre fuerza fondo blanco y texto oscuro.
-- **Activos en `frontend/public/`:** `favicon.ico`, `assets/nodaria-icon.png` (logo en topbar), `assets/mascot-owl.png` (estático/silenciado) y `assets/mascot-owl-{eyes,flyer,no}.gif` (animaciones en modo activo).
+- **Activos en `frontend/public/`:** `favicon.ico`, `assets/nodaria-icon.png` (logo en topbar), `assets/mascot-nodaria.png` (estático/reposo/silenciado) y `assets/Nodaria.gif` (animación en modo activo).
 
 ---
 
@@ -282,7 +282,7 @@ Al confirmar, se aplican clases en el contenedor de la lección:
   - `'active'`: visible y muestra mensajes motivadores breves durante 4–5 segundos.
   - `'muted'`: visible en modo discreto, sin mostrar mensajes emergentes ni animaciones llamativas.
   - `'hidden'`: oculta en la pantalla (con opción accesible desde la barra/menú superior de la lección para volver a mostrarla si el usuario quiere).
-  - **Imagen de la mascota:** renderizar `assets/mascot-owl.png` dentro de `mascot-widget.component.ts` con `alt="Búho mascota de Nodaria"`.
+  - **Imagen de la mascota:** renderizar `assets/mascot-nodaria.png` (estática) y `assets/Nodaria.gif` (animada cuando está activa celebrando o al pasar el mouse) dentro de `mascot-widget.component.ts` con `alt="Mascota polilla Nodaria"`.
 - Al cambiar de modo:
   1. Actualizar Signal/BehaviorSubject en `MascotService`.
   2. Guardar en `localStorage` (`nodaria_mascot_mode`).

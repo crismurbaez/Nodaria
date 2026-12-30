@@ -1,11 +1,12 @@
-const CACHE_NAME = 'nodaria-static-v2';
+const CACHE_NAME = 'nodaria-static-v3';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/favicon.ico',
   '/assets/nodaria-icon.png',
-  '/assets/mascot-owl.png',
+  '/assets/mascot-nodaria.png',
+  '/assets/Nodaria.gif',
 ];
 
 self.addEventListener('install', (event) => {

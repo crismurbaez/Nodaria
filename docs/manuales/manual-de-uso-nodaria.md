@@ -291,9 +291,9 @@ En la barra encima del video verás el tiempo actual y, si el video dispone de s
 - Pulsa **`☾ Modo oscuro`** o **`☀ Modo claro`** en la barra superior para cambiar entre el tema claro (tonos pergamino suaves para lectura prolongada) y el tema oscuro (tonos pizarra). Tu elección queda guardada automáticamente.
 
 ### Mascota motivadora
-La mascota búho en la esquina inferior derecha celebra tus avances con mensajes cortos y discretos:
+La polilla **Nodaria** en la esquina inferior derecha celebra tus avances con mensajes cortos y discretos (y se anima cuando celebra tus logros o al pasar el mouse por encima en modo activo):
 - **`Silenciar` / `Activar`:** cuando está silenciada permanece fija sin mostrar mensajes emergentes ni animaciones.
-- **`Ocultar`:** la retira de la pantalla. Cuando quieras volver a verla, pulsa **`Mostrar mascota`** en la barra superior.
+- **`Ocultar`:** la retira de la pantalla. Cuando quieras volver a verla, pulsa **`Mascota`** en la barra superior.
 
 ---
 

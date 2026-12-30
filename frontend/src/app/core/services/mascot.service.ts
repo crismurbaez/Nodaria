@@ -15,6 +15,7 @@ export class MascotService {
   readonly mode = signal<MascotMode>(this.readLocalMode());
   readonly message = signal<string | null>(null);
   readonly mood = signal<MascotMood>('idle');
+  readonly reactionTick = signal(0);
 
   constructor() {
     this.syncFromBackend();
@@ -63,6 +64,7 @@ export class MascotService {
 
     this.message.set(text);
     this.mood.set(mood);
+    this.reactionTick.update((n) => n + 1);
 
     if (this.hideTimer) {
       clearTimeout(this.hideTimer);
@@ -100,6 +102,10 @@ export class MascotService {
           ? 'Subrayado guardado.'
           : 'Anotación guardada.';
     this.showMessage(`${label} Excelente síntesis.`, 'happy');
+  }
+
+  onDrawingSaved(kindLabel = 'Dibujo'): void {
+    this.showMessage(`${kindLabel} guardado. ¡Excelente aporte visual!`, 'happy');
   }
 
   onNodeCreated(label: string): void {
