@@ -174,6 +174,8 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
   private scanRafId: number | null = null;
   private domObserver: MutationObserver | null = null;
   private sparkleSeq = 0;
+  private lastLapToken = 0;
+  private isDoingVictoryLap = false;
 
   readonly showStandaloneBubble = computed(
     () =>
@@ -199,6 +201,20 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
   });
 
   constructor() {
+    effect(
+      () => {
+        const req = this.mascot.celebrationLapRequest();
+        if (!req || req.token === this.lastLapToken) return;
+        this.lastLapToken = req.token;
+        untracked(() => {
+          if (this.mascot.mode() === 'active' && this.hasInitializedPos) {
+            this.flyVictoryLapAround(req.selector);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
     effect(
       () => {
         const mode = this.mascot.mode();
@@ -325,6 +341,7 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
 
   private syncToTopmostPopup(): void {
     if (this.mascot.mode() !== 'active' || !this.hasInitializedPos) return;
+    if (this.isDoingVictoryLap) return;
 
     const detected = this.detectTopmostPopup();
     const nextMode: MascotFlightMode = detected?.mode ?? 'rest';
@@ -439,11 +456,170 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
       cancelAnimationFrame(this.flightRafId);
       this.flightRafId = null;
     }
+    this.isDoingVictoryLap = false;
     if (this.isFlying()) {
       this.ngZone.run(() => {
         this.isFlying.set(false);
       });
     }
+  }
+
+  /**
+   * Celebratory victory lap: Nodaria takes off, flies smoothly around the visible perimeter
+   * of the newly created section leaving emerald/gold sparkles, and returns gracefully home.
+   */
+  private flyVictoryLapAround(selector: string): void {
+    const dockEl = this.dockElRef?.nativeElement;
+    if (!dockEl || typeof document === 'undefined') return;
+
+    const targetEl = document.querySelector<HTMLElement>(selector);
+    if (!targetEl) return;
+
+    const rect = targetEl.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
+
+    if (this.flightRafId !== null) {
+      cancelAnimationFrame(this.flightRafId);
+      this.flightRafId = null;
+    }
+
+    const { w, h } = this.viewportSize();
+    const header =
+      document.querySelector<HTMLElement>('.topbar') ??
+      document.querySelector<HTMLElement>('.popout-topbar');
+    const safeTop = header ? Math.max(12, Math.round(header.getBoundingClientRect().bottom + 6)) : 12;
+
+    // Clamp the lap perimeter cleanly inside the visible viewport around the new section
+    const left = Math.round(Math.max(10, Math.min(w - MOTH_BOX_WIDTH - 40, rect.left - 12)));
+    const right = Math.round(
+      Math.max(left + 120, Math.min(w - MOTH_BOX_WIDTH - 10, rect.right - MOTH_BOX_WIDTH + 12)),
+    );
+    const top = Math.round(Math.max(safeTop, Math.min(h - MOTH_BOX_HEIGHT - 90, rect.top - 16)));
+    const bottom = Math.round(
+      Math.max(top + 90, Math.min(h - MOTH_BOX_HEIGHT - 12, rect.bottom - MOTH_BOX_HEIGHT + 16)),
+    );
+
+    const home = this.computeRestPos();
+    const waypoints: Array<{ x: number; y: number }> = [
+      { x: this.currentPos.x, y: this.currentPos.y },
+      { x: right, y: top },
+      { x: left, y: top },
+      { x: left, y: bottom },
+      { x: right, y: bottom },
+      { x: right, y: top + Math.round((bottom - top) * 0.25) },
+      { x: home.x, y: home.y },
+    ];
+
+    // Precompute cumulative arc lengths for constant, natural flight speed around the whole loop
+    const segLens: number[] = [];
+    let totalLen = 0;
+    for (let i = 0; i < waypoints.length - 1; i++) {
+      const len = Math.max(
+        1,
+        Math.hypot(waypoints[i + 1].x - waypoints[i].x, waypoints[i + 1].y - waypoints[i].y),
+      );
+      segLens.push(len);
+      totalLen += len;
+    }
+
+    const durationMs = Math.min(3400, Math.max(2400, 1500 + totalLen * 0.45));
+    const startTime = performance.now();
+    let lastSparkleAt = 0;
+
+    this.isDoingVictoryLap = true;
+    this.ngZone.run(() => {
+      this.isFlying.set(true);
+    });
+
+    const sampleCatmullRom = (p0: number, p1: number, p2: number, p3: number, t: number): number => {
+      const t2 = t * t;
+      const t3 = t2 * t;
+      return (
+        0.5 *
+        (2 * p1 +
+          (-p0 + p2) * t +
+          (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+          (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+      );
+    };
+
+    this.ngZone.runOutsideAngular(() => {
+      const step = (now: number) => {
+        if (!this.isDoingVictoryLap) return;
+        const rawT = Math.min(1, (now - startTime) / durationMs);
+        // Smooth ease-in-out at start & landing while cruising smoothly around the perimeter
+        const easedT =
+          rawT < 0.12
+            ? (rawT / 0.12) * (rawT / 0.12) * 0.12
+            : rawT > 0.88
+              ? 1 - Math.pow((1 - rawT) / 0.12, 2) * 0.12
+              : rawT;
+
+        const targetDist = easedT * totalLen;
+        let acc = 0;
+        let segIdx = 0;
+        while (segIdx < segLens.length - 1 && acc + segLens[segIdx] < targetDist) {
+          acc += segLens[segIdx];
+          segIdx++;
+        }
+        const localT = Math.max(0, Math.min(1, (targetDist - acc) / segLens[segIdx]));
+
+        const p0 = waypoints[Math.max(0, segIdx - 1)];
+        const p1 = waypoints[segIdx];
+        const p2 = waypoints[Math.min(waypoints.length - 1, segIdx + 1)];
+        const p3 = waypoints[Math.min(waypoints.length - 1, segIdx + 2)];
+
+        const x = Math.max(
+          4,
+          Math.min(w - MOTH_BOX_WIDTH - 4, sampleCatmullRom(p0.x, p1.x, p2.x, p3.x, localT)),
+        );
+        const y = Math.max(
+          4,
+          Math.min(h - MOTH_BOX_HEIGHT - 4, sampleCatmullRom(p0.y, p1.y, p2.y, p3.y, localT)),
+        );
+
+        const vx = x - this.currentPos.x;
+        const envelope = Math.sin(rawT * Math.PI);
+        const bankDeg = Math.max(-18, Math.min(18, vx * 1.4)) * Math.min(1, envelope * 2.2);
+        const flutterY = Math.sin(rawT * Math.PI * 16) * 5.5 * Math.min(1, envelope * 2.5);
+        const scale = 1 + 0.08 * Math.sin(rawT * Math.PI);
+
+        this.currentPos = { x, y };
+        dockEl.style.transform = `translate3d(${x.toFixed(1)}px, ${(y + flutterY).toFixed(1)}px, 0)`;
+
+        const avatarEl = this.avatarElRef?.nativeElement;
+        if (avatarEl) {
+          avatarEl.style.transform = `rotate(${bankDeg.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
+        }
+
+        if (rawT > 0.03 && rawT < 0.96 && now - lastSparkleAt > 85) {
+          lastSparkleAt = now;
+          this.spawnSparkle(
+            x + MOTH_BOX_WIDTH * 0.5 + (Math.random() - 0.5) * 24,
+            y + 56 + (Math.random() - 0.5) * 20,
+          );
+        }
+
+        if (rawT < 1) {
+          this.flightRafId = requestAnimationFrame(step);
+        } else {
+          this.flightRafId = null;
+          this.isDoingVictoryLap = false;
+          const finalHome = this.computeRestPos();
+          this.currentPos = { x: finalHome.x, y: finalHome.y };
+          dockEl.style.transform = `translate3d(${finalHome.x}px, ${finalHome.y}px, 0)`;
+          if (avatarEl) {
+            avatarEl.style.transform = '';
+          }
+          this.ngZone.run(() => {
+            this.isFlying.set(false);
+          });
+          this.schedulePopupScan();
+        }
+      };
+
+      this.flightRafId = requestAnimationFrame(step);
+    });
   }
 
   /**

@@ -295,7 +295,7 @@ En la barra encima del video verás el tiempo actual y, si el video dispone de s
 - Pulsa **`☾ Modo oscuro`** o **`☀ Modo claro`** en la barra superior para cambiar entre el tema claro (tonos pergamino suaves para lectura prolongada) y el tema oscuro (tonos pizarra). Tu elección queda guardada automáticamente.
 
 ### Mascota motivadora
-La polilla **Nodaria** flota libremente (sin recuadro) en la esquina inferior derecha para celebrar tus avances y **vuela en arco hacia cada ventana emergente que se abre** (avisos flotantes, diálogos de confirmación/subgrupos, Ajustes, ventana de relaciones cruzadas, pausas interactivas del video y editores flotantes del mapa de conceptos) para acompañarte y presentarte la información, volviendo suavemente a su esquina cuando las cierras:
+La polilla **Nodaria** flota libremente (sin recuadro) en la esquina inferior derecha para celebrar tus avances, **vuela en arco hacia cada ventana emergente que se abre** (avisos flotantes, diálogos de confirmación/subgrupos, Ajustes, ventana de relaciones cruzadas, pausas interactivas del video y editores flotantes del mapa de conceptos) y **da una vuelta de festejo alrededor de cada nueva sección que agregas** (PDF, Video o Texto) mientras la pantalla enfoca automáticamente la sección recién creada, volviendo sola a su esquina al terminar:
 - **Ícono de ojo (`Ocultar` / `Mostrar`):** justo debajo de la mascota tienes el botón de ojo para ocultarla cuando prefieras. Cuando quieras volver a verla, pulsa el botón del ojo (**`Mascota`**) en la barra superior.
 
 ---

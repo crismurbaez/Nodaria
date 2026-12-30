@@ -175,6 +175,25 @@
   user-select: none;
 }
 
+.section-tile:focus {
+  outline: none;
+}
+
+.section-tile.is-newly-created {
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 3px var(--accent-emerald), 0 0 24px rgba(16, 185, 129, 0.28);
+  animation: newSectionGlowPulse 1.4s ease-in-out 3;
+}
+
+@keyframes newSectionGlowPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px var(--accent-emerald), 0 0 14px rgba(16, 185, 129, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--accent-emerald), 0 0 28px rgba(16, 185, 129, 0.42);
+  }
+}
+
 .section-tile.is-fullscreen {
   position: fixed;
   inset: 0;

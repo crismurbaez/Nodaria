@@ -7,6 +7,11 @@ const MASCOT_STORAGE_KEY = 'nodaria_mascot_mode';
 
 export type MascotMood = 'idle' | 'curious' | 'happy' | 'encourage';
 
+export interface MascotLapRequest {
+  token: number;
+  selector: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class MascotService {
   private readonly preferenceApi = inject(PreferenceApiService);
@@ -16,6 +21,8 @@ export class MascotService {
   readonly message = signal<string | null>(null);
   readonly mood = signal<MascotMood>('idle');
   readonly reactionTick = signal(0);
+  readonly celebrationLapRequest = signal<MascotLapRequest | null>(null);
+  private lapSeq = 0;
 
   constructor() {
     this.syncFromBackend();
@@ -106,6 +113,17 @@ export class MascotService {
 
   onDrawingSaved(kindLabel = 'Dibujo'): void {
     this.showMessage(`${kindLabel} guardado. ¡Excelente aporte visual!`, 'happy');
+  }
+
+  celebrateNewSection(selector: string, sectionLabel?: string): void {
+    if (this.mode() !== 'active') return;
+    if (sectionLabel) {
+      this.showMessage(`¡Nueva sección “${sectionLabel}” lista para estudiar!`, 'happy', 5200);
+    }
+    this.celebrationLapRequest.set({
+      token: ++this.lapSeq,
+      selector,
+    });
   }
 
   onNodeCreated(label: string): void {

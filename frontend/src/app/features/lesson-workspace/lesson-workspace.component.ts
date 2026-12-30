@@ -593,11 +593,13 @@ type LessonLayoutUndoAction =
               @let heightPx = getSectionHeightPx(section.key);
               <div
                 class="section-tile"
+                tabindex="-1"
                 [attr.data-block-id]="section.block ? section.block.id : null"
                 [attr.id]="section.kind === 'graph' ? 'concept-graph-section' : null"
                 [class.is-drag-over]="dragOverSectionKey() === section.key"
                 [class.is-resizing]="resizingSectionKey() === section.key"
                 [class.is-fullscreen]="fullscreenSectionKey() === section.key"
+                [class.is-newly-created]="section.block ? newlyCreatedBlockId() === section.block.id : false"
                 [style.flexBasis]="
                   fullscreenSectionKey() === section.key
                     ? '100%'
@@ -959,6 +961,8 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
   readonly dragOverSectionKey = signal<string | null>(null);
   readonly resizingSectionKey = signal<string | null>(null);
   readonly fullscreenSectionKey = signal<string | null>(null);
+  readonly newlyCreatedBlockId = signal<string | null>(null);
+  private newlyCreatedClearTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly orderedSections = computed<
     Array<{ key: string; kind: 'block' | 'graph'; title: string; block?: LessonBlock }>
@@ -2154,5 +2158,51 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
       ...current,
       blocks: [...current.blocks, block],
     });
+    this.focusAndCelebrateNewSection(block);
+  }
+
+  private focusAndCelebrateNewSection(block: LessonBlock): void {
+    this.newlyCreatedBlockId.set(block.id);
+    if (this.newlyCreatedClearTimer) {
+      clearTimeout(this.newlyCreatedClearTimer);
+    }
+    this.newlyCreatedClearTimer = setTimeout(() => {
+      if (this.newlyCreatedBlockId() === block.id) {
+        this.newlyCreatedBlockId.set(null);
+      }
+      this.newlyCreatedClearTimer = null;
+    }, 4200);
+
+    const selector = `.section-tile[data-block-id="${block.id}"]`;
+    const title =
+      (block.contentJson as { title?: string })?.title?.trim() ||
+      (block.type === 'pdf_document'
+        ? 'PDF'
+        : block.type === 'video_interactive'
+          ? 'Video'
+          : 'Texto');
+
+    setTimeout(() => {
+      const tile = document.querySelector<HTMLElement>(selector);
+      if (!tile) return;
+
+      const header =
+        document.querySelector<HTMLElement>('.topbar') ??
+        document.querySelector<HTMLElement>('.popout-topbar');
+      const offsetTop = header ? Math.round(header.getBoundingClientRect().height + 16) : 72;
+      const targetY = Math.max(0, Math.round(tile.getBoundingClientRect().top + window.scrollY - offsetTop));
+
+      window.scrollTo({ top: targetY, behavior: 'smooth' });
+      try {
+        tile.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors
+      }
+
+      // Let the smooth scroll land so the user sees the new section, then launch Nodaria's victory lap!
+      setTimeout(() => {
+        this.mascot.celebrateNewSection(selector, title);
+      }, 480);
+    }, 90);
   }
 }
