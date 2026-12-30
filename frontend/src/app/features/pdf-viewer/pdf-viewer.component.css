@@ -296,6 +296,18 @@
   border-bottom: 1px solid var(--border-color);
 }
 
+.seg-btn-eraser.is-active {
+  background-color: #ef4444;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.draw-eraser-hint {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  padding-inline: 0.2rem;
+}
+
 .draw-colors-wrap {
   display: inline-flex;
   align-items: center;
@@ -1016,6 +1028,12 @@
   opacity: 0.78;
 }
 
+.pdf-drawing-group.is-eraser-target {
+  opacity: 0.22 !important;
+  filter: drop-shadow(0 0 3px rgba(239, 68, 68, 0.85));
+  transition: opacity 0.08s ease;
+}
+
 .pdf-drawing-select-frame {
   position: absolute;
   pointer-events: none;
@@ -1083,6 +1101,35 @@
 .pdf-page-stage.draw-mode {
   cursor: crosshair;
   user-select: none;
+}
+
+.pdf-page-stage.eraser-mode {
+  cursor: none;
+  user-select: none;
+}
+
+.pdf-eraser-cursor {
+  position: absolute;
+  z-index: 14;
+  pointer-events: none;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  border: 2px solid #ef4444;
+  background-color: rgba(255, 255, 255, 0.38);
+  box-shadow:
+    0 0 0 1.5px rgba(15, 23, 42, 0.55),
+    0 2px 6px rgba(15, 23, 42, 0.2);
+  transition:
+    background-color 0.08s ease,
+    border-color 0.08s ease;
+}
+
+.pdf-eraser-cursor.is-erasing {
+  background-color: rgba(239, 68, 68, 0.26);
+  border-color: #dc2626;
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.85),
+    0 0 10px rgba(239, 68, 68, 0.45);
 }
 
 .ann-drawing-preview-row {

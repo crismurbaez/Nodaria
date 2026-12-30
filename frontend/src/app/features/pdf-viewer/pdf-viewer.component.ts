@@ -87,7 +87,7 @@ export interface NodeFromPdfRequest {
 }
 
 type ViewerToolMode = 'text' | 'select' | 'box' | 'free_note' | 'free_text' | 'draw' | 'pan';
-type DrawToolShape = 'ink' | 'arrow' | 'line' | 'circle' | 'square';
+type DrawToolShape = 'ink' | 'arrow' | 'line' | 'circle' | 'square' | 'eraser';
 type TrayScopeMode = 'visible' | 'all' | 'range';
 type TrayGroupByMode = 'custom' | 'type_color' | 'color' | 'type' | 'page';
 type TrayViewMode = 'summary' | 'cards';
@@ -637,7 +637,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               type="button"
               class="seg-btn"
               [class.is-active]="drawShape() === 'ink'"
-              (click)="drawShape.set('ink')"
+              (click)="setDrawShape('ink')"
               title="Dibujo a mano alzada"
             >
               <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
@@ -649,7 +649,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               type="button"
               class="seg-btn"
               [class.is-active]="drawShape() === 'arrow'"
-              (click)="drawShape.set('arrow')"
+              (click)="setDrawShape('arrow')"
               title="Flecha recta (mantén Shift para ángulos rectos)"
             >
               <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
@@ -662,7 +662,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               type="button"
               class="seg-btn"
               [class.is-active]="drawShape() === 'line'"
-              (click)="drawShape.set('line')"
+              (click)="setDrawShape('line')"
               title="Línea recta (mantén Shift para línea horizontal/vertical)"
             >
               <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
@@ -674,7 +674,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               type="button"
               class="seg-btn"
               [class.is-active]="drawShape() === 'circle'"
-              (click)="drawShape.set('circle')"
+              (click)="setDrawShape('circle')"
               title="Óvalo o círculo (mantén Shift para círculo perfecto)"
             >
               <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
@@ -686,7 +686,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               type="button"
               class="seg-btn"
               [class.is-active]="drawShape() === 'square'"
-              (click)="drawShape.set('square')"
+              (click)="setDrawShape('square')"
               title="Rectángulo o cuadrado (mantén Shift para cuadrado perfecto)"
             >
               <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
@@ -694,8 +694,56 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               </svg>
               <span>Rectángulo</span>
             </button>
+            <button
+              type="button"
+              class="seg-btn seg-btn-eraser"
+              [class.is-active]="drawShape() === 'eraser'"
+              (click)="setDrawShape('eraser')"
+              title="Goma de borrar: haz clic o arrastra sobre dibujos y figuras para borrarlos"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M20 20H9l-5.5-5.5a2.12 2.12 0 0 1 0-3l9-9a2.12 2.12 0 0 1 3 0l5 5a2.12 2.12 0 0 1 0 3L13 18"/>
+                <line stroke-linecap="round" x1="10" y1="7" x2="17" y2="14"/>
+              </svg>
+              <span>Goma</span>
+            </button>
           </div>
 
+          @if (drawShape() === 'eraser') {
+            <div class="segmented-group" role="group" aria-label="Tamaño de la goma">
+              <button
+                type="button"
+                class="seg-btn"
+                [class.is-active]="drawEraserRadiusNorm() <= 0.014"
+                (click)="drawEraserRadiusNorm.set(0.011)"
+                title="Goma chica para trazos precisos"
+              >
+                Chica
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                [class.is-active]="drawEraserRadiusNorm() > 0.014 && drawEraserRadiusNorm() <= 0.025"
+                (click)="drawEraserRadiusNorm.set(0.018)"
+                title="Goma mediana"
+              >
+                Media
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                [class.is-active]="drawEraserRadiusNorm() > 0.025"
+                (click)="drawEraserRadiusNorm.set(0.032)"
+                title="Goma grande para borrar varios trazos rápido"
+              >
+                Grande
+              </button>
+            </div>
+
+            <span class="draw-eraser-hint">
+              Haz clic o arrastra sobre dibujos y figuras para borrarlos
+            </span>
+          } @else {
           <div class="draw-colors-wrap" role="group" aria-label="Color de trazo">
             @for (c of drawingPalette; track c) {
               <button
@@ -795,6 +843,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
           >
             {{ drawOpacity() < 0.9 ? '50 %' : '100 %' }}
           </button>
+          }
 
           <button
             type="button"
@@ -1312,7 +1361,8 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               class="pdf-page-stage"
               [attr.data-slot-page]="slot.pageNumber"
               [class.box-mode]="(toolMode() === 'box' || toolMode() === 'draw') && !spacePanning()"
-              [class.draw-mode]="toolMode() === 'draw' && !spacePanning()"
+              [class.draw-mode]="toolMode() === 'draw' && drawShape() !== 'eraser' && !spacePanning()"
+              [class.eraser-mode]="toolMode() === 'draw' && drawShape() === 'eraser' && !spacePanning()"
               [class.select-mode]="toolMode() === 'select' && !spacePanning()"
               [class.free-note-mode]="(toolMode() === 'free_note' || toolMode() === 'free_text') && !spacePanning()"
               [class.pan-mode]="isPanActive()"
@@ -1321,6 +1371,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               (mousedown)="onStageMouseDown($event, slot.pageNumber)"
               (mousemove)="onStageMouseMove($event, slot.pageNumber)"
               (mouseup)="onStageMouseUp($event, slot.pageNumber)"
+              (mouseleave)="onStageMouseLeave(slot.pageNumber)"
               (click)="onStageClick($event, slot.pageNumber)"
               (dblclick)="onStageDblClick($event, slot.pageNumber)"
               (contextmenu)="onStageContextMenu($event, slot.pageNumber)"
@@ -1445,7 +1496,10 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                     @for (ext of externalDrawingsForPage(slot.pageNumber); track ext.externalId) {
                       @if (ext.drawingData; as d) {
                         @if (d.vectorOps && d.vectorOps.length > 0) {
-                          <g class="pdf-drawing-group is-external-drawing">
+                          <g
+                            class="pdf-drawing-group is-external-drawing"
+                            [class.is-eraser-target]="eraserPendingIds().has('ext:' + ext.externalId)"
+                          >
                             @for (op of d.vectorOps; track $index) {
                               <path
                                 [attr.d]="op.d"
@@ -1470,6 +1524,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                         @if (d.vectorOps && d.vectorOps.length > 0) {
                           <g
                             class="pdf-drawing-group"
+                            [class.is-eraser-target]="eraserPendingIds().has(ann.id)"
                             [attr.data-ann-id]="ann.id"
                             [attr.transform]="getDrawingSvgTransform(d, ann.rectsJson?.[0])"
                           >
@@ -1490,7 +1545,11 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                           </g>
                         } @else if (d.rasterDataUrl && ann.rectsJson?.[0]) {
                           @let rBox = ann.rectsJson![0];
-                          <g class="pdf-drawing-group" [attr.data-ann-id]="ann.id">
+                          <g
+                            class="pdf-drawing-group"
+                            [class.is-eraser-target]="eraserPendingIds().has(ann.id)"
+                            [attr.data-ann-id]="ann.id"
+                          >
                             <image
                               [attr.href]="d.rasterDataUrl"
                               [attr.x]="rBox.x * 1000"
@@ -1515,7 +1574,11 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                         @if ((!d.vectorOps || d.vectorOps.length === 0) && !d.rasterDataUrl) {
                         @let box = ext.rectsJson[0];
                         @let sw = getDrawingStrokePx(d, slot.width);
-                        <g class="pdf-drawing-group is-external-drawing" [attr.opacity]="d.opacity ?? 1">
+                        <g
+                          class="pdf-drawing-group is-external-drawing"
+                          [class.is-eraser-target]="eraserPendingIds().has('ext:' + ext.externalId)"
+                          [attr.opacity]="d.opacity ?? 1"
+                        >
                           @if (d.shapeType === 'ink') {
                             <path
                               [attr.d]="buildDrawingSvgPath(d, slot.width, slot.height)"
@@ -1593,6 +1656,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                         @let sw = getDrawingStrokePx(d, slot.width);
                         <g
                           class="pdf-drawing-group"
+                          [class.is-eraser-target]="eraserPendingIds().has(ann.id)"
                           [attr.data-ann-id]="ann.id"
                           [attr.opacity]="d.opacity ?? 1"
                         >
@@ -1778,6 +1842,27 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                         }
                       </g>
                     </svg>
+                  }
+                }
+
+                <!-- Live circular Eraser cursor while in Dibujar -> Goma mode -->
+                @if (
+                  toolMode() === 'draw' &&
+                  drawShape() === 'eraser' &&
+                  !spacePanning() &&
+                  eraserCursor();
+                  as ec
+                ) {
+                  @if (ec.pageNumber === slot.pageNumber) {
+                    @let erPx = Math.max(14, drawEraserRadiusNorm() * slot.width * 2);
+                    <div
+                      class="pdf-eraser-cursor no-print"
+                      [class.is-erasing]="ec.active"
+                      [style.left.px]="ec.nx * slot.width"
+                      [style.top.px]="ec.ny * slot.height"
+                      [style.width.px]="erPx"
+                      [style.height.px]="erPx"
+                    ></div>
                   }
                 }
 
@@ -3822,6 +3907,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly drawDashed = signal<boolean>(false);
   readonly drawFilled = signal<boolean>(false);
   readonly drawOpacity = signal<number>(1);
+  readonly drawEraserRadiusNorm = signal<number>(0.018);
+  readonly eraserCursor = signal<{
+    pageNumber: number;
+    nx: number;
+    ny: number;
+    active: boolean;
+  } | null>(null);
+  readonly eraserPendingIds = signal<Set<string>>(new Set());
+  private eraserLastPoint: { pageNumber: number; nx: number; ny: number } | null = null;
+  private eraserPendingExt = new Map<string, ExternalPdfAnnotation>();
   readonly activeDrawPreview = signal<{
     pageNumber: number;
     shape: DrawToolShape;
@@ -5284,6 +5379,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
 
+    if (this.eraserLastPoint) {
+      void this.finishActiveEraser();
+      return;
+    }
+
     if (this.activeDrawPreview()) {
       const dp = this.activeDrawPreview()!;
       void this.finishActiveDrawing(dp.pageNumber);
@@ -6178,6 +6278,23 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.draftBox.set(null);
     this.draftBoxPage.set(null);
     this.boxStartPoint = null;
+    if (mode !== 'draw') {
+      this.resetEraserState();
+    }
+  }
+
+  setDrawShape(shape: DrawToolShape): void {
+    this.drawShape.set(shape);
+    if (shape !== 'eraser') {
+      this.resetEraserState();
+    }
+  }
+
+  private resetEraserState(): void {
+    this.eraserLastPoint = null;
+    this.eraserCursor.set(null);
+    this.eraserPendingIds.set(new Set());
+    this.eraserPendingExt.clear();
   }
 
   clearSelectionAndFocus(): void {
@@ -6477,6 +6594,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
     if (this.toolMode() === 'box') {
+      return;
+    }
+    if (this.toolMode() === 'draw' && this.drawShape() === 'eraser') {
       return;
     }
 
@@ -9532,7 +9652,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
     if (
-      (mode === 'box' || mode === 'draw') &&
+      (mode === 'box' || (mode === 'draw' && this.drawShape() !== 'eraser')) &&
       (target.closest('.pdf-floating-note') ||
         target.closest('.pdf-free-text-box') ||
         target.closest('.pdf-drawing-move-pill') ||
@@ -9549,6 +9669,22 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.closeContextMenu();
       this.overlapPicker.set(null);
       this.clearPendingSelection();
+
+      if (this.drawShape() === 'eraser') {
+        this.eraserLastPoint = { pageNumber, nx: coords.nx, ny: coords.ny };
+        this.eraserPendingIds.set(new Set());
+        this.eraserPendingExt.clear();
+        this.eraserCursor.set({ pageNumber, nx: coords.nx, ny: coords.ny, active: true });
+        this.markDrawingsUnderEraserSegment(
+          pageNumber,
+          coords.nx,
+          coords.ny,
+          coords.nx,
+          coords.ny,
+        );
+        return;
+      }
+
       const pt: [number, number] = [coords.nx, coords.ny];
       this.activeDrawPreview.set({
         pageNumber,
@@ -9586,6 +9722,30 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   onStageMouseMove(event: MouseEvent, pageNumber: number): void {
     if (this.spacePanning()) return;
+
+    if (this.toolMode() === 'draw' && this.drawShape() === 'eraser') {
+      const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
+      if (!coords) return;
+      const isActive =
+        this.eraserLastPoint !== null && this.eraserLastPoint.pageNumber === pageNumber;
+      this.eraserCursor.set({
+        pageNumber,
+        nx: coords.nx,
+        ny: coords.ny,
+        active: isActive,
+      });
+      if (isActive && this.eraserLastPoint) {
+        this.markDrawingsUnderEraserSegment(
+          pageNumber,
+          this.eraserLastPoint.nx,
+          this.eraserLastPoint.ny,
+          coords.nx,
+          coords.ny,
+        );
+        this.eraserLastPoint = { pageNumber, nx: coords.nx, ny: coords.ny };
+      }
+      return;
+    }
 
     const dp = this.activeDrawPreview();
     if (dp && dp.pageNumber === pageNumber) {
@@ -9673,7 +9833,18 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.draftBox.set({ x, y, width, height });
   }
 
+  onStageMouseLeave(pageNumber: number): void {
+    if (!this.eraserLastPoint && this.eraserCursor()?.pageNumber === pageNumber) {
+      this.eraserCursor.set(null);
+    }
+  }
+
   onStageMouseUp(_event: MouseEvent, pageNumber: number): void {
+    if (this.eraserLastPoint?.pageNumber === pageNumber) {
+      void this.finishActiveEraser();
+      return;
+    }
+
     if (this.activeDrawPreview()?.pageNumber === pageNumber) {
       void this.finishActiveDrawing(pageNumber);
       return;
@@ -9861,6 +10032,419 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     } catch {
       this.errorMessage.set('No se pudo guardar el dibujo en el documento.');
     }
+  }
+
+  private markDrawingsUnderEraserSegment(
+    pageNumber: number,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): void {
+    const slot = this.visiblePageSlots().find((s) => s.pageNumber === pageNumber);
+    const aspect = slot && slot.width > 0 ? slot.height / slot.width : 1.3;
+    const baseRadius = this.drawEraserRadiusNorm();
+
+    const pending = new Set(this.eraserPendingIds());
+    let changed = false;
+
+    for (const ann of this.drawingAnnotationsForPage(pageNumber)) {
+      if (pending.has(ann.id)) continue;
+      const drawing = ann.noteFormatJson?.drawing;
+      const box = ann.rectsJson?.[0];
+      if (!drawing || !box) continue;
+      if (
+        this.doesEraserSegmentTouchDrawing(
+          drawing,
+          box,
+          x0,
+          y0,
+          x1,
+          y1,
+          baseRadius,
+          aspect,
+        )
+      ) {
+        pending.add(ann.id);
+        changed = true;
+      }
+    }
+
+    for (const ext of this.externalDrawingsForPage(pageNumber)) {
+      const key = `ext:${ext.externalId}`;
+      if (pending.has(key)) continue;
+      const drawing = ext.drawingData;
+      const box = ext.rectsJson[0];
+      if (!drawing || !box) continue;
+      if (
+        this.doesEraserSegmentTouchDrawing(
+          drawing,
+          box,
+          x0,
+          y0,
+          x1,
+          y1,
+          baseRadius,
+          aspect,
+        )
+      ) {
+        pending.add(key);
+        this.eraserPendingExt.set(key, ext);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.eraserPendingIds.set(pending);
+    }
+  }
+
+  private async finishActiveEraser(): Promise<void> {
+    const last = this.eraserLastPoint;
+    this.eraserLastPoint = null;
+    if (last) {
+      const cur = this.eraserCursor();
+      if (cur && cur.pageNumber === last.pageNumber) {
+        this.eraserCursor.set({ ...cur, active: false });
+      }
+    }
+
+    const markedIds = Array.from(this.eraserPendingIds());
+    const markedExts = Array.from(this.eraserPendingExt.values());
+    this.eraserPendingIds.set(new Set());
+    this.eraserPendingExt.clear();
+
+    this.suppressNextStageClick = true;
+    setTimeout(() => (this.suppressNextStageClick = false), 80);
+
+    if (markedIds.length === 0 && markedExts.length === 0) {
+      return;
+    }
+
+    for (const ext of markedExts) {
+      this.dismissExternalAnnotation(ext);
+    }
+
+    const idSet = new Set(markedIds.filter((id) => !id.startsWith('ext:')));
+    const targets = this.annotations().filter((ann) => idSet.has(ann.id));
+    if (targets.length === 1) {
+      await this.requestDeleteAnnotation(targets[0]);
+    } else if (targets.length > 1) {
+      await this.requestDeleteMultipleAnnotations(targets);
+    }
+  }
+
+  private doesEraserSegmentTouchDrawing(
+    drawing: PdfDrawingData,
+    box: PdfAnnotationRect,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    baseRadius: number,
+    aspect: number,
+  ): boolean {
+    const r = baseRadius + Math.max(0.003, (drawing.strokeWidthNorm ?? 0.004) * 0.65);
+    const ry = r / aspect;
+
+    // Fast bounding-box rejection against the drag segment AABB
+    const segMinX = Math.min(x0, x1) - r;
+    const segMaxX = Math.max(x0, x1) + r;
+    const segMinY = Math.min(y0, y1) - ry;
+    const segMaxY = Math.max(y0, y1) + ry;
+    if (
+      segMaxX < box.x ||
+      segMinX > box.x + box.width ||
+      segMaxY < box.y ||
+      segMinY > box.y + box.height
+    ) {
+      return false;
+    }
+
+    // Sample points along the eraser swipe so rapid dragging never skips over thin strokes
+    const segLen = Math.hypot(x1 - x0, (y1 - y0) * aspect);
+    const step = Math.max(0.004, r * 0.5);
+    const steps = Math.max(1, Math.min(40, Math.ceil(segLen / step)));
+    const samples: Array<[number, number]> = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      samples.push([x0 + (x1 - x0) * t, y0 + (y1 - y0) * t]);
+    }
+
+    const rSq = r * r;
+
+    // 1. Explicit stroke polylines (ink, arrow, line, polyline, polygon)
+    if (drawing.strokes && drawing.strokes.length > 0 && (!drawing.vectorOps || drawing.vectorOps.length === 0)) {
+      if (drawing.shapeType === 'polygon' && drawing.fillColorHex) {
+        return true;
+      }
+      for (const stroke of drawing.strokes) {
+        if (stroke.length === 0) continue;
+        if (stroke.length === 1) {
+          const [ax, ay] = stroke[0];
+          for (const [px, py] of samples) {
+            const dx = px - ax;
+            const dy = (py - ay) * aspect;
+            if (dx * dx + dy * dy <= rSq) return true;
+          }
+          continue;
+        }
+        const segCount = drawing.shapeType === 'polygon' ? stroke.length : stroke.length - 1;
+        for (let i = 0; i < segCount; i++) {
+          const [ax, ay] = stroke[i];
+          const [bx, by] = stroke[(i + 1) % stroke.length];
+          for (const [px, py] of samples) {
+            if (this.pointToSegmentDistSq(px, py, ax, ay, bx, by, aspect) <= rSq) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+
+    // 2. Circle / ellipse primitive
+    if (drawing.shapeType === 'circle' && (!drawing.vectorOps || drawing.vectorOps.length === 0)) {
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height / 2;
+      const rx = Math.max(0.004, box.width / 2);
+      const ryBox = Math.max(0.004, box.height / 2);
+      const tolX = r / rx;
+      const tolY = ry / ryBox;
+      const tol = Math.max(tolX, tolY);
+      for (const [px, py] of samples) {
+        const ux = (px - cx) / rx;
+        const uy = (py - cy) / ryBox;
+        const dist = Math.hypot(ux, uy);
+        if (drawing.fillColorHex) {
+          if (dist <= 1 + tol) return true;
+        } else if (Math.abs(dist - 1) <= tol) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // 3. Rectangle / square primitive
+    if (drawing.shapeType === 'square' && (!drawing.vectorOps || drawing.vectorOps.length === 0)) {
+      if (drawing.fillColorHex) {
+        return true;
+      }
+      const xA = box.x;
+      const yA = box.y;
+      const xB = box.x + box.width;
+      const yB = box.y + box.height;
+      const edges: Array<[number, number, number, number]> = [
+        [xA, yA, xB, yA],
+        [xB, yA, xB, yB],
+        [xB, yB, xA, yB],
+        [xA, yB, xA, yA],
+      ];
+      for (const [ax, ay, bx, by] of edges) {
+        for (const [px, py] of samples) {
+          if (this.pointToSegmentDistSq(px, py, ax, ay, bx, by, aspect) <= rSq) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    // 4. Imported /AP vectorOps drawings (check actual vector path segments with affine box transform!)
+    if (drawing.vectorOps && drawing.vectorOps.length > 0) {
+      const paths = this.extractSampledPathsFromVectorOps(drawing, box);
+      if (paths.length > 0) {
+        for (const poly of paths) {
+          if (poly.length === 1) {
+            const [ax, ay] = poly[0];
+            for (const [px, py] of samples) {
+              const dx = px - ax;
+              const dy = (py - ay) * aspect;
+              if (dx * dx + dy * dy <= rSq) return true;
+            }
+          } else {
+            for (let i = 0; i < poly.length - 1; i++) {
+              const [ax, ay] = poly[i];
+              const [bx, by] = poly[i + 1];
+              for (const [px, py] of samples) {
+                if (this.pointToSegmentDistSq(px, py, ax, ay, bx, by, aspect) <= rSq) {
+                  return true;
+                }
+              }
+            }
+          }
+        }
+        return false;
+      }
+    }
+
+    // 5. Fallback for raster / stamp drawings: bounding-box intersection already passed
+    return true;
+  }
+
+  private pointToSegmentDistSq(
+    px: number,
+    py: number,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    aspect: number,
+  ): number {
+    const pax = px - ax;
+    const pay = (py - ay) * aspect;
+    const bax = bx - ax;
+    const bay = (by - ay) * aspect;
+    const lenSq = bax * bax + bay * bay;
+    if (lenSq <= 1e-10) {
+      return pax * pax + pay * pay;
+    }
+    const t = Math.max(0, Math.min(1, (pax * bax + pay * bay) / lenSq));
+    const dx = pax - bax * t;
+    const dy = pay - bay * t;
+    return dx * dx + dy * dy;
+  }
+
+  private extractSampledPathsFromVectorOps(
+    drawing: PdfDrawingData,
+    currentBox: PdfAnnotationRect,
+  ): Array<Array<[number, number]>> {
+    const ops = drawing.vectorOps;
+    if (!ops || ops.length === 0) return [];
+
+    const orig = drawing.origBox;
+    const mapPt = (x1000: number, y1000: number): [number, number] => {
+      let nx = x1000 / 1000;
+      let ny = y1000 / 1000;
+      if (orig && orig.width > 1e-5 && orig.height > 1e-5) {
+        nx = currentBox.x + ((nx - orig.x) / orig.width) * currentBox.width;
+        ny = currentBox.y + ((ny - orig.y) / orig.height) * currentBox.height;
+      } else {
+        nx += drawing.offsetX ?? 0;
+        ny += drawing.offsetY ?? 0;
+      }
+      return [nx, ny];
+    };
+
+    const result: Array<Array<[number, number]>> = [];
+    const tokenRe = /([MLHVCQZmlhvcqz])|(-?\d*\.?\d+(?:e[-+]?\d+)?)/g;
+
+    for (const op of ops) {
+      const tokens = op.d.match(tokenRe);
+      if (!tokens) continue;
+
+      let cmd = '';
+      let i = 0;
+      let curX = 0;
+      let curY = 0;
+      let startX = 0;
+      let startY = 0;
+      let poly: Array<[number, number]> = [];
+
+      const flushPoly = () => {
+        if (poly.length > 0) {
+          result.push(poly);
+          poly = [];
+        }
+      };
+
+      const readNum = (): number => Number(tokens[i++] ?? 0);
+
+      while (i < tokens.length) {
+        const tk = tokens[i];
+        if (/^[MLHVCQZmlhvcqz]$/.test(tk)) {
+          cmd = tk;
+          i++;
+          if (cmd === 'Z' || cmd === 'z') {
+            if (poly.length > 0) {
+              poly.push(mapPt(startX, startY));
+            }
+            curX = startX;
+            curY = startY;
+            flushPoly();
+          }
+          continue;
+        }
+
+        if (cmd === 'M' || cmd === 'm') {
+          flushPoly();
+          const x = readNum();
+          const y = readNum();
+          curX = cmd === 'm' ? curX + x : x;
+          curY = cmd === 'm' ? curY + y : y;
+          startX = curX;
+          startY = curY;
+          poly.push(mapPt(curX, curY));
+          cmd = cmd === 'm' ? 'l' : 'L';
+        } else if (cmd === 'L' || cmd === 'l') {
+          const x = readNum();
+          const y = readNum();
+          curX = cmd === 'l' ? curX + x : x;
+          curY = cmd === 'l' ? curY + y : y;
+          poly.push(mapPt(curX, curY));
+        } else if (cmd === 'H' || cmd === 'h') {
+          const x = readNum();
+          curX = cmd === 'h' ? curX + x : x;
+          poly.push(mapPt(curX, curY));
+        } else if (cmd === 'V' || cmd === 'v') {
+          const y = readNum();
+          curY = cmd === 'v' ? curY + y : y;
+          poly.push(mapPt(curX, curY));
+        } else if (cmd === 'C' || cmd === 'c') {
+          const x1 = readNum();
+          const y1 = readNum();
+          const x2 = readNum();
+          const y2 = readNum();
+          const x = readNum();
+          const y = readNum();
+          const cx1 = cmd === 'c' ? curX + x1 : x1;
+          const cy1 = cmd === 'c' ? curY + y1 : y1;
+          const cx2 = cmd === 'c' ? curX + x2 : x2;
+          const cy2 = cmd === 'c' ? curY + y2 : y2;
+          const ex = cmd === 'c' ? curX + x : x;
+          const ey = cmd === 'c' ? curY + y : y;
+          // Sample cubic Bézier at t = 0.33, 0.67, 1.0 for faithful curved hit-testing
+          for (const t of [0.33, 0.67, 1]) {
+            const mt = 1 - t;
+            const bx =
+              mt * mt * mt * curX +
+              3 * mt * mt * t * cx1 +
+              3 * mt * t * t * cx2 +
+              t * t * t * ex;
+            const by =
+              mt * mt * mt * curY +
+              3 * mt * mt * t * cy1 +
+              3 * mt * t * t * cy2 +
+              t * t * t * ey;
+            poly.push(mapPt(bx, by));
+          }
+          curX = ex;
+          curY = ey;
+        } else if (cmd === 'Q' || cmd === 'q') {
+          const x1 = readNum();
+          const y1 = readNum();
+          const x = readNum();
+          const y = readNum();
+          const cx1 = cmd === 'q' ? curX + x1 : x1;
+          const cy1 = cmd === 'q' ? curY + y1 : y1;
+          const ex = cmd === 'q' ? curX + x : x;
+          const ey = cmd === 'q' ? curY + y : y;
+          for (const t of [0.5, 1]) {
+            const mt = 1 - t;
+            const bx = mt * mt * curX + 2 * mt * t * cx1 + t * t * ex;
+            const by = mt * mt * curY + 2 * mt * t * cy1 + t * t * ey;
+            poly.push(mapPt(bx, by));
+          }
+          curX = ex;
+          curY = ey;
+        } else {
+          i++;
+        }
+      }
+      flushPoly();
+    }
+
+    return result;
   }
 
   private applyPdfMarqueeSelection(
