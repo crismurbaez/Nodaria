@@ -97,7 +97,7 @@ Puedes elegir entre las seis herramientas de la barra del visor, ordenadas prime
 5. **`Seleccionar`:** dibuja un recuadro arrastrando el mouse para seleccionar varias anotaciones, dibujos o resaltados a la vez.
 6. **`Mover`:** desplaza el documento con la mano.
 
-> **Avisos flotantes sin mover la pantalla:** todos los avisos informativos (como confirmaciones de deshacer, objetos relacionados o modos activos) aparecen en una **ventana flotante** con los colores de Nodaria y se cierran solos tras unos segundos (se pausan si apoyas el mouse encima). Los avisos importantes —como errores o reparación de archivo— permanecen visibles hasta que los cierres o realices la acción sugerida.
+> **Avisos flotantes sin mover la pantalla:** todos los avisos informativos (como confirmaciones de deshacer o guardado) aparecen en una **ventana flotante** con los colores de Nodaria acompañados por la mascota y se cierran solos tras unos segundos (se pausan si apoyas el mouse encima). Los avisos importantes —como errores o reparación de archivo— permanecen visibles hasta que los cierres o realices la acción sugerida.
 
 Al seleccionar texto o dibujar una caja aparecerá una **barra flotante** con:
 - **Paleta de colores** (aplicable tanto a resaltados como a **subrayados de distintos colores**) y un selector opcional de **subgrupo**.

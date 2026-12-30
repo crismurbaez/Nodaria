@@ -4529,66 +4529,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       { allowSignalWrites: true },
     );
 
-    effect(
-      () => {
-        const mode = this.toolMode();
-        const loaded = this.pdfLoaded();
-        const key = `pdf-mode-hint-${this.block?.id ?? 'active'}`;
-        untracked(() => {
-          if (loaded && (mode === 'free_note' || mode === 'free_text')) {
-            const msg =
-              mode === 'free_text'
-                ? 'Modo texto libre activo: haz clic en cualquier parte del documento para escribir texto directamente sobre la página.'
-                : 'Modo nota activo: haz clic en cualquier lugar de la página para crear una nota con formato y luego arrástrala donde quieras.';
-            this.toast.hint(msg, {
-              key,
-              durationMs: 4500,
-              action: {
-                label: 'Volver a Texto',
-                onClick: () => {
-                  this.setToolMode('text');
-                  this.toast.dismissByKey(key);
-                },
-              },
-            });
-          } else {
-            this.toast.dismissByKey(key);
-          }
-        });
-      },
-      { allowSignalWrites: true },
-    );
-
-    effect(
-      () => {
-        const relAnns = this.studyLink.relatedAnnotationIds();
-        const relNodes = this.studyLink.relatedNodeIds();
-        const loaded = this.pdfLoaded();
-        const key = 'pdf-related-focus';
-        untracked(() => {
-          if (loaded && relAnns.size > 0) {
-            this.toast.info(
-              `Mostrando objetos relacionados (${relAnns.size} anotación(es) y ${relNodes.size} concepto(s) vinculados).`,
-              {
-                key,
-                durationMs: 5000,
-                action: {
-                  label: 'Limpiar resaltado de relación',
-                  onClick: () => {
-                    this.clearSelectionAndFocus();
-                    this.toast.dismissByKey(key);
-                  },
-                },
-              },
-            );
-          } else {
-            this.toast.dismissByKey(key);
-          }
-        });
-      },
-      { allowSignalWrites: true },
-    );
-
     // Automatically open the PDF as soon as a personal cloud sync downloads it in the background
     let lastCloudPdfTick = this.driveSync.pdfsUpdatedTick();
     effect(
@@ -5713,8 +5653,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.toast.dismissByKey(`pdf-info-${idKey}`);
     this.toast.dismissByKey(`pdf-error-${idKey}`);
     this.toast.dismissByKey(`pdf-repair-${idKey}`);
-    this.toast.dismissByKey(`pdf-mode-hint-${idKey}`);
-    this.toast.dismissByKey('pdf-related-focus');
     this.cleanupPdfInstance();
   }
 
