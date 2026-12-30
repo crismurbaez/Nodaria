@@ -18,6 +18,7 @@ import { SyncSettingsService } from './core/storage/sync-settings.service';
 import { KeepInViewportDirective } from './shared/directives/keep-in-viewport.directive';
 import { MascotWidgetComponent } from './shared/mascot-widget/mascot-widget.component';
 import { NodariaDialogComponent } from './shared/nodaria-dialog/nodaria-dialog.component';
+import { NodariaToastHostComponent } from './shared/nodaria-toast-host/nodaria-toast-host.component';
 import {
   PdfSettingsModalComponent,
   SettingsTab,
@@ -33,6 +34,7 @@ import {
     MascotWidgetComponent,
     PdfSettingsModalComponent,
     NodariaDialogComponent,
+    NodariaToastHostComponent,
   ],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',

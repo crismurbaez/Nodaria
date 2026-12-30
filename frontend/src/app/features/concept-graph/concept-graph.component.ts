@@ -12,6 +12,7 @@ import {
   Output,
   signal,
   SimpleChanges,
+  untracked,
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -32,6 +33,7 @@ import { AnnotationApiService } from '../../core/services/annotation-api.service
 import { GraphApiService } from '../../core/services/graph-api.service';
 import { MascotService } from '../../core/services/mascot.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
+import { NodariaToastService } from '../../core/services/nodaria-toast.service';
 import {
   formatEndpointKindLabel,
   ResolvedRelationTarget,
@@ -255,10 +257,6 @@ type GraphUndoAction =
             </button>
           </div>
         </div>
-      }
-
-      @if (errorMessage()) {
-        <div class="graph-error">{{ errorMessage() }}</div>
       }
 
       <!-- Infinite Interactive SVG Canvas + In-Place Floating Editors -->
@@ -1120,6 +1118,7 @@ export class ConceptGraphComponent implements OnChanges {
   private readonly annotationApi = inject(AnnotationApiService);
   private readonly mascot = inject(MascotService);
   private readonly dialog = inject(NodariaDialogService);
+  private readonly toast = inject(NodariaToastService);
   private readonly sanitizer = inject(DomSanitizer);
   readonly studyLink = inject(StudyLinkService);
 
@@ -1362,6 +1361,29 @@ export class ConceptGraphComponent implements OnChanges {
   } | null = null;
 
   constructor() {
+    effect(
+      () => {
+        const err = this.errorMessage();
+        const key = 'concept-graph-error';
+        untracked(() => {
+          if (err) {
+            this.toast.error(err, {
+              key,
+              persistent: true,
+              onDismiss: () => {
+                if (this.errorMessage() === err) {
+                  this.errorMessage.set(null);
+                }
+              },
+            });
+          } else {
+            this.toast.dismissByKey(key);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
     effect(
       () => {
         const req = this.studyLink.graphFocusRequest();

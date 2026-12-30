@@ -36,6 +36,7 @@ import { GraphApiService } from '../../core/services/graph-api.service';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { MascotService } from '../../core/services/mascot.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
+import { NodariaToastService } from '../../core/services/nodaria-toast.service';
 import {
   ExternalPdfAnnotation,
   PdfAnnotationInteropService,
@@ -413,18 +414,6 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             <button
               type="button"
               class="seg-btn"
-              [class.is-active]="toolMode() === 'select' && !spacePanning()"
-              (click)="setToolMode('select')"
-              title="Dibujar un recuadro arrastrando el ratón para seleccionar una o varias anotaciones en el PDF"
-            >
-              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                <rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2.5"/>
-              </svg>
-              <span class="tool-btn-label">Seleccionar</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
               [class.is-active]="toolMode() === 'box' && !spacePanning()"
               (click)="setToolMode('box')"
               title="Arrastrar caja sobre diagramas o ilustraciones"
@@ -474,6 +463,18 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 <circle cx="19" cy="5" r="2"/>
               </svg>
               <span class="tool-btn-label">Dibujar</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="toolMode() === 'select' && !spacePanning()"
+              (click)="setToolMode('select')"
+              title="Dibujar un recuadro arrastrando el ratón para seleccionar una o varias anotaciones en el PDF"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2.5"/>
+              </svg>
+              <span class="tool-btn-label">Seleccionar</span>
             </button>
             <button
               type="button"
@@ -931,95 +932,6 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
           >
             ✕
           </button>
-        </div>
-      }
-
-      @if ((toolMode() === 'free_note' || toolMode() === 'free_text') && pdfLoaded()) {
-        <div class="pdf-mode-hint no-print">
-          <span>
-            @if (toolMode() === 'free_text') {
-              <strong>Modo texto libre activo:</strong> haz clic en cualquier parte del documento
-              para escribir texto directamente sobre la página (luego podrás moverlo o editarlo).
-            } @else {
-              <strong>Modo nota activo:</strong> haz clic en cualquier lugar de la página para
-              crear una nota con formato y luego arrástrala donde quieras.
-            }
-          </span>
-          <button type="button" class="btn btn-sm" (click)="setToolMode('text')">
-            Volver a Texto
-          </button>
-        </div>
-      }
-
-      @if (studyLink.relatedAnnotationIds().size > 0 && pdfLoaded()) {
-        <div class="pdf-related-banner no-print">
-          <span>
-            Mostrando objetos relacionados ({{ studyLink.relatedAnnotationIds().size }}
-            anotación(es) y {{ studyLink.relatedNodeIds().size }} concepto(s) vinculados).
-          </span>
-          <button type="button" class="btn btn-sm" (click)="clearSelectionAndFocus()">
-            Limpiar resaltado de relación
-          </button>
-        </div>
-      }
-
-      @if (errorMessage()) {
-        <div class="pdf-alert pdf-alert-error">
-          <span>{{ errorMessage() }}</span>
-          <div class="alert-actions">
-            @if (offerDownloadFallback()) {
-              <button
-                type="button"
-                class="btn btn-sm btn-primary"
-                [disabled]="interopBusy()"
-                (click)="saveOrExportPdf(true)"
-              >
-                Descargar copia PDF
-              </button>
-            }
-            <button
-              type="button"
-              class="alert-close"
-              (click)="errorMessage.set(null); offerDownloadFallback.set(false)"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-      }
-
-      @if (infoMessage()) {
-        <div class="pdf-alert pdf-alert-info">
-          <span>{{ infoMessage() }}</span>
-          <button type="button" class="alert-close" (click)="infoMessage.set(null)">×</button>
-        </div>
-      }
-
-      @if (needsRepairNotice()) {
-        <div class="pdf-alert pdf-alert-warning no-print">
-          <span>
-            Detectamos un daño en la estructura original de este archivo PDF. Tus anotaciones en
-            Nodaria están a salvo, pero otros lectores de PDF podrían tener problemas al editarlo
-            o guardarlo. Puedes crear una copia reparada sin perder tus apuntes ni tus nodos.
-          </span>
-          <div class="alert-actions">
-            <button
-              type="button"
-              class="btn btn-sm btn-primary"
-              [disabled]="repairBusy() || interopBusy()"
-              (click)="repairPdfCopy()"
-            >
-              {{ repairBusy() ? 'Reparando PDF…' : 'Crear copia reparada' }}
-            </button>
-            <button
-              type="button"
-              class="alert-close"
-              (click)="needsRepairNotice.set(false)"
-              aria-label="Cerrar aviso"
-            >
-              ×
-            </button>
-          </div>
         </div>
       }
 
@@ -3851,6 +3763,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private readonly lessonApi = inject(LessonApiService);
   private readonly mascot = inject(MascotService);
   private readonly dialog = inject(NodariaDialogService);
+  private readonly toast = inject(NodariaToastService);
   private readonly interop = inject(PdfAnnotationInteropService);
   private readonly pdfRepair = inject(PdfRepairService);
   private readonly pdfViewPrefs = inject(PdfViewPrefsService);
@@ -4555,6 +4468,156 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private pendingScrollToGhostNodeId: string | null = null;
 
   constructor() {
+    // Route all PDF notifications to floating Nodaria toasts (zero layout shift!)
+    effect(
+      () => {
+        const msg = this.infoMessage();
+        const key = `pdf-info-${this.block?.id ?? 'active'}`;
+        untracked(() => {
+          if (msg) {
+            this.toast.info(msg, {
+              key,
+              durationMs: 4000,
+              onDismiss: () => {
+                if (this.infoMessage() === msg) {
+                  this.infoMessage.set(null);
+                }
+              },
+            });
+          } else {
+            this.toast.dismissByKey(key);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
+    effect(
+      () => {
+        const err = this.errorMessage();
+        const fallback = this.offerDownloadFallback();
+        const busy = this.interopBusy();
+        const key = `pdf-error-${this.block?.id ?? 'active'}`;
+        untracked(() => {
+          if (err) {
+            this.toast.error(err, {
+              key,
+              persistent: true,
+              action: fallback
+                ? {
+                    label: 'Descargar copia PDF',
+                    primary: true,
+                    disabled: busy,
+                    onClick: () => void this.saveOrExportPdf(true),
+                  }
+                : undefined,
+              onDismiss: () => {
+                if (this.errorMessage() === err) {
+                  this.errorMessage.set(null);
+                  this.offerDownloadFallback.set(false);
+                }
+              },
+            });
+          } else {
+            this.toast.dismissByKey(key);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
+    effect(
+      () => {
+        const needsRepair = this.needsRepairNotice();
+        const repairBusy = this.repairBusy();
+        const interopBusy = this.interopBusy();
+        const key = `pdf-repair-${this.block?.id ?? 'active'}`;
+        untracked(() => {
+          if (needsRepair) {
+            this.toast.warning(
+              'Detectamos un daño en la estructura original de este archivo PDF. Tus anotaciones en Nodaria están a salvo, pero otros lectores de PDF podrían tener problemas al editarlo o guardarlo. Puedes crear una copia reparada sin perder tus apuntes ni tus nodos.',
+              {
+                key,
+                persistent: true,
+                action: {
+                  label: repairBusy ? 'Reparando PDF…' : 'Crear copia reparada',
+                  primary: true,
+                  disabled: repairBusy || interopBusy,
+                  onClick: () => void this.repairPdfCopy(),
+                },
+                onDismiss: () => {
+                  this.needsRepairNotice.set(false);
+                },
+              },
+            );
+          } else {
+            this.toast.dismissByKey(key);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
+    effect(
+      () => {
+        const mode = this.toolMode();
+        const loaded = this.pdfLoaded();
+        const key = `pdf-mode-hint-${this.block?.id ?? 'active'}`;
+        untracked(() => {
+          if (loaded && (mode === 'free_note' || mode === 'free_text')) {
+            const msg =
+              mode === 'free_text'
+                ? 'Modo texto libre activo: haz clic en cualquier parte del documento para escribir texto directamente sobre la página.'
+                : 'Modo nota activo: haz clic en cualquier lugar de la página para crear una nota con formato y luego arrástrala donde quieras.';
+            this.toast.hint(msg, {
+              key,
+              durationMs: 4500,
+              action: {
+                label: 'Volver a Texto',
+                onClick: () => {
+                  this.setToolMode('text');
+                  this.toast.dismissByKey(key);
+                },
+              },
+            });
+          } else {
+            this.toast.dismissByKey(key);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
+    effect(
+      () => {
+        const relAnns = this.studyLink.relatedAnnotationIds();
+        const relNodes = this.studyLink.relatedNodeIds();
+        const loaded = this.pdfLoaded();
+        const key = 'pdf-related-focus';
+        untracked(() => {
+          if (loaded && relAnns.size > 0) {
+            this.toast.info(
+              `Mostrando objetos relacionados (${relAnns.size} anotación(es) y ${relNodes.size} concepto(s) vinculados).`,
+              {
+                key,
+                durationMs: 5000,
+                action: {
+                  label: 'Limpiar resaltado de relación',
+                  onClick: () => {
+                    this.clearSelectionAndFocus();
+                    this.toast.dismissByKey(key);
+                  },
+                },
+              },
+            );
+          } else {
+            this.toast.dismissByKey(key);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
     // Automatically open the PDF as soon as a personal cloud sync downloads it in the background
     let lastCloudPdfTick = this.driveSync.pdfsUpdatedTick();
     effect(
@@ -5675,6 +5738,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
     this.summaryBoardResizeObserver?.disconnect();
     this.resizeObserver?.disconnect();
+    const idKey = this.block?.id ?? 'active';
+    this.toast.dismissByKey(`pdf-info-${idKey}`);
+    this.toast.dismissByKey(`pdf-error-${idKey}`);
+    this.toast.dismissByKey(`pdf-repair-${idKey}`);
+    this.toast.dismissByKey(`pdf-mode-hint-${idKey}`);
+    this.toast.dismissByKey('pdf-related-focus');
     this.cleanupPdfInstance();
   }
 

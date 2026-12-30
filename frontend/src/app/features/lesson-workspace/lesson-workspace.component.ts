@@ -9,6 +9,7 @@ import {
   OnDestroy,
   OnInit,
   signal,
+  untracked,
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -27,6 +28,7 @@ import { VideoCheckpoint } from '../../core/models/checkpoint.model';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { MascotService } from '../../core/services/mascot.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
+import { NodariaToastService } from '../../core/services/nodaria-toast.service';
 import { PdfAnnotationInteropService } from '../../core/services/pdf-annotation-interop.service';
 import { PdfSettingsService } from '../../core/services/pdf-settings.service';
 import {
@@ -110,20 +112,6 @@ type LessonLayoutUndoAction =
   ],
   template: `
     <div class="workspace-shell">
-      @if (workspace.errorBanner()) {
-        <div class="error-banner">
-          <span>{{ workspace.errorBanner() }}</span>
-          <button
-            type="button"
-            class="banner-close"
-            (click)="workspace.errorBanner.set(null)"
-            aria-label="Cerrar aviso"
-          >
-            ×
-          </button>
-        </div>
-      }
-
       <!-- Inline Create Lesson Form (toggled from topbar "+ Nueva lección") -->
       @if (workspace.showCreateLesson()) {
         <form class="card action-drawer no-print" (ngSubmit)="createLesson()">
@@ -953,6 +941,7 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
   private readonly interop = inject(PdfAnnotationInteropService);
   private readonly mascot = inject(MascotService);
   private readonly dialog = inject(NodariaDialogService);
+  private readonly toast = inject(NodariaToastService);
   private readonly pdfViewPrefs = inject(PdfViewPrefsService);
 
   @ViewChild('sectionsBoard') sectionsBoardRef?: ElementRef<HTMLDivElement>;
@@ -1076,6 +1065,29 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
   } | null = null;
 
   constructor() {
+    effect(
+      () => {
+        const err = this.workspace.errorBanner();
+        const key = 'workspace-error';
+        untracked(() => {
+          if (err) {
+            this.toast.error(err, {
+              key,
+              persistent: true,
+              onDismiss: () => {
+                if (this.workspace.errorBanner() === err) {
+                  this.workspace.errorBanner.set(null);
+                }
+              },
+            });
+          } else {
+            this.toast.dismissByKey(key);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
     effect(
       () => {
         const lesson = this.workspace.activeLesson();

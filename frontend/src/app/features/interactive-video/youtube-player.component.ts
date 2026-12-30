@@ -15,6 +15,7 @@ import {
   Output,
   signal,
   SimpleChanges,
+  untracked,
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -41,6 +42,7 @@ import { AnnotationApiService } from '../../core/services/annotation-api.service
 import { GraphApiService } from '../../core/services/graph-api.service';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
+import { NodariaToastService } from '../../core/services/nodaria-toast.service';
 import { NodariaFileSystemFileHandle } from '../../core/services/pdf-storage.service';
 import {
   classifyAnnotationEndpointKind,
@@ -279,10 +281,6 @@ function parseTimeStringToSeconds(raw: string | number): number {
           {{ showAllOverlaysAlways() ? '👁 Mostrando todas sobre el video' : '👁 Solo en su tiempo' }}
         </button>
       </div>
-
-      @if (infoMessage()) {
-        <div class="yt-info-banner no-print">{{ infoMessage() }}</div>
-      }
 
       <!-- Print fallback reference card -->
       <div class="print-video-card">
@@ -1840,6 +1838,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   private readonly annotationApi = inject(AnnotationApiService);
   private readonly graphApi = inject(GraphApiService);
   private readonly dialog = inject(NodariaDialogService);
+  private readonly toast = inject(NodariaToastService);
   private readonly videoStorage = inject(VideoStorageService);
   readonly driveSync = inject(GoogleDriveSyncService);
   readonly studyLink = inject(StudyLinkService);
@@ -2195,6 +2194,29 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   });
 
   constructor() {
+    effect(
+      () => {
+        const msg = this.infoMessage();
+        const key = `yt-info-${this.block?.id ?? 'active'}`;
+        untracked(() => {
+          if (msg) {
+            this.toast.info(msg, {
+              key,
+              durationMs: 4000,
+              onDismiss: () => {
+                if (this.infoMessage() === msg) {
+                  this.infoMessage.set(null);
+                }
+              },
+            });
+          } else {
+            this.toast.dismissByKey(key);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
     // Jump directly to a video timestamp when requested from PDF cross-link or Concept Map!
     effect(
       () => {
