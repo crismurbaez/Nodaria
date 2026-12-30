@@ -38,6 +38,10 @@ import { MascotService } from '../../core/services/mascot.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
 import { NodariaToastService } from '../../core/services/nodaria-toast.service';
 import {
+  SelectionRibbonItem,
+  SelectionToolbarState,
+} from '../../core/services/selection-toolbar.service';
+import {
   ExternalPdfAnnotation,
   PdfAnnotationInteropService,
   PdfBookmarkItem,
@@ -75,6 +79,7 @@ import {
   UndoHistoryDisplayItem,
   UndoSplitButtonComponent,
 } from '../../shared/undo-split-button/undo-split-button.component';
+import { SelectionRibbonComponent } from '../../shared/selection-ribbon/selection-ribbon.component';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdfjs/pdf.worker.min.mjs';
 
@@ -199,6 +204,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
     KeepInViewportDirective,
     RichNoteEditorComponent,
     UndoSplitButtonComponent,
+    SelectionRibbonComponent,
   ],
   template: `
     <section class="pdf-viewer card">
@@ -616,232 +622,11 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
         </div>
       </header>
 
-      <!-- Drawing & Geometric Shapes Sub-Bar (shown when Dibujar tool is active) -->
-      @if (toolMode() === 'draw' && pdfLoaded()) {
-        <div class="pdf-draw-bar no-print" (click)="$event.stopPropagation()">
-          <div class="segmented-group" role="group" aria-label="Tipo de dibujo o figura">
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawShape() === 'ink'"
-              (click)="setDrawShape('ink')"
-              title="Dibujo a mano alzada"
-            >
-              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M3 17c3-5 6-5 9-1s6 3 9-3"/>
-              </svg>
-              <span>Lápiz</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawShape() === 'arrow'"
-              (click)="setDrawShape('arrow')"
-              title="Flecha recta (mantén Shift para ángulos rectos)"
-            >
-              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                <line stroke-linecap="round" x1="5" y1="19" x2="19" y2="5"/>
-                <polyline stroke-linecap="round" stroke-linejoin="round" points="11 5 19 5 19 13"/>
-              </svg>
-              <span>Flecha</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawShape() === 'line'"
-              (click)="setDrawShape('line')"
-              title="Línea recta (mantén Shift para línea horizontal/vertical)"
-            >
-              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                <line stroke-linecap="round" x1="4" y1="19" x2="20" y2="5"/>
-              </svg>
-              <span>Línea</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawShape() === 'circle'"
-              (click)="setDrawShape('circle')"
-              title="Óvalo o círculo (mantén Shift para círculo perfecto)"
-            >
-              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                <ellipse cx="12" cy="12" rx="9" ry="6.5"/>
-              </svg>
-              <span>Óvalo</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawShape() === 'square'"
-              (click)="setDrawShape('square')"
-              title="Rectángulo o cuadrado (mantén Shift para cuadrado perfecto)"
-            >
-              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                <rect x="4" y="5" width="16" height="14" rx="1.5"/>
-              </svg>
-              <span>Rectángulo</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn seg-btn-eraser"
-              [class.is-active]="drawShape() === 'eraser'"
-              (click)="setDrawShape('eraser')"
-              title="Goma de borrar: haz clic o arrastra sobre dibujos y figuras para borrarlos"
-            >
-              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M20 20H9l-5.5-5.5a2.12 2.12 0 0 1 0-3l9-9a2.12 2.12 0 0 1 3 0l5 5a2.12 2.12 0 0 1 0 3L13 18"/>
-                <line stroke-linecap="round" x1="10" y1="7" x2="17" y2="14"/>
-              </svg>
-              <span>Goma</span>
-            </button>
-          </div>
-
-          @if (drawShape() === 'eraser') {
-            <div class="segmented-group" role="group" aria-label="Tamaño de la goma">
-              <button
-                type="button"
-                class="seg-btn"
-                [class.is-active]="drawEraserRadiusNorm() <= 0.014"
-                (click)="drawEraserRadiusNorm.set(0.011)"
-                title="Goma chica para trazos precisos"
-              >
-                Chica
-              </button>
-              <button
-                type="button"
-                class="seg-btn"
-                [class.is-active]="drawEraserRadiusNorm() > 0.014 && drawEraserRadiusNorm() <= 0.025"
-                (click)="drawEraserRadiusNorm.set(0.018)"
-                title="Goma mediana"
-              >
-                Media
-              </button>
-              <button
-                type="button"
-                class="seg-btn"
-                [class.is-active]="drawEraserRadiusNorm() > 0.025"
-                (click)="drawEraserRadiusNorm.set(0.032)"
-                title="Goma grande para borrar varios trazos rápido"
-              >
-                Grande
-              </button>
-            </div>
-
-            <span class="draw-eraser-hint">
-              Haz clic o arrastra sobre dibujos y figuras para borrarlos
-            </span>
-          } @else {
-          <div class="draw-colors-wrap" role="group" aria-label="Color de trazo">
-            @for (c of drawingPalette; track c) {
-              <button
-                type="button"
-                class="color-dot"
-                [style.backgroundColor]="c"
-                [class.active]="drawColor().toUpperCase() === c"
-                (click)="drawColor.set(c)"
-                [attr.aria-label]="'Color ' + c"
-              ></button>
-            }
-            <label class="draw-custom-color" title="Elegir otro color personalizado">
-              <input
-                type="color"
-                [ngModel]="drawColor()"
-                (ngModelChange)="drawColor.set($event)"
-              />
-            </label>
-          </div>
-
-          <div class="segmented-group" role="group" aria-label="Grosor del trazo">
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawStrokeNorm() <= 0.003"
-              (click)="drawStrokeNorm.set(0.0024)"
-              title="Trazo fino"
-            >
-              Fino
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawStrokeNorm() > 0.003 && drawStrokeNorm() <= 0.0055"
-              (click)="drawStrokeNorm.set(0.0042)"
-              title="Trazo medio"
-            >
-              Medio
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawStrokeNorm() > 0.0055 && drawStrokeNorm() <= 0.009"
-              (click)="drawStrokeNorm.set(0.007)"
-              title="Trazo grueso"
-            >
-              Grueso
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawStrokeNorm() > 0.009"
-              (click)="drawStrokeNorm.set(0.0115)"
-              title="Trazo extra grueso"
-            >
-              Extra
-            </button>
-          </div>
-
-          <div class="segmented-group" role="group" aria-label="Estilo de trazo">
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="!drawDashed()"
-              (click)="drawDashed.set(false)"
-            >
-              Llena
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="drawDashed()"
-              (click)="drawDashed.set(true)"
-            >
-              Punteada
-            </button>
-          </div>
-
-          @if (drawShape() === 'circle' || drawShape() === 'square') {
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="drawFilled()"
-              (click)="drawFilled.set(!drawFilled())"
-              title="Activar o desactivar relleno suave dentro de la figura"
-            >
-              {{ drawFilled() ? 'Con relleno' : 'Sin relleno' }}
-            </button>
-          }
-
-          <button
-            type="button"
-            class="btn btn-sm"
-            [class.btn-primary]="drawOpacity() < 0.9"
-            (click)="drawOpacity.set(drawOpacity() < 0.9 ? 1 : 0.5)"
-            title="Alternar entre trazo opaco (100%) o semitransparente (50%)"
-          >
-            {{ drawOpacity() < 0.9 ? '50 %' : '100 %' }}
-          </button>
-          }
-
-          <button
-            type="button"
-            class="btn btn-sm"
-            (click)="setToolMode('text')"
-            title="Terminar de dibujar y volver a selección de texto"
-          >
-            Listo
-          </button>
-        </div>
-      }
+      <!-- Dedicated Fixed Contextual Bar for the PDF section (zero layout shift!) -->
+      <app-selection-ribbon
+        [state]="pdfContextRibbon()"
+        emptyText="Selecciona texto o haz clic en cualquier anotación o dibujo para ver aquí sus herramientas"
+      />
 
       <input
         #fallbackFileInput
@@ -3989,6 +3774,583 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.toolMode() === 'free_text' ||
       this.toolMode() === 'draw',
   );
+
+  /**
+   * Dedicated fixed contextual bar for THIS PDF section — shows tools for the active tool mode
+   * (Dibujar/Goma, Nota, Texto libre, Seleccionar, Mover) OR the currently selected annotation(s)/drawing(s)
+   * with ZERO layout shift.
+   */
+  readonly pdfContextRibbon = computed<SelectionToolbarState | null>(() => {
+    const mode = this.toolMode();
+    const loaded = this.pdfLoaded();
+    const selId = this.selectedAnnotationId();
+    const trayIds = this.selectedTrayIds();
+    const anns = this.annotations();
+    const groups = this.customGroups();
+    const sourceId = `pdf:${this.block?.id ?? 'active'}`;
+
+    // 1. Active Drawing / Eraser Studio mode
+    if (loaded && mode === 'draw') {
+      const shape = this.drawShape();
+      const items: SelectionRibbonItem[] = [
+        {
+          kind: 'segmented',
+          id: 'draw-shape',
+          options: [
+            {
+              label: 'Lápiz',
+              title: 'Dibujo a mano alzada',
+              active: shape === 'ink',
+              onClick: () => this.setDrawShape('ink'),
+            },
+            {
+              label: 'Flecha',
+              title: 'Flecha recta (mantén Shift para ángulos rectos)',
+              active: shape === 'arrow',
+              onClick: () => this.setDrawShape('arrow'),
+            },
+            {
+              label: 'Línea',
+              title: 'Línea recta (mantén Shift para horizontal/vertical)',
+              active: shape === 'line',
+              onClick: () => this.setDrawShape('line'),
+            },
+            {
+              label: 'Óvalo',
+              title: 'Óvalo o círculo (mantén Shift para círculo perfecto)',
+              active: shape === 'circle',
+              onClick: () => this.setDrawShape('circle'),
+            },
+            {
+              label: 'Rectángulo',
+              title: 'Rectángulo o cuadrado (mantén Shift para cuadrado perfecto)',
+              active: shape === 'square',
+              onClick: () => this.setDrawShape('square'),
+            },
+            {
+              label: 'Goma',
+              title: 'Goma de borrar: haz clic o arrastra sobre dibujos y figuras para borrarlos',
+              active: shape === 'eraser',
+              danger: true,
+              onClick: () => this.setDrawShape('eraser'),
+            },
+          ],
+        },
+        { kind: 'divider', id: 'draw-div-1' },
+      ];
+
+      if (shape === 'eraser') {
+        const er = this.drawEraserRadiusNorm();
+        items.push({
+          kind: 'segmented',
+          id: 'eraser-size',
+          label: 'Tamaño:',
+          options: [
+            {
+              label: 'Chica',
+              active: er <= 0.014,
+              onClick: () => this.drawEraserRadiusNorm.set(0.011),
+            },
+            {
+              label: 'Media',
+              active: er > 0.014 && er <= 0.025,
+              onClick: () => this.drawEraserRadiusNorm.set(0.018),
+            },
+            {
+              label: 'Grande',
+              active: er > 0.025,
+              onClick: () => this.drawEraserRadiusNorm.set(0.032),
+            },
+          ],
+        });
+        items.push({
+          kind: 'hint',
+          id: 'eraser-hint',
+          text: 'Haz clic o arrastra sobre dibujos y figuras para borrarlos',
+        });
+      } else {
+        const sw = this.drawStrokeNorm();
+        const dashed = this.drawDashed();
+        const filled = this.drawFilled();
+        const op = this.drawOpacity();
+        items.push({
+          kind: 'color-dots',
+          id: 'draw-palette',
+          colors: this.drawingPalette,
+          activeColor: this.drawColor(),
+          allowCustom: true,
+          onSelect: (c) => {
+            if (c) this.drawColor.set(c);
+          },
+        });
+        items.push({
+          kind: 'segmented',
+          id: 'draw-stroke',
+          label: 'Grosor:',
+          options: [
+            { label: 'Fino', active: sw <= 0.003, onClick: () => this.drawStrokeNorm.set(0.0024) },
+            {
+              label: 'Medio',
+              active: sw > 0.003 && sw <= 0.0055,
+              onClick: () => this.drawStrokeNorm.set(0.0042),
+            },
+            {
+              label: 'Grueso',
+              active: sw > 0.0055 && sw <= 0.009,
+              onClick: () => this.drawStrokeNorm.set(0.007),
+            },
+            { label: 'Extra', active: sw > 0.009, onClick: () => this.drawStrokeNorm.set(0.0115) },
+          ],
+        });
+        items.push({
+          kind: 'segmented',
+          id: 'draw-style',
+          options: [
+            { label: 'Llena', active: !dashed, onClick: () => this.drawDashed.set(false) },
+            { label: 'Punteada', active: dashed, onClick: () => this.drawDashed.set(true) },
+          ],
+        });
+        if (shape === 'circle' || shape === 'square') {
+          items.push({
+            kind: 'button',
+            id: 'draw-fill-toggle',
+            label: filled ? 'Con relleno' : 'Sin relleno',
+            active: filled,
+            onClick: () => this.drawFilled.set(!filled),
+          });
+        }
+        items.push({
+          kind: 'button',
+          id: 'draw-opacity',
+          label: op < 0.9 ? '50 %' : '100 %',
+          active: op < 0.9,
+          title: 'Alternar entre trazo opaco (100 %) o semitransparente (50 %)',
+          onClick: () => this.drawOpacity.set(op < 0.9 ? 1 : 0.5),
+        });
+      }
+
+      items.push({ kind: 'divider', id: 'draw-div-end' });
+      items.push({
+        kind: 'button',
+        id: 'draw-done',
+        label: 'Listo',
+        title: 'Volver a selección de texto',
+        onClick: () => this.setToolMode('text'),
+      });
+
+      return {
+        sourceId,
+        badge: shape === 'eraser' ? 'Goma' : 'Dibujar',
+        badgeColor: shape === 'eraser' ? '#ef4444' : this.drawColor(),
+        hideClear: true,
+        items,
+      };
+    }
+
+    // 2. Active Nota or Texto libre placement modes
+    if (loaded && mode === 'free_note') {
+      return {
+        sourceId,
+        badge: 'Nueva nota',
+        badgeColor: this.activeColor(),
+        hideClear: true,
+        items: [
+          {
+            kind: 'color-dots',
+            id: 'new-note-color',
+            label: 'Color:',
+            colors: this.notePalette,
+            activeColor: this.activeColor(),
+            onSelect: (c) => {
+              if (c) this.activeColor.set(c);
+            },
+          },
+          { kind: 'divider', id: 'new-note-div' },
+          {
+            kind: 'hint',
+            id: 'new-note-hint',
+            text: 'Haz clic en cualquier parte de la página para colocar la nota',
+          },
+          {
+            kind: 'button',
+            id: 'new-note-done',
+            label: 'Listo',
+            onClick: () => this.setToolMode('text'),
+          },
+        ],
+      };
+    }
+
+    if (loaded && mode === 'free_text') {
+      return {
+        sourceId,
+        badge: 'Texto libre',
+        badgeColor: this.pendingFreeTextBg(),
+        hideClear: true,
+        items: [
+          {
+            kind: 'color-dots',
+            id: 'new-ft-bg',
+            label: 'Fondo:',
+            colors: [...this.palette, '#FFFCF5'],
+            activeColor: this.pendingFreeTextBg(),
+            allowTransparent: true,
+            onSelect: (c) => this.pendingFreeTextBg.set(c),
+          },
+          { kind: 'divider', id: 'new-ft-div' },
+          {
+            kind: 'hint',
+            id: 'new-ft-hint',
+            text: 'Haz clic en la página para escribir texto directamente',
+          },
+          {
+            kind: 'button',
+            id: 'new-ft-done',
+            label: 'Listo',
+            onClick: () => this.setToolMode('text'),
+          },
+        ],
+      };
+    }
+
+    // 3. Selected object(s) in PDF or Anotaciones y resaltados
+    const selectedList =
+      trayIds.size > 1
+        ? anns.filter((a) => trayIds.has(a.id))
+        : selId
+          ? anns.filter((a) => a.id === selId)
+          : trayIds.size === 1
+            ? anns.filter((a) => trayIds.has(a.id))
+            : [];
+
+    if (selectedList.length > 1) {
+      const count = selectedList.length;
+      return {
+        sourceId,
+        badge: `${count} seleccionadas`,
+        items: [
+          {
+            kind: 'button',
+            id: 'bulk-new-group',
+            label: '+ Nuevo subgrupo',
+            title: `Crear subgrupo con ${count} anotaciones seleccionadas`,
+            onClick: () => this.createSubgroupFromSelection(),
+          },
+          {
+            kind: 'select',
+            id: 'bulk-assign-group',
+            label: 'Subgrupo:',
+            value: '',
+            placeholder: 'Elegir subgrupo…',
+            options: [
+              { value: '__none__', label: 'Sin subgrupo' },
+              ...groups.map((g) => ({ value: g, label: g })),
+            ],
+            onChange: (val) => this.assignSelectionToGroup(val),
+          },
+          { kind: 'divider', id: 'bulk-div' },
+          {
+            kind: 'button',
+            id: 'bulk-delete',
+            label: `Eliminar (${count})`,
+            danger: true,
+            onClick: () => void this.deleteSelectedTrayItems(),
+          },
+        ],
+        onClear: () => this.clearSelectionAndFocus(),
+      };
+    }
+
+    if (selectedList.length === 1) {
+      const target = selectedList[0];
+      const items: SelectionRibbonItem[] = [];
+      const drawCfg =
+        target.noteFormatJson?.kind === 'drawing'
+          ? (target.noteFormatJson.drawing ?? null)
+          : null;
+
+      if (drawCfg) {
+        items.push({
+          kind: 'color-dots',
+          id: 'draw-color',
+          colors: this.drawingPalette,
+          activeColor: target.colorHex,
+          allowCustom: true,
+          onSelect: (c) => {
+            if (c) this.changeAnnotationColor(target, c);
+          },
+        });
+        items.push({
+          kind: 'segmented',
+          id: 'draw-width',
+          label: 'Grosor:',
+          options: [
+            {
+              label: 'Fino',
+              active: drawCfg.strokeWidthNorm <= 0.003,
+              onClick: () => this.updateDrawingStyle(target, { strokeWidthNorm: 0.0024 }),
+            },
+            {
+              label: 'Medio',
+              active: drawCfg.strokeWidthNorm > 0.003 && drawCfg.strokeWidthNorm <= 0.0055,
+              onClick: () => this.updateDrawingStyle(target, { strokeWidthNorm: 0.0042 }),
+            },
+            {
+              label: 'Grueso',
+              active: drawCfg.strokeWidthNorm > 0.0055 && drawCfg.strokeWidthNorm <= 0.009,
+              onClick: () => this.updateDrawingStyle(target, { strokeWidthNorm: 0.007 }),
+            },
+            {
+              label: 'Extra',
+              active: drawCfg.strokeWidthNorm > 0.009,
+              onClick: () => this.updateDrawingStyle(target, { strokeWidthNorm: 0.0115 }),
+            },
+          ],
+        });
+        items.push({
+          kind: 'segmented',
+          id: 'draw-dash',
+          options: [
+            {
+              label: 'Llena',
+              active: !drawCfg.dashed,
+              onClick: () => this.updateDrawingStyle(target, { dashed: false }),
+            },
+            {
+              label: 'Punteada',
+              active: Boolean(drawCfg.dashed),
+              onClick: () => this.updateDrawingStyle(target, { dashed: true }),
+            },
+          ],
+        });
+        if (
+          drawCfg.shapeType === 'circle' ||
+          drawCfg.shapeType === 'square' ||
+          drawCfg.shapeType === 'polygon'
+        ) {
+          items.push({
+            kind: 'button',
+            id: 'draw-fill',
+            label: drawCfg.fillColorHex ? 'Con relleno' : 'Sin relleno',
+            active: Boolean(drawCfg.fillColorHex),
+            onClick: () =>
+              this.updateDrawingStyle(target, {
+                fillColorHex: drawCfg.fillColorHex ? null : target.colorHex,
+              }),
+          });
+        }
+        if (drawCfg.shapeType === 'line' || drawCfg.shapeType === 'polyline') {
+          const sEnd = drawCfg.lineEndings?.[0] ?? 'None';
+          const eEnd = drawCfg.lineEndings?.[1] ?? 'None';
+          items.push({
+            kind: 'segmented',
+            id: 'draw-tips',
+            label: 'Puntas:',
+            options: [
+              {
+                label: '—',
+                title: 'Sin puntas',
+                active: sEnd === 'None' && eEnd === 'None',
+                onClick: () => this.updateDrawingStyle(target, { lineEndings: ['None', 'None'] }),
+              },
+              {
+                label: '→',
+                title: 'Flecha al final',
+                active: sEnd === 'None' && eEnd !== 'None',
+                onClick: () =>
+                  this.updateDrawingStyle(target, { lineEndings: ['None', 'OpenArrow'] }),
+              },
+              {
+                label: '←',
+                title: 'Flecha al inicio',
+                active: sEnd !== 'None' && eEnd === 'None',
+                onClick: () =>
+                  this.updateDrawingStyle(target, { lineEndings: ['OpenArrow', 'None'] }),
+              },
+              {
+                label: '↔',
+                title: 'Flecha en ambos extremos',
+                active: sEnd !== 'None' && eEnd !== 'None',
+                onClick: () =>
+                  this.updateDrawingStyle(target, { lineEndings: ['OpenArrow', 'OpenArrow'] }),
+              },
+            ],
+          });
+        }
+      } else if (target.noteFormatJson?.kind === 'free_text') {
+        items.push({
+          kind: 'color-dots',
+          id: 'ft-bg',
+          label: 'Fondo:',
+          colors: [...this.palette, '#FFFCF5'],
+          activeColor: target.noteFormatJson?.bgColorHex ?? null,
+          allowTransparent: true,
+          onSelect: (c) => this.changeFreeTextBgColor(target, c),
+        });
+        items.push({
+          kind: 'segmented',
+          id: 'ft-size',
+          label: 'Letra:',
+          options: [
+            {
+              label: 'A−',
+              title: 'Reducir tamaño de letra',
+              active: false,
+              onClick: () => this.adjustFreeTextFontSize(target, -2),
+            },
+            {
+              label: 'A+',
+              title: 'Aumentar tamaño de letra',
+              active: false,
+              onClick: () => this.adjustFreeTextFontSize(target, 2),
+            },
+          ],
+        });
+      } else {
+        items.push({
+          kind: 'color-dots',
+          id: 'ann-color',
+          colors: target.annotationType === 'note' ? this.notePalette : this.palette,
+          activeColor: target.colorHex,
+          onSelect: (c) => {
+            if (c) this.changeAnnotationColor(target, c);
+          },
+        });
+      }
+
+      items.push({ kind: 'divider', id: 'ann-div-1' });
+      items.push({
+        kind: 'button',
+        id: 'ann-edit',
+        label: target.noteText ? 'Editar texto' : 'Agregar nota',
+        onClick: () => this.openEditorFromMenu(target),
+      });
+
+      if (target.annotationType === 'note') {
+        items.push({
+          kind: 'button',
+          id: 'ann-convert',
+          label:
+            target.noteFormatJson?.kind === 'free_text'
+              ? 'A tarjeta de nota'
+              : 'A texto libre',
+          onClick: () => this.toggleNoteVsFreeText(target),
+        });
+      }
+
+      if (this.hasLinkedNode(target.id)) {
+        items.push({
+          kind: 'button',
+          id: 'ann-jump-node',
+          label: 'Ir al concepto',
+          primary: true,
+          onClick: () => this.jumpToLinkedNode(target),
+        });
+      } else {
+        items.push({
+          kind: 'button',
+          id: 'ann-create-node',
+          label: '+ Concepto',
+          onClick: () => this.emitNodeFromExistingAnnotation(target),
+        });
+      }
+
+      items.push({
+        kind: 'button',
+        id: 'ann-relate',
+        label: 'Relacionar',
+        title: 'Relacionar con video, PDF o concepto',
+        onClick: () => this.relateAnnotationToVideo(target),
+      });
+
+      items.push({
+        kind: 'select',
+        id: 'ann-group',
+        label: 'Subgrupo:',
+        value: target.groupTitle || '',
+        options: [
+          { value: '', label: 'Sin subgrupo' },
+          ...groups.map((g) => ({ value: g, label: g })),
+        ],
+        onChange: (val) => this.assignAnnotationToGroup(target, val),
+      });
+
+      if (this.hasCustomSizeForAnnotation(target.id)) {
+        items.push({
+          kind: 'button',
+          id: 'ann-reset-size',
+          label: 'Ajustar tamaño',
+          onClick: () => this.resetSingleAnnotationSize(target.id),
+        });
+      }
+
+      items.push({ kind: 'divider', id: 'ann-div-2' });
+      items.push({
+        kind: 'button',
+        id: 'ann-delete',
+        label: 'Eliminar',
+        danger: true,
+        onClick: () => void this.requestDeleteAnnotation(target),
+      });
+
+      const pageTag = target.pageNumber ? ` · p. ${target.pageNumber}` : '';
+      return {
+        sourceId,
+        badge: `${this.formatAnnotationKind(target)}${pageTag}`,
+        badgeColor:
+          target.noteFormatJson?.kind === 'free_text'
+            ? (target.noteFormatJson?.bgColorHex ?? null)
+            : target.colorHex,
+        items,
+        onClear: () => this.clearSelectionAndFocus(),
+      };
+    }
+
+    // 4. Secondary navigation modes with no active selection
+    if (loaded && mode === 'select') {
+      return {
+        sourceId,
+        badge: 'Seleccionar',
+        hideClear: true,
+        items: [
+          {
+            kind: 'hint',
+            id: 'select-hint',
+            text: 'Arrastra un recuadro sobre el documento para seleccionar varias anotaciones o dibujos',
+          },
+          {
+            kind: 'button',
+            id: 'select-done',
+            label: 'Volver a Texto',
+            onClick: () => this.setToolMode('text'),
+          },
+        ],
+      };
+    }
+
+    if (loaded && (mode === 'pan' || this.spacePanning())) {
+      return {
+        sourceId,
+        badge: 'Mover',
+        hideClear: true,
+        items: [
+          {
+            kind: 'hint',
+            id: 'pan-hint',
+            text: 'Arrastra para desplazar el documento (también puedes mantener Espacio)',
+          },
+          {
+            kind: 'button',
+            id: 'pan-done',
+            label: 'Volver a Texto',
+            onClick: () => this.setToolMode('text'),
+          },
+        ],
+      };
+    }
+
+    return null;
+  });
 
   readonly totalBookmarksCount = computed<number>(() => {
     const countItems = (items: PdfBookmarkItem[]): number =>

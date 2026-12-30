@@ -9,6 +9,7 @@ import {
   inject,
   Input,
   OnChanges,
+  OnDestroy,
   Output,
   signal,
   SimpleChanges,
@@ -35,6 +36,10 @@ import { MascotService } from '../../core/services/mascot.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
 import { NodariaToastService } from '../../core/services/nodaria-toast.service';
 import {
+  SelectionRibbonItem,
+  SelectionToolbarState,
+} from '../../core/services/selection-toolbar.service';
+import {
   formatEndpointKindLabel,
   ResolvedRelationTarget,
   StudyLinkService,
@@ -49,6 +54,7 @@ import {
   UndoHistoryDisplayItem,
   UndoSplitButtonComponent,
 } from '../../shared/undo-split-button/undo-split-button.component';
+import { SelectionRibbonComponent } from '../../shared/selection-ribbon/selection-ribbon.component';
 import { NodeFromVideoRequest } from '../interactive-video/youtube-player.component';
 import { formatTimestamp } from '../interactive-video/youtube.util';
 import { NodeFromPdfRequest } from '../pdf-viewer/pdf-viewer.component';
@@ -141,6 +147,7 @@ type GraphUndoAction =
     KeepInViewportDirective,
     RichNoteEditorComponent,
     UndoSplitButtonComponent,
+    SelectionRibbonComponent,
   ],
   template: `
     <section #graphSection class="graph-panel card">
@@ -215,49 +222,11 @@ type GraphUndoAction =
         </div>
       </header>
 
-      <div class="graph-tip-bar no-print">
-        @if (connectFromNodeId()) {
-          <span class="connect-mode-tip">
-            <strong>Modo conexión:</strong> haz clic sobre el concepto destino para conectar
-            (pulsa Esc para cancelar).
-          </span>
-          <button type="button" class="btn btn-sm" (click)="connectFromNodeId.set(null)">
-            Cancelar
-          </button>
-        } @else {
-          <span>
-            Arrastra en el fondo para seleccionar con un recuadro · <strong>Shift / Ctrl + clic</strong>
-            selección múltiple · <strong>✋ Mover</strong> (o <strong>Espacio</strong> + arrastrar)
-            para mover el mapa · Arrastra un punto azul para conectar · Doble clic va al origen ·
-            <strong>Supr</strong> elimina.
-          </span>
-        }
-      </div>
-
-      @if (selectedNodeIds().size > 1) {
-        <div class="graph-multiselect-bar no-print">
-          <span>
-            <strong>{{ selectedNodeIds().size }}</strong> conceptos seleccionados (arrastra
-            cualquiera para moverlos juntos)
-          </span>
-          <div class="graph-multiselect-actions">
-            <button
-              type="button"
-              class="btn btn-sm btn-danger"
-              (click)="requestDeleteSelectedNodes()"
-            >
-              Eliminar seleccionados ({{ selectedNodeIds().size }})
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="clearNodeSelection()"
-            >
-              Limpiar selección
-            </button>
-          </div>
-        </div>
-      }
+      <!-- Dedicated Fixed Contextual Bar for the Concept Graph section (zero layout shift!) -->
+      <app-selection-ribbon
+        [state]="graphContextRibbon()"
+        emptyText="Haz clic en un concepto o conexión para ver aquí sus herramientas · Arrastra para selección múltiple · Doble clic va al origen"
+      />
 
       <!-- Infinite Interactive SVG Canvas + In-Place Floating Editors -->
       <div
@@ -1226,6 +1195,297 @@ export class ConceptGraphComponent implements OnChanges {
     return id ? (this.edges().find((e) => e.id === id) ?? null) : null;
   });
 
+  readonly graphContextRibbon = computed<SelectionToolbarState | null>(() => {
+    const sourceId = `graph:${this.lessonId || 'active'}`;
+
+    if (this.connectFromNodeId()) {
+      return {
+        sourceId,
+        badge: 'Modo conexión',
+        hideClear: true,
+        items: [
+          {
+            kind: 'hint',
+            id: 'graph-connect-hint',
+            text: 'Haz clic sobre el concepto destino para conectar (Esc cancela)',
+          },
+          {
+            kind: 'button',
+            id: 'graph-connect-cancel',
+            label: 'Cancelar',
+            onClick: () => this.connectFromNodeId.set(null),
+          },
+        ],
+      };
+    }
+
+    const multiIds = this.selectedNodeIds();
+    if (multiIds.size > 1) {
+      const count = multiIds.size;
+      return {
+        sourceId,
+        badge: `${count} conceptos`,
+        items: [
+          {
+            kind: 'hint',
+            id: 'graph-bulk-hint',
+            text: 'Arrastra cualquiera para moverlos juntos',
+          },
+          {
+            kind: 'button',
+            id: 'graph-bulk-delete',
+            label: `Eliminar (${count})`,
+            danger: true,
+            onClick: () => void this.requestDeleteSelectedNodes(),
+          },
+        ],
+        onClear: () => this.clearNodeSelection(),
+      };
+    }
+
+    const selNode = this.selectedNode();
+    if (selNode) {
+      const curColor = selNode.styleJson?.colorHex ?? '#E2E8F0';
+      const curShape = selNode.styleJson?.shape ?? 'rounded';
+      const items: SelectionRibbonItem[] = [
+        {
+          kind: 'color-dots',
+          id: 'node-color',
+          colors: this.nodeColors,
+          activeColor: curColor,
+          onSelect: (c) => {
+            if (c) this.updateNodeStyleDirect(selNode, { colorHex: c });
+          },
+        },
+        {
+          kind: 'segmented',
+          id: 'node-shape',
+          label: 'Forma:',
+          options: this.nodeShapes.map((sh) => ({
+            label: sh.icon,
+            title: sh.label,
+            active: curShape === sh.id,
+            onClick: () => this.updateNodeStyleDirect(selNode, { shape: sh.id }),
+          })),
+        },
+        { kind: 'divider', id: 'node-div-1' },
+        {
+          kind: 'button',
+          id: 'node-edit',
+          label: 'Editar',
+          onClick: () => this.openInlineEditNode(selNode),
+        },
+        {
+          kind: 'button',
+          id: 'node-connect',
+          label: 'Conectar',
+          onClick: () => this.startClickConnectMode(selNode),
+        },
+        {
+          kind: 'button',
+          id: 'node-relate',
+          label: 'Relacionar',
+          onClick: () => this.relateNodeToMedia(selNode),
+        },
+        {
+          kind: 'button',
+          id: 'node-dup',
+          label: 'Duplicar',
+          onClick: () => this.duplicateNode(selNode),
+        },
+      ];
+
+      if (this.isVideoNode(selNode)) {
+        items.push({
+          kind: 'button',
+          id: 'node-origin-vid',
+          label: `Ir al video (${this.formatVideoTimestamp(selNode.styleJson?.sourceTimestampSec ?? 0)})`,
+          primary: true,
+          onClick: () => this.emitJumpToVideo(selNode),
+        });
+      } else if (selNode.sourcePageNumber !== null) {
+        items.push({
+          kind: 'button',
+          id: 'node-origin-pdf',
+          label: `Ir al PDF (p. ${selNode.sourcePageNumber})`,
+          primary: true,
+          onClick: () => this.emitJumpToPage(selNode),
+        });
+      }
+
+      items.push({ kind: 'divider', id: 'node-div-2' });
+      items.push({
+        kind: 'button',
+        id: 'node-delete',
+        label: 'Eliminar',
+        danger: true,
+        onClick: () => void this.requestDeleteNode(selNode),
+      });
+
+      return {
+        sourceId,
+        badge: `Concepto · ${this.truncate(selNode.label, 24)}`,
+        badgeColor: curColor,
+        items,
+        onClear: () => this.clearNodeSelection(),
+      };
+    }
+
+    const selEdge = this.selectedEdge();
+    if (selEdge) {
+      const eStyle = this.getEdgeStyle(selEdge);
+      const items: SelectionRibbonItem[] = [
+        {
+          kind: 'color-dots',
+          id: 'edge-color',
+          colors: this.edgeColors,
+          activeColor: eStyle.colorHex ?? '#64748B',
+          onSelect: (c) => {
+            if (c) this.updateEdgeStyle(selEdge, { colorHex: c });
+          },
+        },
+        {
+          kind: 'segmented',
+          id: 'edge-curve',
+          options: [
+            {
+              label: 'Curva',
+              active: eStyle.curveType === 'curved',
+              onClick: () => this.updateEdgeStyle(selEdge, { curveType: 'curved' }),
+            },
+            {
+              label: 'Recta',
+              active: eStyle.curveType === 'straight',
+              onClick: () => this.updateEdgeStyle(selEdge, { curveType: 'straight' }),
+            },
+            {
+              label: 'Codo',
+              active: eStyle.curveType === 'orthogonal',
+              onClick: () => this.updateEdgeStyle(selEdge, { curveType: 'orthogonal' }),
+            },
+          ],
+        },
+        {
+          kind: 'segmented',
+          id: 'edge-line',
+          options: [
+            {
+              label: 'Llena',
+              active: eStyle.lineStyle === 'solid',
+              onClick: () => this.updateEdgeStyle(selEdge, { lineStyle: 'solid' }),
+            },
+            {
+              label: 'Guiones',
+              active: eStyle.lineStyle === 'dashed',
+              onClick: () => this.updateEdgeStyle(selEdge, { lineStyle: 'dashed' }),
+            },
+            {
+              label: 'Punteada',
+              active: eStyle.lineStyle === 'dotted',
+              onClick: () => this.updateEdgeStyle(selEdge, { lineStyle: 'dotted' }),
+            },
+          ],
+        },
+        {
+          kind: 'segmented',
+          id: 'edge-tips',
+          label: 'Puntas:',
+          options: [
+            {
+              label: '—',
+              title: 'Sin puntas',
+              active: eStyle.startMarker === 'none' && eStyle.endMarker === 'none',
+              onClick: () =>
+                this.updateEdgeStyle(selEdge, { startMarker: 'none', endMarker: 'none' }),
+            },
+            {
+              label: '→',
+              title: 'Flecha al final',
+              active: eStyle.startMarker === 'none' && eStyle.endMarker !== 'none',
+              onClick: () =>
+                this.updateEdgeStyle(selEdge, { startMarker: 'none', endMarker: 'arrow' }),
+            },
+            {
+              label: '←',
+              title: 'Flecha al inicio',
+              active: eStyle.startMarker !== 'none' && eStyle.endMarker === 'none',
+              onClick: () =>
+                this.updateEdgeStyle(selEdge, { startMarker: 'arrow', endMarker: 'none' }),
+            },
+            {
+              label: '↔',
+              title: 'Flecha en ambos extremos',
+              active: eStyle.startMarker !== 'none' && eStyle.endMarker !== 'none',
+              onClick: () =>
+                this.updateEdgeStyle(selEdge, { startMarker: 'arrow', endMarker: 'arrow' }),
+            },
+          ],
+        },
+        { kind: 'divider', id: 'edge-div-1' },
+        {
+          kind: 'button',
+          id: 'edge-label',
+          label: 'Etiqueta',
+          onClick: () => this.openInlineEdgeLabelEditor(selEdge),
+        },
+        {
+          kind: 'button',
+          id: 'edge-reverse',
+          label: '⇄ Invertir',
+          onClick: () => this.reverseEdgeDirection(selEdge),
+        },
+        {
+          kind: 'button',
+          id: 'edge-more-style',
+          label: 'Más estilo',
+          onClick: () => this.showEdgeStylePopover.set(!this.showEdgeStylePopover()),
+        },
+        { kind: 'divider', id: 'edge-div-2' },
+        {
+          kind: 'button',
+          id: 'edge-delete',
+          label: 'Eliminar',
+          danger: true,
+          onClick: () => this.deleteEdge(selEdge),
+        },
+      ];
+
+      return {
+        sourceId,
+        badge: selEdge.relationLabel ? `Conexión · ${selEdge.relationLabel}` : 'Conexión',
+        badgeColor: eStyle.colorHex ?? '#64748B',
+        items,
+        onClear: () => {
+          this.selectedEdgeId.set(null);
+          this.showEdgeStylePopover.set(false);
+        },
+      };
+    }
+
+    if (this.canvasTool() === 'pan' || this.spacePanning()) {
+      return {
+        sourceId,
+        badge: 'Mover mapa',
+        hideClear: true,
+        items: [
+          {
+            kind: 'hint',
+            id: 'graph-pan-hint',
+            text: 'Arrastra el lienzo para desplazarte · Ctrl + rueda para zoom',
+          },
+          {
+            kind: 'button',
+            id: 'graph-pan-done',
+            label: 'Volver a Seleccionar',
+            onClick: () => this.canvasTool.set('select'),
+          },
+        ],
+      };
+    }
+
+    return null;
+  });
+
   readonly selectedRenderedEdge = computed(() => {
     const id = this.selectedEdgeId();
     return id ? (this.renderedEdges().find((r) => r.edge.id === id) ?? null) : null;
@@ -2027,6 +2287,32 @@ export class ConceptGraphComponent implements OnChanges {
         error: (err) => {
           this.errorMessage.set(err?.error?.error ?? 'No se pudo actualizar el concepto.');
           this.saving.set(false);
+        },
+      });
+  }
+
+  updateNodeStyleDirect(node: ConceptNode, patch: Partial<ConceptNodeStyle>): void {
+    const beforeSnapshot = this.cloneObj(node);
+    const nextStyle: ConceptNodeStyle = {
+      ...(node.styleJson ?? {}),
+      ...patch,
+    };
+    const optimistic: ConceptNode = { ...node, styleJson: nextStyle };
+    const nextNodes = this.nodes().map((n) => (n.id === node.id ? optimistic : n));
+    this.nodes.set(nextNodes);
+    this.studyLink.setGraphSnapshot(nextNodes, this.edges());
+
+    this.graphApi
+      .updateNode(node.id, { styleJson: nextStyle })
+      .subscribe({
+        next: (saved) => {
+          this.pushGraphUndo({ kind: 'update_node', before: beforeSnapshot, label: 'estilo de concepto' });
+          const synced = this.nodes().map((n) => (n.id === saved.id ? saved : n));
+          this.nodes.set(synced);
+          this.studyLink.setGraphSnapshot(synced, this.edges());
+        },
+        error: () => {
+          this.errorMessage.set('No se pudo actualizar el estilo del concepto.');
         },
       });
   }

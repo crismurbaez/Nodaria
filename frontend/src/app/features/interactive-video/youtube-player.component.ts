@@ -43,6 +43,10 @@ import { GraphApiService } from '../../core/services/graph-api.service';
 import { LessonApiService } from '../../core/services/lesson-api.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
 import { NodariaToastService } from '../../core/services/nodaria-toast.service';
+import {
+  SelectionRibbonItem,
+  SelectionToolbarState,
+} from '../../core/services/selection-toolbar.service';
 import { NodariaFileSystemFileHandle } from '../../core/services/pdf-storage.service';
 import {
   classifyAnnotationEndpointKind,
@@ -64,6 +68,7 @@ import {
   UndoHistoryDisplayItem,
   UndoSplitButtonComponent,
 } from '../../shared/undo-split-button/undo-split-button.component';
+import { SelectionRibbonComponent } from '../../shared/selection-ribbon/selection-ribbon.component';
 import { CheckpointModalComponent } from './checkpoint-modal.component';
 import {
   extractGoogleDriveFileId,
@@ -135,6 +140,7 @@ function parseTimeStringToSeconds(raw: string | number): number {
     KeepInViewportDirective,
     RichNoteEditorComponent,
     UndoSplitButtonComponent,
+    SelectionRibbonComponent,
   ],
   template: `
     <section #videoRoot class="yt-block card">
@@ -281,6 +287,12 @@ function parseTimeStringToSeconds(raw: string | number): number {
           {{ showAllOverlaysAlways() ? '👁 Mostrando todas sobre el video' : '👁 Solo en su tiempo' }}
         </button>
       </div>
+
+      <!-- Dedicated Fixed Contextual Bar for the Video section (zero layout shift!) -->
+      <app-selection-ribbon
+        [state]="videoContextRibbon()"
+        emptyText="Selecciona una nota o texto libre del video para ver aquí sus herramientas"
+      />
 
       <!-- Print fallback reference card -->
       <div class="print-video-card">
@@ -2191,6 +2203,177 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     const id =
       content.youtubeVideoId || extractYoutubeVideoId(content.youtubeUrl || '') || '';
     return id ? `https://www.youtube.com/watch?v=${id}` : content.youtubeUrl || 'https://www.youtube.com';
+  });
+
+  readonly videoContextRibbon = computed<SelectionToolbarState | null>(() => {
+    const selId = this.selectedAnnotationId();
+    const trayIds = this.selectedTrayIds();
+    const anns = this.annotations();
+    const groups = this.customGroups();
+    const sourceId = `video:${this.block?.id ?? 'active'}`;
+
+    const selectedList =
+      trayIds.size > 1
+        ? anns.filter((a) => trayIds.has(a.id))
+        : selId
+          ? anns.filter((a) => a.id === selId)
+          : trayIds.size === 1
+            ? anns.filter((a) => trayIds.has(a.id))
+            : [];
+
+    if (selectedList.length > 1) {
+      const count = selectedList.length;
+      return {
+        sourceId,
+        badge: `${count} en video`,
+        items: [
+          {
+            kind: 'button',
+            id: 'vid-bulk-group',
+            label: '+ Nuevo subgrupo',
+            onClick: () => this.createSubgroupFromSelection(),
+          },
+          { kind: 'divider', id: 'vid-bulk-div' },
+          {
+            kind: 'button',
+            id: 'vid-bulk-del',
+            label: `Eliminar (${count})`,
+            danger: true,
+            onClick: () => void this.deleteSelectedTrayItems(),
+          },
+        ],
+        onClear: () => {
+          this.selectedAnnotationId.set(null);
+          this.selectedTrayIds.set(new Set());
+        },
+      };
+    }
+
+    if (selectedList.length === 1) {
+      const target = selectedList[0];
+      const isFree = target.noteFormatJson?.kind === 'free_text';
+      const items: SelectionRibbonItem[] = [
+        {
+          kind: 'button',
+          id: 'vid-edit',
+          label: 'Editar',
+          onClick: () => this.startEditAnnotation(target),
+        },
+        {
+          kind: 'button',
+          id: 'vid-seek',
+          label: `Ir a ${this.formatTime(target.noteFormatJson?.videoStartSec ?? 0)}`,
+          primary: true,
+          onClick: () => this.jumpToVideoAnnotation(target),
+        },
+        {
+          kind: 'button',
+          id: 'vid-convert',
+          label: isFree ? 'A tarjeta de nota' : 'A texto libre',
+          onClick: () => this.toggleNoteVsFreeText(target),
+        },
+      ];
+
+      if (this.hasLinkedNode(target.id)) {
+        items.push({
+          kind: 'button',
+          id: 'vid-jump-node',
+          label: 'Ir al concepto',
+          onClick: () => this.jumpToLinkedNode(target),
+        });
+      } else {
+        items.push({
+          kind: 'button',
+          id: 'vid-create-node',
+          label: '+ Concepto',
+          onClick: () => this.emitNodeFromAnnotation(target),
+        });
+      }
+
+      items.push({
+        kind: 'button',
+        id: 'vid-relate',
+        label: 'Relacionar',
+        onClick: () => this.relateAnnotationToPdf(target),
+      });
+
+      items.push({
+        kind: 'select',
+        id: 'vid-group',
+        label: 'Subgrupo:',
+        value: target.groupTitle || '',
+        options: [
+          { value: '', label: 'Sin subgrupo' },
+          ...groups.map((g) => ({ value: g, label: g })),
+        ],
+        onChange: (val) => this.assignAnnotationGroup(target, val),
+      });
+
+      items.push({ kind: 'divider', id: 'vid-div-del' });
+      items.push({
+        kind: 'button',
+        id: 'vid-delete',
+        label: 'Eliminar',
+        danger: true,
+        onClick: () => void this.requestDeleteAnnotation(target),
+      });
+
+      return {
+        sourceId,
+        badge: `${isFree ? 'Texto libre' : 'Nota'} · ${this.formatAnnRange(target)}`,
+        badgeColor: target.colorHex,
+        items,
+        onClear: () => {
+          this.selectedAnnotationId.set(null);
+          this.selectedTrayIds.set(new Set());
+        },
+      };
+    }
+
+    const compKind = this.composerKind();
+    if (compKind === 'note' || compKind === 'free_text') {
+      return {
+        sourceId,
+        badge: compKind === 'free_text' ? 'Nuevo texto libre' : 'Nueva nota',
+        hideClear: true,
+        items: [
+          {
+            kind: 'hint',
+            id: 'vid-comp-hint',
+            text: 'Completa el texto y los tiempos de inicio/fin en el panel inferior',
+          },
+          {
+            kind: 'button',
+            id: 'vid-comp-cancel',
+            label: 'Cerrar editor',
+            onClick: () => this.composerKind.set(null),
+          },
+        ],
+      };
+    }
+
+    if (this.showCreator()) {
+      return {
+        sourceId,
+        badge: 'Nueva pausa interactiva',
+        hideClear: true,
+        items: [
+          {
+            kind: 'hint',
+            id: 'vid-cp-hint',
+            text: 'Configura el minuto/segundo y la pregunta interactiva debajo del video',
+          },
+          {
+            kind: 'button',
+            id: 'vid-cp-cancel',
+            label: 'Cerrar formulario',
+            onClick: () => this.showCreator.set(false),
+          },
+        ],
+      };
+    }
+
+    return null;
   });
 
   constructor() {

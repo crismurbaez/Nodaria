@@ -97,6 +97,8 @@ Puedes elegir entre las seis herramientas de la barra del visor, ordenadas prime
 5. **`Seleccionar`:** dibuja un recuadro arrastrando el mouse para seleccionar varias anotaciones, dibujos o resaltados a la vez.
 6. **`Mover`:** desplaza el documento con la mano.
 
+> **Barra fija contextual propia en cada sección (sin mover la pantalla):** cada sección (PDF, Mapa de conceptos y Video) cuenta con su propio espacio fijo (`42 px`) justo debajo de su barra de herramientas que **cambia automáticamente según la acción o el objeto activo en ese sector** (en el PDF: herramientas de `Dibujar`/`Goma`, opciones de `Nota`/`Texto libre`, o edición directa de cualquier resaltado, subrayado, nota, texto libre, dibujo/figura o selección múltiple; en el Mapa de conceptos: modo conexión, `Mover mapa`, concepto, varios conceptos o conexión; en el Video: nota, texto libre, selección múltiple o creación activa), sin desplazar nunca el contenido de la página.
+
 > **Avisos flotantes sin mover la pantalla:** todos los avisos informativos (como confirmaciones de deshacer o guardado) aparecen en una **ventana flotante** con los colores de Nodaria acompañados por la mascota y se cierran solos tras unos segundos (se pausan si apoyas el mouse encima). Los avisos importantes —como errores o reparación de archivo— permanecen visibles hasta que los cierres o realices la acción sugerida.
 
 Al seleccionar texto o dibujar una caja aparecerá una **barra flotante** con:
