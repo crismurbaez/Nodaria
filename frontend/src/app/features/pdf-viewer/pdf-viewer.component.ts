@@ -27,6 +27,7 @@ import {
   AnnotationType,
   NoteFormatConfig,
   PdfAnnotationRect,
+  PdfDrawingData,
   TextAnnotation,
 } from '../../core/models/annotation.model';
 import { LessonBlock, PdfDocumentContent } from '../../core/models/block.model';
@@ -1220,7 +1221,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 }
 
                 <!-- Unimported external marks (only if auto-import is disabled and not deleted) -->
-                @for (ext of externalAnnotationsForPage(slot.pageNumber); track ext.externalId) {
+                @for (ext of externalNonDrawingAnnotationsForPage(slot.pageNumber); track ext.externalId) {
                   @for (rect of ext.rectsJson; track $index) {
                     <div
                       class="pdf-ann-rect is-external"
@@ -1234,6 +1235,276 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       [style.--ann-color]="ext.colorHex"
                       [style.--underline-color]="resolveUnderlineColor(ext.colorHex)"
                     ></div>
+                  }
+                }
+
+                <!-- Imported & External Vector Drawings and Geometric Shapes (Ink, Circle, Square, Line, PolyLine, Polygon, Stamp) -->
+                @if (
+                  drawingAnnotationsForPage(slot.pageNumber).length > 0 ||
+                  externalDrawingsForPage(slot.pageNumber).length > 0
+                ) {
+                  <!-- Pixel-faithful /AP appearance vector layer (0..1000 normalized coords + non-scaling-stroke) -->
+                  <svg
+                    class="pdf-drawing-svg"
+                    viewBox="0 0 1000 1000"
+                    preserveAspectRatio="none"
+                  >
+                    @for (ext of externalDrawingsForPage(slot.pageNumber); track ext.externalId) {
+                      @if (ext.drawingData; as d) {
+                        @if (d.vectorOps && d.vectorOps.length > 0) {
+                          <g class="pdf-drawing-group is-external-drawing">
+                            @for (op of d.vectorOps; track $index) {
+                              <path
+                                [attr.d]="op.d"
+                                [attr.fill]="op.fill || 'none'"
+                                [attr.fill-rule]="op.fillRule || null"
+                                [attr.stroke]="op.stroke || 'none'"
+                                [attr.stroke-width]="op.stroke ? getDrawingStrokePxFromNorm(op.strokeWidthNorm ?? d.strokeWidthNorm, slot.width) : null"
+                                [attr.opacity]="op.opacity ?? d.opacity ?? 1"
+                                [attr.stroke-dasharray]="op.dashed ? '6 4' : null"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                vector-effect="non-scaling-stroke"
+                              />
+                            }
+                          </g>
+                        }
+                      }
+                    }
+
+                    @for (ann of drawingAnnotationsForPage(slot.pageNumber); track ann.id) {
+                      @if (ann.noteFormatJson?.drawing; as d) {
+                        @if (d.vectorOps && d.vectorOps.length > 0) {
+                          <g
+                            class="pdf-drawing-group"
+                            [attr.data-ann-id]="ann.id"
+                            [attr.transform]="getDrawingTranslateTransform(d)"
+                          >
+                            @for (op of d.vectorOps; track $index) {
+                              <path
+                                [attr.d]="op.d"
+                                [attr.fill]="op.fill ? (d.colorOverridden ? ann.colorHex : op.fill) : 'none'"
+                                [attr.fill-rule]="op.fillRule || null"
+                                [attr.stroke]="op.stroke ? (d.colorOverridden ? ann.colorHex : op.stroke) : 'none'"
+                                [attr.stroke-width]="op.stroke ? getDrawingStrokePxFromNorm(op.strokeWidthNorm ?? d.strokeWidthNorm, slot.width) : null"
+                                [attr.opacity]="op.opacity ?? d.opacity ?? 1"
+                                [attr.stroke-dasharray]="op.dashed ? '6 4' : null"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                vector-effect="non-scaling-stroke"
+                              />
+                            }
+                          </g>
+                        } @else if (d.rasterDataUrl && ann.rectsJson?.[0]) {
+                          @let rBox = ann.rectsJson![0];
+                          <g class="pdf-drawing-group" [attr.data-ann-id]="ann.id">
+                            <image
+                              [attr.href]="d.rasterDataUrl"
+                              [attr.x]="rBox.x * 1000"
+                              [attr.y]="rBox.y * 1000"
+                              [attr.width]="rBox.width * 1000"
+                              [attr.height]="rBox.height * 1000"
+                              preserveAspectRatio="none"
+                            />
+                          </g>
+                        }
+                      }
+                    }
+                  </svg>
+
+                  <!-- Primitive fallback layer for drawings without /AP appearance stream or raster fallback -->
+                  <svg
+                    class="pdf-drawing-svg"
+                    [attr.viewBox]="'0 0 ' + slot.width + ' ' + slot.height"
+                  >
+                    @for (ext of externalDrawingsForPage(slot.pageNumber); track ext.externalId) {
+                      @if (ext.drawingData; as d) {
+                        @if ((!d.vectorOps || d.vectorOps.length === 0) && !d.rasterDataUrl) {
+                        @let box = ext.rectsJson[0];
+                        @let sw = getDrawingStrokePx(d, slot.width);
+                        <g class="pdf-drawing-group is-external-drawing" [attr.opacity]="d.opacity ?? 1">
+                          @if (d.shapeType === 'ink') {
+                            <path
+                              [attr.d]="buildDrawingSvgPath(d, slot.width, slot.height)"
+                              fill="none"
+                              [attr.stroke]="ext.colorHex"
+                              [attr.stroke-width]="sw"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                          } @else if (d.shapeType === 'circle' && box) {
+                            <ellipse
+                              [attr.cx]="(box.x + box.width / 2) * slot.width"
+                              [attr.cy]="(box.y + box.height / 2) * slot.height"
+                              [attr.rx]="Math.max(2, (box.width * slot.width) / 2 - sw / 2)"
+                              [attr.ry]="Math.max(2, (box.height * slot.height) / 2 - sw / 2)"
+                              [attr.fill]="d.fillColorHex || 'none'"
+                              [attr.fill-opacity]="d.fillColorHex ? 0.22 : null"
+                              [attr.stroke]="ext.colorHex"
+                              [attr.stroke-width]="sw"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                          } @else if (d.shapeType === 'square' && box) {
+                            <rect
+                              [attr.x]="box.x * slot.width + sw / 2"
+                              [attr.y]="box.y * slot.height + sw / 2"
+                              [attr.width]="Math.max(2, box.width * slot.width - sw)"
+                              [attr.height]="Math.max(2, box.height * slot.height - sw)"
+                              [attr.fill]="d.fillColorHex || 'none'"
+                              [attr.fill-opacity]="d.fillColorHex ? 0.22 : null"
+                              [attr.stroke]="ext.colorHex"
+                              [attr.stroke-width]="sw"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                          } @else if (d.shapeType === 'polygon') {
+                            <polygon
+                              [attr.points]="buildDrawingSvgPoints(d, slot.width, slot.height)"
+                              [attr.fill]="d.fillColorHex || 'none'"
+                              [attr.fill-opacity]="d.fillColorHex ? 0.22 : null"
+                              [attr.stroke]="ext.colorHex"
+                              [attr.stroke-width]="sw"
+                              stroke-linejoin="round"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                          } @else {
+                            <polyline
+                              [attr.points]="buildDrawingSvgPoints(d, slot.width, slot.height)"
+                              fill="none"
+                              [attr.stroke]="ext.colorHex"
+                              [attr.stroke-width]="sw"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                            @if (buildDrawingArrowPath(d, slot.width, slot.height); as arrowD) {
+                              <path
+                                [attr.d]="arrowD"
+                                fill="none"
+                                [attr.stroke]="ext.colorHex"
+                                [attr.stroke-width]="sw"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            }
+                          }
+                        </g>
+                        }
+                      }
+                    }
+
+                    @for (ann of drawingAnnotationsForPage(slot.pageNumber); track ann.id) {
+                      @if (ann.noteFormatJson?.drawing; as d) {
+                        @if ((!d.vectorOps || d.vectorOps.length === 0) && !d.rasterDataUrl) {
+                        @let box = ann.rectsJson?.[0];
+                        @let sw = getDrawingStrokePx(d, slot.width);
+                        <g
+                          class="pdf-drawing-group"
+                          [attr.data-ann-id]="ann.id"
+                          [attr.opacity]="d.opacity ?? 1"
+                        >
+                          @if (d.shapeType === 'ink') {
+                            <path
+                              [attr.d]="buildDrawingSvgPath(d, slot.width, slot.height)"
+                              fill="none"
+                              [attr.stroke]="ann.colorHex"
+                              [attr.stroke-width]="sw"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                          } @else if (d.shapeType === 'circle' && box) {
+                            <ellipse
+                              [attr.cx]="(box.x + box.width / 2) * slot.width"
+                              [attr.cy]="(box.y + box.height / 2) * slot.height"
+                              [attr.rx]="Math.max(2, (box.width * slot.width) / 2 - sw / 2)"
+                              [attr.ry]="Math.max(2, (box.height * slot.height) / 2 - sw / 2)"
+                              [attr.fill]="d.fillColorHex || 'none'"
+                              [attr.fill-opacity]="d.fillColorHex ? 0.22 : null"
+                              [attr.stroke]="ann.colorHex"
+                              [attr.stroke-width]="sw"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                          } @else if (d.shapeType === 'square' && box) {
+                            <rect
+                              [attr.x]="box.x * slot.width + sw / 2"
+                              [attr.y]="box.y * slot.height + sw / 2"
+                              [attr.width]="Math.max(2, box.width * slot.width - sw)"
+                              [attr.height]="Math.max(2, box.height * slot.height - sw)"
+                              [attr.fill]="d.fillColorHex || 'none'"
+                              [attr.fill-opacity]="d.fillColorHex ? 0.22 : null"
+                              [attr.stroke]="ann.colorHex"
+                              [attr.stroke-width]="sw"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                          } @else if (d.shapeType === 'polygon') {
+                            <polygon
+                              [attr.points]="buildDrawingSvgPoints(d, slot.width, slot.height)"
+                              [attr.fill]="d.fillColorHex || 'none'"
+                              [attr.fill-opacity]="d.fillColorHex ? 0.22 : null"
+                              [attr.stroke]="ann.colorHex"
+                              [attr.stroke-width]="sw"
+                              stroke-linejoin="round"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                          } @else {
+                            <polyline
+                              [attr.points]="buildDrawingSvgPoints(d, slot.width, slot.height)"
+                              fill="none"
+                              [attr.stroke]="ann.colorHex"
+                              [attr.stroke-width]="sw"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              [attr.stroke-dasharray]="d.dashed ? '6 4' : null"
+                            />
+                            @if (buildDrawingArrowPath(d, slot.width, slot.height); as arrowD) {
+                              <path
+                                [attr.d]="arrowD"
+                                fill="none"
+                                [attr.stroke]="ann.colorHex"
+                                [attr.stroke-width]="sw"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            }
+                          }
+                        </g>
+                        }
+                      }
+                    }
+                  </svg>
+
+                  <!-- Selection & drag-move frame for selected/related drawings (never blocks text selection at rest!) -->
+                  @for (ann of drawingAnnotationsForPage(slot.pageNumber); track ann.id) {
+                    @if (
+                      (selectedAnnotationId() === ann.id ||
+                        selectedTrayIds().has(ann.id) ||
+                        isAnnotationRelated(ann.id)) &&
+                      ann.rectsJson?.[0]
+                    ) {
+                      @let box = ann.rectsJson![0];
+                      <div
+                        class="pdf-drawing-select-frame no-print"
+                        [attr.data-ann-id]="ann.id"
+                        [class.is-selected]="selectedAnnotationId() === ann.id || selectedTrayIds().has(ann.id)"
+                        [class.is-related]="isAnnotationRelated(ann.id)"
+                        [style.left.%]="box.x * 100"
+                        [style.top.%]="box.y * 100"
+                        [style.width.%]="box.width * 100"
+                        [style.height.%]="box.height * 100"
+                      >
+                        <button
+                          type="button"
+                          class="pdf-drawing-move-pill"
+                          title="Arrastra para mover este dibujo o figura"
+                          (mousedown)="startDraggingBoxAnnotation($event, ann, slot.pageNumber)"
+                          (click)="$event.stopPropagation()"
+                          (contextmenu)="onStageContextMenu($event, slot.pageNumber)"
+                        >
+                          ⋮⋮ {{ formatAnnotationKind(ann) }}
+                        </button>
+                      </div>
+                    }
                   }
                 }
 
@@ -2900,6 +3171,100 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       </div>
                     }
 
+                    @if (ann.noteFormatJson?.kind === 'drawing' && ann.noteFormatJson?.drawing; as drawPreview) {
+                      <div class="ann-drawing-preview-row">
+                        @if (drawPreview.vectorOps && drawPreview.vectorOps.length > 0) {
+                          <svg
+                            class="ann-drawing-thumb"
+                            [attr.viewBox]="buildDrawingThumbViewBox(ann)"
+                            preserveAspectRatio="xMidYMid meet"
+                            aria-hidden="true"
+                          >
+                            <g [attr.transform]="getDrawingTranslateTransform(drawPreview)">
+                              @for (op of drawPreview.vectorOps; track $index) {
+                                <path
+                                  [attr.d]="op.d"
+                                  [attr.fill]="op.fill ? (drawPreview.colorOverridden ? ann.colorHex : op.fill) : 'none'"
+                                  [attr.fill-rule]="op.fillRule || null"
+                                  [attr.stroke]="op.stroke ? (drawPreview.colorOverridden ? ann.colorHex : op.stroke) : 'none'"
+                                  [attr.stroke-width]="op.stroke ? 2 : null"
+                                  vector-effect="non-scaling-stroke"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                />
+                              }
+                            </g>
+                          </svg>
+                        } @else if (drawPreview.rasterDataUrl) {
+                          <img
+                            class="ann-drawing-thumb"
+                            [src]="drawPreview.rasterDataUrl"
+                            alt=""
+                            style="object-fit: contain;"
+                          />
+                        } @else {
+                          <svg class="ann-drawing-thumb" viewBox="0 0 68 34" aria-hidden="true">
+                            @if (drawPreview.shapeType === 'ink') {
+                              <path
+                                [attr.d]="buildDrawingThumbPath(ann)"
+                                fill="none"
+                                [attr.stroke]="ann.colorHex"
+                                stroke-width="2.4"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            } @else if (drawPreview.shapeType === 'circle') {
+                              <ellipse
+                                cx="34"
+                                cy="17"
+                                rx="26"
+                                ry="12"
+                                [attr.fill]="drawPreview.fillColorHex || 'none'"
+                                [attr.fill-opacity]="drawPreview.fillColorHex ? 0.25 : null"
+                                [attr.stroke]="ann.colorHex"
+                                stroke-width="2.4"
+                              />
+                            } @else if (drawPreview.shapeType === 'square') {
+                              <rect
+                                x="8"
+                                y="5"
+                                width="52"
+                                height="24"
+                                rx="2"
+                                [attr.fill]="drawPreview.fillColorHex || 'none'"
+                                [attr.fill-opacity]="drawPreview.fillColorHex ? 0.25 : null"
+                                [attr.stroke]="ann.colorHex"
+                                stroke-width="2.4"
+                              />
+                            } @else if (drawPreview.shapeType === 'polygon') {
+                              <polygon
+                                [attr.points]="buildDrawingThumbPoints(ann)"
+                                [attr.fill]="drawPreview.fillColorHex || 'none'"
+                                [attr.fill-opacity]="drawPreview.fillColorHex ? 0.25 : null"
+                                [attr.stroke]="ann.colorHex"
+                                stroke-width="2.4"
+                                stroke-linejoin="round"
+                              />
+                            } @else {
+                              <polyline
+                                [attr.points]="buildDrawingThumbPoints(ann)"
+                                fill="none"
+                                [attr.stroke]="ann.colorHex"
+                                stroke-width="2.4"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            }
+                          </svg>
+                        }
+                        @if (!ann.selectedText && !ann.noteText) {
+                          <span class="ann-drawing-caption">
+                            {{ formatAnnotationKind(ann) }} · pág. {{ ann.pageNumber }}
+                          </span>
+                        }
+                      </div>
+                    }
+
                     @if (ann.selectedText) {
                       <blockquote class="ann-quote" [class.clean-quote]="!showTrayMetadata()">
                         {{ ann.selectedText }}
@@ -3400,7 +3765,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
 
     if (mode === 'type') {
-      const highlightCount = scoped.filter((a) => a.annotationType === 'highlight').length;
+      const highlightCount = scoped.filter(
+        (a) => a.annotationType === 'highlight' && a.noteFormatJson?.kind !== 'drawing',
+      ).length;
       const underlineCount = scoped.filter((a) => a.annotationType === 'underline').length;
       const noteCount = scoped.filter(
         (a) => a.annotationType === 'note' && a.noteFormatJson?.kind !== 'free_text',
@@ -3408,6 +3775,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const freeTextCount = scoped.filter(
         (a) => a.annotationType === 'note' && a.noteFormatJson?.kind === 'free_text',
       ).length;
+      const drawingCount = scoped.filter((a) => a.noteFormatJson?.kind === 'drawing').length;
       const entries: GroupIndexEntry[] = [
         { key: '__all__', label: 'Todos los tipos', count: scoped.length, isCustom: false },
       ];
@@ -3422,6 +3790,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       }
       if (freeTextCount > 0) {
         entries.push({ key: 'type:free_text', label: 'Texto libre', count: freeTextCount, isCustom: false });
+      }
+      if (drawingCount > 0) {
+        entries.push({ key: 'type:drawing', label: 'Dibujos y figuras', count: drawingCount, isCustom: false });
       }
       return entries;
     }
@@ -3475,7 +3846,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return scoped.filter((a) => this.normalizeColorGroupKey(a.colorHex).key === filter);
     }
     if (mode === 'type') {
-      if (filter === 'type:highlight') return scoped.filter((a) => a.annotationType === 'highlight');
+      if (filter === 'type:highlight') {
+        return scoped.filter(
+          (a) => a.annotationType === 'highlight' && a.noteFormatJson?.kind !== 'drawing',
+        );
+      }
       if (filter === 'type:underline') return scoped.filter((a) => a.annotationType === 'underline');
       if (filter === 'type:free_text') {
         return scoped.filter(
@@ -3486,6 +3861,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         return scoped.filter(
           (a) => a.annotationType === 'note' && a.noteFormatJson?.kind !== 'free_text',
         );
+      }
+      if (filter === 'type:drawing') {
+        return scoped.filter((a) => a.noteFormatJson?.kind === 'drawing');
       }
       return scoped;
     }
@@ -3599,6 +3977,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     startClientX: number;
     startClientY: number;
     origRects: PdfAnnotationRect[];
+    origDrawing?: PdfDrawingData | null;
     moved: boolean;
   } | null = null;
   private freeTextResizeState: {
@@ -4171,17 +4550,55 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const dxNorm = dxPx / stageRect.width;
       const dyNorm = dyPx / stageRect.height;
 
+      // Clamp delta against bounding box so strokes & box stay aligned inside page bounds
+      const refRect = drag.origRects[0];
+      const clampedDx = Math.min(1 - refRect.width - refRect.x, Math.max(-refRect.x, dxNorm));
+      const clampedDy = Math.min(1 - refRect.height - refRect.y, Math.max(-refRect.y, dyNorm));
+
       const movedRects: PdfAnnotationRect[] = drag.origRects.map((r) => ({
-        x: Number(this.clamp01(Math.min(1 - r.width, Math.max(0, r.x + dxNorm))).toFixed(4)),
-        y: Number(this.clamp01(Math.min(1 - r.height, Math.max(0, r.y + dyNorm))).toFixed(4)),
+        x: Number(this.clamp01(Math.min(1 - r.width, Math.max(0, r.x + clampedDx))).toFixed(4)),
+        y: Number(this.clamp01(Math.min(1 - r.height, Math.max(0, r.y + clampedDy))).toFixed(4)),
         width: r.width,
         height: r.height,
       }));
 
+      const movedDrawing: PdfDrawingData | null | undefined = drag.origDrawing
+        ? {
+            ...drag.origDrawing,
+            offsetX: Number(((drag.origDrawing.offsetX ?? 0) + clampedDx).toFixed(4)),
+            offsetY: Number(((drag.origDrawing.offsetY ?? 0) + clampedDy).toFixed(4)),
+            ...(drag.origDrawing.strokes
+              ? {
+                  strokes: drag.origDrawing.strokes.map((stroke) =>
+                    stroke.map(
+                      ([px, py]) =>
+                        [
+                          Number(this.clamp01(px + clampedDx).toFixed(4)),
+                          Number(this.clamp01(py + clampedDy).toFixed(4)),
+                        ] as [number, number],
+                    ),
+                  ),
+                }
+              : {}),
+          }
+        : undefined;
+
       this.annotations.set(
-        this.annotations().map((item) =>
-          item.id === drag.ann.id ? { ...item, rectsJson: movedRects } : item,
-        ),
+        this.annotations().map((item) => {
+          if (item.id !== drag.ann.id) return item;
+          if (movedDrawing) {
+            return {
+              ...item,
+              rectsJson: movedRects,
+              noteFormatJson: {
+                ...(item.noteFormatJson ?? {}),
+                kind: 'drawing',
+                drawing: movedDrawing,
+              },
+            };
+          }
+          return { ...item, rectsJson: movedRects };
+        }),
       );
     }
   }
@@ -4383,6 +4800,9 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         .updateAnnotation(updatedLocal.id, {
           rectsJson: updatedLocal.rectsJson,
           externalUid: nextExternalUid ?? null,
+          ...(updatedLocal.noteFormatJson?.kind === 'drawing'
+            ? { noteFormatJson: updatedLocal.noteFormatJson }
+            : {}),
         })
         .subscribe({
           next: (saved) => {
@@ -4762,8 +5182,155 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   textMarkupAnnotationsForPage(pageNumber: number): TextAnnotation[] {
     return this.annotations().filter(
-      (ann) => ann.pageNumber === pageNumber && ann.annotationType !== 'note',
+      (ann) =>
+        ann.pageNumber === pageNumber &&
+        ann.annotationType !== 'note' &&
+        ann.noteFormatJson?.kind !== 'drawing',
     );
+  }
+
+  drawingAnnotationsForPage(pageNumber: number): TextAnnotation[] {
+    return this.annotations().filter(
+      (ann) =>
+        ann.pageNumber === pageNumber &&
+        ann.noteFormatJson?.kind === 'drawing' &&
+        Boolean(ann.noteFormatJson?.drawing),
+    );
+  }
+
+  externalDrawingsForPage(pageNumber: number): ExternalPdfAnnotation[] {
+    return this.externalAnnotationsForPage(pageNumber).filter((ext) => Boolean(ext.drawingData));
+  }
+
+  externalNonDrawingAnnotationsForPage(pageNumber: number): ExternalPdfAnnotation[] {
+    return this.externalAnnotationsForPage(pageNumber).filter((ext) => !ext.drawingData);
+  }
+
+  getDrawingStrokePx(drawing: PdfDrawingData, pageWidthPx: number): number {
+    return this.getDrawingStrokePxFromNorm(drawing.strokeWidthNorm, pageWidthPx);
+  }
+
+  getDrawingStrokePxFromNorm(strokeWidthNorm: number, pageWidthPx: number): number {
+    return Number(Math.max(1.5, Math.min(18, strokeWidthNorm * pageWidthPx)).toFixed(2));
+  }
+
+  getDrawingTranslateTransform(drawing: PdfDrawingData): string | null {
+    const dx = (drawing.offsetX ?? 0) * 1000;
+    const dy = (drawing.offsetY ?? 0) * 1000;
+    if (Math.abs(dx) < 0.05 && Math.abs(dy) < 0.05) return null;
+    return `translate(${dx.toFixed(1)} ${dy.toFixed(1)})`;
+  }
+
+  buildDrawingThumbViewBox(ann: TextAnnotation): string {
+    const box = ann.rectsJson?.[0];
+    if (!box) return '0 0 1000 1000';
+    const padX = Math.max(8, box.width * 1000 * 0.14);
+    const padY = Math.max(8, box.height * 1000 * 0.14);
+    const vx = Math.max(0, box.x * 1000 - padX);
+    const vy = Math.max(0, box.y * 1000 - padY);
+    const vw = Math.max(20, box.width * 1000 + padX * 2);
+    const vh = Math.max(20, box.height * 1000 + padY * 2);
+    return `${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`;
+  }
+
+  buildDrawingSvgPath(drawing: PdfDrawingData, pageW: number, pageH: number): string {
+    const strokes = drawing.strokes ?? [];
+    const segments: string[] = [];
+    for (const stroke of strokes) {
+      if (stroke.length < 2) continue;
+      const parts = stroke.map(
+        ([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${(x * pageW).toFixed(1)} ${(y * pageH).toFixed(1)}`,
+      );
+      segments.push(parts.join(' '));
+    }
+    return segments.join(' ');
+  }
+
+  buildDrawingSvgPoints(drawing: PdfDrawingData, pageW: number, pageH: number): string {
+    const pts = drawing.strokes?.[0] ?? [];
+    return pts.map(([x, y]) => `${(x * pageW).toFixed(1)},${(y * pageH).toFixed(1)}`).join(' ');
+  }
+
+  buildDrawingArrowPath(drawing: PdfDrawingData, pageW: number, pageH: number): string | null {
+    const endings = drawing.lineEndings;
+    const pts = drawing.strokes?.[0];
+    if (!endings || !pts || pts.length < 2) return null;
+
+    const arrowSize = Math.max(8, Math.min(18, this.getDrawingStrokePx(drawing, pageW) * 3.8));
+    const paths: string[] = [];
+
+    const addHead = (tipX: number, tipY: number, fromX: number, fromY: number, style: string) => {
+      if (!/Arrow/i.test(style)) return;
+      const angle = Math.atan2(tipY - fromY, tipX - fromX);
+      const spread = Math.PI / 6.5;
+      const lx = tipX - arrowSize * Math.cos(angle - spread);
+      const ly = tipY - arrowSize * Math.sin(angle - spread);
+      const rx = tipX - arrowSize * Math.cos(angle + spread);
+      const ry = tipY - arrowSize * Math.sin(angle + spread);
+      paths.push(
+        `M${lx.toFixed(1)} ${ly.toFixed(1)} L${tipX.toFixed(1)} ${tipY.toFixed(1)} L${rx.toFixed(1)} ${ry.toFixed(1)}`,
+      );
+    };
+
+    const p0 = pts[0];
+    const p1 = pts[1];
+    addHead(p0[0] * pageW, p0[1] * pageH, p1[0] * pageW, p1[1] * pageH, endings[0] || '');
+
+    const pLast = pts[pts.length - 1];
+    const pPrev = pts[pts.length - 2];
+    addHead(
+      pLast[0] * pageW,
+      pLast[1] * pageH,
+      pPrev[0] * pageW,
+      pPrev[1] * pageH,
+      endings[1] || '',
+    );
+
+    return paths.length > 0 ? paths.join(' ') : null;
+  }
+
+  buildDrawingThumbPath(ann: TextAnnotation): string {
+    const drawing = ann.noteFormatJson?.drawing;
+    const strokes = drawing?.strokes ?? [];
+    if (strokes.length === 0) return '';
+    const box = ann.rectsJson?.[0];
+    const minX = box ? box.x : 0;
+    const minY = box ? box.y : 0;
+    const w = Math.max(0.005, box ? box.width : 1);
+    const h = Math.max(0.005, box ? box.height : 1);
+    const padX = 6;
+    const padY = 4;
+    const innerW = 68 - padX * 2;
+    const innerH = 34 - padY * 2;
+
+    const segments: string[] = [];
+    for (const stroke of strokes) {
+      if (stroke.length < 2) continue;
+      const parts = stroke.map(([x, y], idx) => {
+        const tx = padX + this.clamp01((x - minX) / w) * innerW;
+        const ty = padY + this.clamp01((y - minY) / h) * innerH;
+        return `${idx === 0 ? 'M' : 'L'}${tx.toFixed(1)} ${ty.toFixed(1)}`;
+      });
+      segments.push(parts.join(' '));
+    }
+    return segments.join(' ');
+  }
+
+  buildDrawingThumbPoints(ann: TextAnnotation): string {
+    const pts = ann.noteFormatJson?.drawing?.strokes?.[0] ?? [];
+    if (pts.length === 0) return '';
+    const box = ann.rectsJson?.[0];
+    const minX = box ? box.x : 0;
+    const minY = box ? box.y : 0;
+    const w = Math.max(0.005, box ? box.width : 1);
+    const h = Math.max(0.005, box ? box.height : 1);
+    return pts
+      .map(([x, y]) => {
+        const tx = 6 + this.clamp01((x - minX) / w) * 56;
+        const ty = 4 + this.clamp01((y - minY) / h) * 26;
+        return `${tx.toFixed(1)},${ty.toFixed(1)}`;
+      })
+      .join(' ');
   }
 
   noteAnnotationsForPage(pageNumber: number): TextAnnotation[] {
@@ -5021,6 +5588,19 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const origRects = (ann.rectsJson ?? []).map((r) => ({ ...r }));
     if (origRects.length === 0) return;
 
+    const origDrawing = ann.noteFormatJson?.drawing
+      ? {
+          ...ann.noteFormatJson.drawing,
+          ...(ann.noteFormatJson.drawing.strokes
+            ? {
+                strokes: ann.noteFormatJson.drawing.strokes.map((s) =>
+                  s.map(([x, y]) => [x, y] as [number, number]),
+                ),
+              }
+            : {}),
+        }
+      : null;
+
     this.draggingNoteId.set(ann.id);
     this.boxDragState = {
       ann,
@@ -5028,6 +5608,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       startClientX: event.clientX,
       startClientY: event.clientY,
       origRects,
+      origDrawing,
       moved: false,
     };
   }
@@ -5392,9 +5973,21 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.registerExternalDeletionIfNeeded(ann);
     }
     const nextExternalUid = ann.externalUid?.startsWith('pdfext:') ? null : ann.externalUid;
+    const nextFormat: NoteFormatConfig | undefined =
+      ann.noteFormatJson?.kind === 'drawing' && ann.noteFormatJson.drawing
+        ? {
+            ...ann.noteFormatJson,
+            drawing: { ...ann.noteFormatJson.drawing, colorOverridden: true },
+          }
+        : undefined;
 
     if (ann.id.startsWith('local-')) {
-      const updated: TextAnnotation = { ...ann, colorHex, externalUid: nextExternalUid };
+      const updated: TextAnnotation = {
+        ...ann,
+        colorHex,
+        externalUid: nextExternalUid,
+        ...(nextFormat ? { noteFormatJson: nextFormat } : {}),
+      };
       this.pushPdfUndo({ kind: 'update', before, label: 'cambio de color' });
       const nextList = this.annotations().map((item) => (item.id === updated.id ? updated : item));
       this.setAnnotationsAndBroadcast(nextList);
@@ -5403,7 +5996,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
 
     this.annotationApi
-      .updateAnnotation(ann.id, { colorHex, externalUid: nextExternalUid ?? null })
+      .updateAnnotation(ann.id, {
+        colorHex,
+        externalUid: nextExternalUid ?? null,
+        ...(nextFormat ? { noteFormatJson: nextFormat } : {}),
+      })
       .subscribe({
         next: (updated) => {
           this.pushPdfUndo({ kind: 'update', before, label: 'cambio de color' });
@@ -6648,6 +7245,16 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return 0;
     }
 
+    if (forceAll) {
+      // User explicitly asked to bring ALL annotations currently inside the PDF file:
+      // clear deletedExternalUids so previously dismissed marks present in the PDF can be re-imported!
+      if (this.deletedExternalUids().length > 0) {
+        this.deletedExternalUids.set([]);
+        this.saveCurrentViewPrefs();
+        this.persistBlockMetadata(this.totalPages(), this.currentPage());
+      }
+    }
+
     const runId = ++this.scanRunId;
     let foundTotal = 0;
 
@@ -6669,7 +7276,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           const page = await this.pdfDoc.getPage(pageNum);
           if (runId !== this.scanRunId) return foundTotal;
 
-          const extList = await this.interop.extractPageExternalAnnotations(page, pageNum);
+          const extList = await this.interop.extractPageExternalAnnotations(
+            page,
+            pageNum,
+            this.activeBlob,
+          );
           if (runId !== this.scanRunId) return foundTotal;
 
           // Reconcile any existing DB annotations on this page (fixes over-captured text & FreeText kind)
@@ -6680,21 +7291,28 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
             const candidates = this.interop.filterUnimportedExternal(
               extList,
               this.annotations(),
-              this.deletedExternalUids(),
+              forceAll ? [] : this.deletedExternalUids(),
             );
             if (candidates.length > 0) {
-              let nextList = [...this.annotations()];
+              const createdBatch: TextAnnotation[] = [];
               for (const ext of candidates) {
                 if (runId !== this.scanRunId) return foundTotal;
                 try {
                   const created = await this.persistExternalAnnotation(ext);
-                  nextList = this.mergeAnnotationIntoList(nextList, created);
+                  createdBatch.push(created);
                   foundTotal += 1;
                 } catch {
                   // Non-blocking
                 }
               }
-              this.setAnnotationsAndBroadcast(nextList);
+              if (createdBatch.length > 0) {
+                // Merge into LIVE annotations() so concurrent page renders / reconciles are NEVER overwritten!
+                let merged = [...this.annotations()];
+                for (const created of createdBatch) {
+                  merged = this.mergeAnnotationIntoList(merged, created);
+                }
+                this.setAnnotationsAndBroadcast(merged);
+              }
             }
           }
 
@@ -7553,6 +8171,17 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   formatAnnotationKind(ann: TextAnnotation): string {
+    if (ann.noteFormatJson?.kind === 'drawing' && ann.noteFormatJson.drawing) {
+      const shape = ann.noteFormatJson.drawing.shapeType;
+      if (shape === 'ink') return 'Dibujo';
+      if (shape === 'circle') return 'Óvalo / Círculo';
+      if (shape === 'square') return 'Rectángulo';
+      if (shape === 'line') return 'Línea';
+      if (shape === 'polyline') return 'Trazo poligonal';
+      if (shape === 'polygon') return 'Polígono';
+      if (shape === 'stamp') return 'Figura / Sello';
+      return 'Dibujo / Figura';
+    }
     if (ann.annotationType === 'highlight') return 'Resaltado';
     if (ann.annotationType === 'underline') return 'Subrayado';
     if (ann.noteFormatJson?.kind === 'free_text') return 'Texto libre';
@@ -9217,13 +9846,21 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     ext: ExternalPdfAnnotation,
   ): Promise<TextAnnotation> {
     const hasNoteText = Boolean(ext.noteText && ext.noteText.trim().length > 0);
-    const annotationType: AnnotationType =
-      ext.annotationType === 'note' && !hasNoteText ? 'highlight' : ext.annotationType;
-    const isFreeText = ext.isFreeText;
-    const isFreeNote = ext.subtype === 'Text' || ext.subtype === 'FreeText';
+    const isDrawing = Boolean(ext.drawingData);
+    const annotationType: AnnotationType = isDrawing
+      ? 'highlight'
+      : ext.annotationType === 'note' && !hasNoteText
+        ? 'highlight'
+        : ext.annotationType;
+    const isFreeText = !isDrawing && ext.isFreeText;
+    const isFreeNote = !isDrawing && (ext.subtype === 'Text' || ext.subtype === 'FreeText');
     const primary = ext.rectsJson[0];
-    const noteFormatJson: NoteFormatConfig | null =
-      annotationType === 'note'
+    const noteFormatJson: NoteFormatConfig | null = isDrawing
+      ? {
+          kind: 'drawing',
+          drawing: ext.drawingData ?? null,
+        }
+      : annotationType === 'note'
         ? {
             kind: isFreeText ? 'free_text' : 'note',
             isFreeNote,
@@ -9460,7 +10097,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
       const externalByPage = await Promise.all(
         pages.map((page, idx) =>
-          this.interop.extractPageExternalAnnotations(page, pageNumbers[idx]),
+          this.interop.extractPageExternalAnnotations(page, pageNumbers[idx], this.activeBlob),
         ),
       );
       if (token !== this.renderVersion) return;
@@ -9468,9 +10105,14 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const flatExternal = externalByPage.flat();
       this.rawExternalVisibleAnnotations.set(flatExternal);
 
-      // Reconcile previously imported DB annotations (upgrade FreeText -> free_text, fix Highlight misclassified as note, backfill missing selectedText!)
-      void this.reconcileExistingExternalAnnotations(flatExternal, pages, pageNumbers);
+      // Reconcile previously imported DB annotations (upgrade FreeText -> free_text, drawings -> vectorOps, fix Highlight misclassified as note, backfill missing selectedText!)
+      const reconcilePromise = this.reconcileExistingExternalAnnotations(
+        flatExternal,
+        pages,
+        pageNumbers,
+      );
 
+      let autoImportPromise: Promise<void> | null = null;
       if (this.pdfSettings.settings().autoImportExternal && flatExternal.length > 0) {
         const pagesToAutoImport = pageNumbers.filter((p) => !this.autoImportedPages.has(p));
         if (pagesToAutoImport.length > 0) {
@@ -9483,7 +10125,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
             this.deletedExternalUids(),
           );
           if (candidates.length > 0) {
-            void this.autoImportExternalList(candidates);
+            autoImportPromise = this.autoImportExternalList(candidates);
           }
         }
       }
@@ -9567,6 +10209,31 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           viewport,
         });
         await textLayer.render();
+
+        // Backfill pixel-exact transparent raster fallback for any drawings that lacked /AP vectorOps
+        void Promise.all([reconcilePromise, autoImportPromise ?? Promise.resolve()]).then(() => {
+          if (token === this.renderVersion) {
+            const pageAnns = this.annotations().filter((a) => a.pageNumber === pageNumber);
+            const pageDrawings = this.drawingAnnotationsForPage(pageNumber);
+            if (flatExternal.some((e) => Boolean(e.drawingData)) || pageDrawings.length > 0) {
+              console.info(`[Nodaria PDF render pág. ${pageNumber}]`, {
+                totalAnnsOnPage: pageAnns.length,
+                drawingsOnPage: pageDrawings.length,
+                deletedUidsForPage: this.deletedExternalUids().filter(
+                  (u) => u.includes(`:${pageNumber}:`),
+                ).length,
+                sampleDrawing: pageDrawings[0]?.noteFormatJson?.drawing?.vectorOps?.[0]
+                  ? {
+                      stroke: pageDrawings[0].noteFormatJson.drawing.vectorOps[0].stroke,
+                      fill: pageDrawings[0].noteFormatJson.drawing.vectorOps[0].fill,
+                      dPreview: pageDrawings[0].noteFormatJson.drawing.vectorOps[0].d.slice(0, 80),
+                    }
+                  : null,
+              });
+            }
+            void this.backfillDrawingRasterFallbacksForPage(page, pageNumber, canvas);
+          }
+        });
       }
 
       if (preservedScrollLeft > 0 && this.canvasScrollRef) {
@@ -9598,22 +10265,82 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
   }
 
+  private async backfillDrawingRasterFallbacksForPage(
+    page: import('pdfjs-dist/types/src/display/api').PDFPageProxy,
+    pageNumber: number,
+    cleanCanvas: HTMLCanvasElement,
+  ): Promise<void> {
+    const candidates = this.annotations().filter((ann) => {
+      if (ann.pageNumber !== pageNumber) return false;
+      if (ann.noteFormatJson?.kind !== 'drawing' || !ann.noteFormatJson.drawing) return false;
+      const d = ann.noteFormatJson.drawing;
+      if ((d.vectorOps && d.vectorOps.length > 0) || d.rasterDataUrl) return false;
+      if ((d.shapeType === 'circle' || d.shapeType === 'square') && !d.strokes?.length) {
+        return false;
+      }
+      return Boolean(ann.rectsJson?.[0]);
+    });
+
+    if (candidates.length === 0) return;
+
+    const rasterMap = await this.interop.extractDrawingRasterFallbacksFromPage(
+      page,
+      cleanCanvas,
+      candidates.map((ann) => ({ id: ann.id, rect: ann.rectsJson![0] })),
+    );
+    if (rasterMap.size === 0) return;
+
+    const updatedMap = new Map<string, TextAnnotation>();
+    for (const ann of candidates) {
+      const dataUrl = rasterMap.get(ann.id);
+      if (!dataUrl || !ann.noteFormatJson?.drawing) continue;
+      const nextFormat: NoteFormatConfig = {
+        ...ann.noteFormatJson,
+        kind: 'drawing',
+        drawing: {
+          ...ann.noteFormatJson.drawing,
+          rasterDataUrl: dataUrl,
+        },
+      };
+      if (ann.id.startsWith('local-')) {
+        updatedMap.set(ann.id, { ...ann, noteFormatJson: nextFormat });
+      } else {
+        try {
+          const saved = await firstValueFrom(
+            this.annotationApi.updateAnnotation(ann.id, { noteFormatJson: nextFormat }),
+          );
+          updatedMap.set(ann.id, saved);
+        } catch {
+          updatedMap.set(ann.id, { ...ann, noteFormatJson: nextFormat });
+        }
+      }
+    }
+
+    if (updatedMap.size > 0) {
+      const merged = this.annotations().map((a) => updatedMap.get(a.id) ?? a);
+      this.setAnnotationsAndBroadcast(merged);
+    }
+  }
+
   private async autoImportExternalList(
     candidates: ExternalPdfAnnotation[],
   ): Promise<void> {
-    let nextList = [...this.annotations()];
-    let count = 0;
+    const createdBatch: TextAnnotation[] = [];
     for (const ext of candidates) {
       try {
         const created = await this.persistExternalAnnotation(ext);
-        nextList = this.mergeAnnotationIntoList(nextList, created);
-        count += 1;
+        createdBatch.push(created);
       } catch {
         // Non-blocking auto-import
       }
     }
-    if (count > 0) {
-      this.setAnnotationsAndBroadcast(nextList);
+    if (createdBatch.length > 0) {
+      // Merge into LIVE annotations() so concurrent scans / reconciles are NEVER overwritten!
+      let merged = [...this.annotations()];
+      for (const created of createdBatch) {
+        merged = this.mergeAnnotationIntoList(merged, created);
+      }
+      this.setAnnotationsAndBroadcast(merged);
     }
   }
 
@@ -9656,9 +10383,31 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       let nextSelectedText = ann.selectedText;
       let nextNoteText = ann.noteText;
       let nextFormat: NoteFormatConfig | null | undefined = ann.noteFormatJson;
+      let nextRects = ann.rectsJson;
+      let nextColorHex = ann.colorHex;
       let changed = false;
 
       if (matchingExt) {
+        const isExistingDrawing = ann.noteFormatJson?.kind === 'drawing';
+        const hasSameExternalId =
+          Boolean(ann.externalUid) && ann.externalUid === matchingExt.externalUid;
+        if (
+          matchingExt.drawingData &&
+          ((hasSameExternalId && !isExistingDrawing) ||
+            (isExistingDrawing &&
+              !ann.noteFormatJson?.drawing?.vectorOps?.length &&
+              Boolean(matchingExt.drawingData.vectorOps?.length)))
+        ) {
+          nextType = 'highlight';
+          nextFormat = {
+            ...(ann.noteFormatJson ?? {}),
+            kind: 'drawing',
+            drawing: matchingExt.drawingData,
+          };
+          nextRects = matchingExt.rectsJson;
+          nextColorHex = matchingExt.colorHex;
+          changed = true;
+        }
         if (
           matchingExt.isFreeText &&
           ann.annotationType === 'note' &&
@@ -9712,6 +10461,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
       if (
         (nextType === 'highlight' || nextType === 'underline') &&
+        nextFormat?.kind !== 'drawing' &&
         !nextSelectedText &&
         ann.rectsJson &&
         ann.rectsJson.length > 0
@@ -9732,6 +10482,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         updates.push({
           ...ann,
           annotationType: nextType,
+          colorHex: nextColorHex,
+          rectsJson: nextRects,
           selectedText: nextSelectedText,
           noteText: nextNoteText,
           noteFormatJson: nextFormat ?? null,
@@ -9741,6 +10493,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           const saved = await firstValueFrom(
             this.annotationApi.updateAnnotation(ann.id, {
               annotationType: nextType,
+              colorHex: nextColorHex,
+              ...(nextRects ? { rectsJson: nextRects } : {}),
               selectedText: nextSelectedText,
               noteText: nextNoteText,
               noteFormatJson: nextFormat ?? null,
@@ -9961,6 +10715,28 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     dotColor?: string;
     sortRank: number;
   } {
+    if (ann.noteFormatJson?.kind === 'drawing' && ann.noteFormatJson.drawing) {
+      const col = this.normalizeColorGroupKey(ann.colorHex);
+      const shape = ann.noteFormatJson.drawing.shapeType;
+      const baseLabel =
+        shape === 'circle'
+          ? 'Óvalo'
+          : shape === 'square'
+            ? 'Rectángulo'
+            : shape === 'line'
+              ? 'Línea'
+              : shape === 'polygon'
+                ? 'Polígono'
+                : 'Dibujo';
+      const adj = shape === 'line' ? col.adjFem : col.adjMasc;
+      return {
+        key: `tc:drawing:${shape}:${col.key}`,
+        label: `${baseLabel} ${adj}`,
+        dotColor: ann.colorHex,
+        sortRank: 50,
+      };
+    }
+
     if (ann.annotationType === 'note' && ann.noteFormatJson?.kind === 'free_text') {
       const bg = ann.noteFormatJson?.bgColorHex;
       if (bg) {
@@ -10015,33 +10791,45 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     dotColor: string;
   } {
     const clean = (hex || '#FEF08A').replace('#', '').trim();
-    const r = parseInt(clean.slice(0, 2), 16) || 250;
-    const g = parseInt(clean.slice(2, 4), 16) || 240;
-    const b = parseInt(clean.slice(4, 6), 16) || 138;
+    const pr = parseInt(clean.slice(0, 2), 16);
+    const pg = parseInt(clean.slice(2, 4), 16);
+    const pb = parseInt(clean.slice(4, 6), 16);
+    const r = Number.isNaN(pr) ? 250 : pr;
+    const g = Number.isNaN(pg) ? 240 : pg;
+    const b = Number.isNaN(pb) ? 138 : pb;
 
     if (r >= 245 && g >= 242 && b >= 235) {
       return { key: 'color:white', label: 'Blanco', adjMasc: 'blanco', adjFem: 'blanca', dotColor: '#FFFCF5' };
+    }
+    if (Math.max(r, g, b) < 70) {
+      return { key: 'color:black', label: 'Negro', adjMasc: 'negro', adjFem: 'negra', dotColor: '#1F2937' };
+    }
+    if (Math.max(r, g, b) - Math.min(r, g, b) < 22 && Math.max(r, g, b) < 190) {
+      return { key: 'color:gray', label: 'Gris', adjMasc: 'gris', adjFem: 'gris', dotColor: '#6B7280' };
+    }
+    if (r < 110 && g > 170 && b > 170) {
+      return { key: 'color:cyan', label: 'Cian', adjMasc: 'cian', adjFem: 'cian', dotColor: '#06B6D4' };
     }
     if (r > 210 && g > 190 && b < 175) {
       return { key: 'color:yellow', label: 'Amarillo', adjMasc: 'amarillo', adjFem: 'amarilla', dotColor: '#FEF08A' };
     }
     if (g > r + 12 && g >= b) {
-      return { key: 'color:green', label: 'Verde', adjMasc: 'verde', adjFem: 'verde', dotColor: '#BBF7D0' };
+      return { key: 'color:green', label: 'Verde', adjMasc: 'verde', adjFem: 'verde', dotColor: '#22C55E' };
     }
     if (b > r + 20 && b >= g && r < 205) {
-      return { key: 'color:blue', label: 'Azul', adjMasc: 'azul', adjFem: 'azul', dotColor: '#BFDBFE' };
+      return { key: 'color:blue', label: 'Azul', adjMasc: 'azul', adjFem: 'azul', dotColor: '#3B82F6' };
     }
-    if (r > 210 && g > 140 && g <= 218 && b < 185 && r - g >= 20) {
-      return { key: 'color:orange', label: 'Naranja', adjMasc: 'naranja', adjFem: 'naranja', dotColor: '#FED7AA' };
+    if (r > 210 && g > 120 && g <= 218 && b < 185 && r - g >= 20) {
+      return { key: 'color:orange', label: 'Naranja', adjMasc: 'naranja', adjFem: 'naranja', dotColor: '#F97316' };
     }
-    if (b >= 220 && r >= 190 && r < b) {
-      return { key: 'color:violet', label: 'Violeta', adjMasc: 'violeta', adjFem: 'violeta', dotColor: '#DDD6FE' };
+    if (b >= 170 && r >= 120 && r < b) {
+      return { key: 'color:violet', label: 'Violeta', adjMasc: 'violeta', adjFem: 'violeta', dotColor: '#8B5CF6' };
     }
-    if (r > 210 && b > 195 && g < 220 && r >= b) {
-      return { key: 'color:pink', label: 'Rosa', adjMasc: 'rosa', adjFem: 'rosa', dotColor: '#FBCFE8' };
+    if (r > 200 && b > 160 && g < 220 && r >= b) {
+      return { key: 'color:pink', label: 'Rosa', adjMasc: 'rosa', adjFem: 'rosa', dotColor: '#EC4899' };
     }
     if (r > g + 30 && r > b + 30) {
-      return { key: 'color:red', label: 'Rojo', adjMasc: 'rojo', adjFem: 'roja', dotColor: '#FECACA' };
+      return { key: 'color:red', label: 'Rojo', adjMasc: 'rojo', adjFem: 'roja', dotColor: '#EF4444' };
     }
     return {
       key: `color:${hex.toUpperCase()}`,

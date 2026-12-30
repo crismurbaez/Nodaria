@@ -28,7 +28,7 @@ app.use(
     origin: env.corsOrigin,
   }),
 );
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 app.use('/api/health', healthRouter);
 app.use('/api/preferences', preferencesRouter);

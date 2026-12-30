@@ -148,10 +148,10 @@ Debajo del documento verás la sección **`Anotaciones y resaltados`** (puedes p
 
 Nodaria está pensada para trabajar en armonía con otros lectores de PDF que ya uses en tu equipo.
 
-### Traer anotaciones y resaltados hechos en otros lectores
-- Cuando abres un PDF que ya tiene resaltados, subrayados o comentarios hechos en otro programa, Nodaria los detecta automáticamente en cada página.
-- Si tienes activada la integración automática (activada por defecto), esas anotaciones se incorporan a tu lista sin duplicarse para que puedas editarlas o crear nodos conceptuales a partir de ellas.
-- Si deseas escanear todo el documento de una sola vez, pulsa **`Traer anotaciones del PDF`** en la barra del visor.
+### Traer anotaciones, resaltados, dibujos y figuras hechos en otros lectores
+- Cuando abres un PDF que ya tiene resaltados, subrayados, comentarios, **dibujos a mano alzada** (trazos/flechas) o **figuras geométricas** (óvalos, círculos, rectángulos, líneas, flechas y polígonos) creados en otro programa, Nodaria los detecta automáticamente en cada página y los muestra fielmente sobre el documento.
+- Si tienes activada la integración automática (activada por defecto), esas anotaciones, dibujos y figuras se incorporan a tu lista sin duplicarse para que puedas **seleccionarlos, moverlos, cambiar su color, agregarles una nota, crear conceptos en el mapa, agruparlos bajo *Dibujos y figuras* o eliminarlos**.
+- Si deseas escanear todo el documento de una sola vez, pulsa **`Traer anotaciones del PDF`** en el menú **`Más`** de la barra del visor.
 
 ### Guardar tus anotaciones en el PDF para verlas en otros lectores
 En la barra del visor verás uno de estos dos botones según tu navegador y tus ajustes:

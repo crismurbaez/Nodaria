@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import {
+  decodePDFRawStream,
   PDFArray,
   PDFDict,
   PDFDocument,
@@ -7,7 +8,9 @@ import {
   PDFName,
   PDFNull,
   PDFNumber,
+  PDFRawStream,
   PDFRef,
+  PDFStream,
   PDFString,
 } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -15,6 +18,9 @@ import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/displa
 import {
   AnnotationType,
   PdfAnnotationRect,
+  PdfDrawingData,
+  PdfDrawingShapeType,
+  PdfDrawingVectorOp,
   TextAnnotation,
 } from '../models/annotation.model';
 import { stripNoteFormatting } from '../utils/note-format.util';
@@ -33,6 +39,7 @@ export interface ExternalPdfAnnotation {
   subtype: string;
   isFromNodaria: boolean;
   isFreeText: boolean;
+  drawingData?: PdfDrawingData | null;
 }
 
 interface RawPdfJsAnnotation {
@@ -41,19 +48,44 @@ interface RawPdfJsAnnotation {
   rect?: number[];
   quadPoints?: number[] | Float32Array;
   color?: Uint8ClampedArray | number[] | null;
+  interiorColor?: Uint8ClampedArray | number[] | null;
+  opacity?: number;
+  borderStyle?: { width?: number; style?: number; dashArray?: number[] };
+  inkLists?: Array<Float32Array | number[]>;
+  lineCoordinates?: number[] | Float32Array;
+  lineEndings?: [string, string] | string[];
+  vertices?: Float32Array | number[] | null;
   contents?: string;
   contentsObj?: { str?: string };
   title?: string;
   titleObj?: { str?: string };
 }
 
+const DRAWING_SUBTYPE_MAP: Record<string, PdfDrawingShapeType> = {
+  Ink: 'ink',
+  Circle: 'circle',
+  Square: 'square',
+  Line: 'line',
+  PolyLine: 'polyline',
+  Polygon: 'polygon',
+  Stamp: 'stamp',
+  StrikeOut: 'line',
+};
+
 const SUPPORTED_EXTERNAL_SUBTYPES = new Set([
   'Highlight',
   'Underline',
   'Squiggly',
+  'StrikeOut',
   'Text',
   'FreeText',
+  'Ink',
+  'Circle',
   'Square',
+  'Line',
+  'PolyLine',
+  'Polygon',
+  'Stamp',
 ]);
 
 export interface PdfBookmarkItem {
@@ -87,6 +119,28 @@ export interface ExportPdfResult {
 
 @Injectable({ providedIn: 'root' })
 export class PdfAnnotationInteropService {
+  private cachedPdfLibBlob: Blob | null = null;
+  private cachedPdfLibPromise: Promise<PDFDocument | null> | null = null;
+
+  private getOrLoadPdfLibDoc(sourceBlob: Blob | null | undefined): Promise<PDFDocument | null> {
+    if (!sourceBlob) return Promise.resolve(null);
+    if (this.cachedPdfLibBlob === sourceBlob && this.cachedPdfLibPromise) {
+      return this.cachedPdfLibPromise;
+    }
+    this.cachedPdfLibBlob = sourceBlob;
+    this.cachedPdfLibPromise = sourceBlob
+      .arrayBuffer()
+      .then((buf) =>
+        PDFDocument.load(buf, {
+          ignoreEncryption: true,
+          throwOnInvalidObject: false,
+          updateMetadata: false,
+        }),
+      )
+      .catch(() => null);
+    return this.cachedPdfLibPromise;
+  }
+
   getDocumentFingerprint(pdfDoc: PDFDocumentProxy): string | undefined {
     const fps = (pdfDoc as unknown as { fingerprints?: Array<string | null> }).fingerprints;
     const first = fps?.find((fp): fp is string => typeof fp === 'string' && fp.length > 0);
@@ -94,13 +148,15 @@ export class PdfAnnotationInteropService {
   }
 
   /**
-   * Reads standard ISO 32000 annotations embedded inside a PDF page (from Adobe Acrobat,
-   * Edge, Chrome, Preview, Foxit, Okular, or previously exported by Nodaria) and converts
-   * them to Nodaria's normalized 0..1 format.
+   * Reads standard ISO 32000 annotations embedded inside a PDF page (from external PDF readers
+   * or previously exported by Nodaria) and converts them to Nodaria's normalized 0..1 format.
+   * When `sourceBlob` is supplied and the page contains drawings/shapes, also inspects raw
+   * /AP appearance streams & indirect /InkList arrays via pdf-lib for pixel-faithful vector curves.
    */
   async extractPageExternalAnnotations(
     page: PDFPageProxy,
     pageNumber: number,
+    sourceBlob?: Blob | null,
   ): Promise<ExternalPdfAnnotation[]> {
     const rawAnnotations = (await page.getAnnotations({
       intent: 'display',
@@ -115,6 +171,16 @@ export class PdfAnnotationInteropService {
       return [];
     }
 
+    // Lazily inspect pdf-lib /AP appearance streams + indirect /InkList ONLY when page has drawings/shapes
+    const hasAnyDrawing = rawAnnotations.some((r) => Boolean(DRAWING_SUBTYPE_MAP[r.subtype ?? '']));
+    const pdfLibDrawings =
+      hasAnyDrawing && sourceBlob
+        ? await this.extractPdfLibPageDrawings(sourceBlob, pageNumber, viewport)
+        : [];
+    const usedPdfLibIndices = new Set<number>();
+
+    const diagItems: Array<Record<string, unknown>> = [];
+
     // Extract normalized text boxes once per page so external highlights get their exact selectedText
     const pageTextItems = await this.extractPageNormalizedTextItems(page, viewport);
 
@@ -124,6 +190,9 @@ export class PdfAnnotationInteropService {
       const raw = rawAnnotations[idx];
       const subtype = raw.subtype ?? '';
       if (!SUPPORTED_EXTERNAL_SUBTYPES.has(subtype)) {
+        if (subtype && subtype !== 'Link' && subtype !== 'Popup' && subtype !== 'Widget') {
+          diagItems.push({ id: raw.id, subtype, status: 'unsupported_subtype', rect: raw.rect });
+        }
         continue;
       }
 
@@ -135,17 +204,99 @@ export class PdfAnnotationInteropService {
         continue;
       }
 
+      const drawingShapeType = DRAWING_SUBTYPE_MAP[subtype] ?? null;
       const rects = this.extractNormalizedRects(raw, viewport);
-      if (rects.length === 0) {
+
+      const rawContents = this.extractContents(raw);
+      let drawingData = drawingShapeType
+        ? this.extractDrawingData(raw, drawingShapeType, viewport)
+        : null;
+
+      let resolvedColorOverride: string | null = null;
+      let refinedRects = rects;
+
+      if (drawingShapeType && pdfLibDrawings.length > 0) {
+        const matchIdx = this.findMatchingPdfLibDrawingIndex(
+          pdfLibDrawings,
+          usedPdfLibIndices,
+          drawingShapeType,
+          rects[0] ?? { x: 0, y: 0, width: 0, height: 0 },
+          raw.id,
+        );
+        if (matchIdx >= 0) {
+          usedPdfLibIndices.add(matchIdx);
+          const pl = pdfLibDrawings[matchIdx];
+          if (pl.vectorOps.length > 0) {
+            drawingData = {
+              ...(drawingData ?? {
+                shapeType: drawingShapeType,
+                strokeWidthNorm: pl.strokeWidthNorm,
+              }),
+              vectorOps: pl.vectorOps,
+              ...(pl.strokes.length > 0 ? { strokes: pl.strokes } : {}),
+            };
+          } else if (pl.strokes.length > 0 && (!drawingData?.strokes || drawingData.strokes.length === 0)) {
+            drawingData = {
+              ...(drawingData ?? {
+                shapeType: drawingShapeType,
+                strokeWidthNorm: pl.strokeWidthNorm,
+              }),
+              strokes: pl.strokes,
+            };
+          }
+          if (pl.primaryColorHex) {
+            resolvedColorOverride = pl.primaryColorHex;
+          }
+          if (pl.rect) {
+            refinedRects = [pl.rect];
+          }
+        }
+      }
+
+      // Refine bounding box from extracted strokes when we don't have /AP vectorOps or when raw.rect was missing
+      const finalRects =
+        (refinedRects.length === 0 || !drawingData?.vectorOps?.length) &&
+        drawingData?.strokes &&
+        drawingData.strokes.length > 0
+          ? this.ensureDrawingBoundingRect(refinedRects, drawingData.strokes)
+          : refinedRects;
+
+      if (finalRects.length === 0) {
+        if (drawingShapeType) {
+          diagItems.push({ id: raw.id, subtype, status: 'empty_rect', rawRect: raw.rect });
+        }
         continue;
       }
 
-      const rawContents = this.extractContents(raw);
+      // Skip full-page background Stamp annotations (> 98% width & > 98% height)
+      if (
+        drawingShapeType === 'stamp' &&
+        finalRects[0].width > 0.98 &&
+        finalRects[0].height > 0.98
+      ) {
+        diagItems.push({ id: raw.id, subtype, status: 'skipped_fullpage_stamp', rect: finalRects[0] });
+        continue;
+      }
+
+      if (drawingShapeType) {
+        diagItems.push({
+          id: raw.id,
+          subtype,
+          status: 'ok',
+          vectorOps: drawingData?.vectorOps?.length ?? 0,
+          strokes: drawingData?.strokes?.length ?? 0,
+          rect: finalRects[0],
+        });
+      }
+
       const isMarkup =
         subtype === 'Highlight' || subtype === 'Underline' || subtype === 'Squiggly';
-      const extractedText = isMarkup
-        ? this.extractTextInsideRects(rects, pageTextItems)
-        : null;
+      const isClosedShape =
+        subtype === 'Circle' || subtype === 'Square' || subtype === 'Polygon';
+      const extractedText =
+        isMarkup || isClosedShape
+          ? this.extractTextInsideRects(finalRects, pageTextItems)
+          : null;
 
       // IMPORTANT: Never turn a Highlight/Underline into a sticky Note card just because
       // another PDF viewer copied the highlighted text into /Contents!
@@ -166,9 +317,11 @@ export class PdfAnnotationInteropService {
       }
 
       const annotationType = this.mapSubtypeToNodariaType(subtype);
-      const colorHex = this.rgbArrayToHex(raw.color, annotationType);
+      const colorHex = drawingData
+        ? resolvedColorOverride ?? this.rgbArrayToDrawingHex(raw.color)
+        : this.rgbArrayToHex(raw.color, annotationType);
 
-      const first = rects[0];
+      const first = finalRects[0];
       const geomKey = `${pageNumber}-${subtype}-${Math.round(first.x * 100)}-${Math.round(first.y * 100)}-${Math.round(first.width * 100)}`;
       const geomUid = `pdfgeom:${geomKey}`;
       const externalUid = raw.id ? `pdfext:${pageNumber}:${raw.id}` : geomUid;
@@ -180,7 +333,7 @@ export class PdfAnnotationInteropService {
         pageNumber,
         annotationType,
         colorHex,
-        rectsJson: rects,
+        rectsJson: finalRects,
         selectedText,
         noteText,
         author,
@@ -188,7 +341,61 @@ export class PdfAnnotationInteropService {
         isFromNodaria,
         // Treat FreeText and any standalone external text callout as free text when imported from external readers
         isFreeText: subtype === 'FreeText' || (subtype === 'Text' && !isFromNodaria),
+        drawingData,
       });
+    }
+
+    // Also emit any pdf-lib drawings on this page that pdf.js did not include in getAnnotations()
+    if (pdfLibDrawings.length > 0) {
+      for (let i = 0; i < pdfLibDrawings.length; i += 1) {
+        if (usedPdfLibIndices.has(i)) continue;
+        const pl = pdfLibDrawings[i];
+        if (!pl.rect || (pl.vectorOps.length === 0 && pl.strokes.length === 0)) continue;
+        if (pl.shapeType === 'stamp' && pl.rect.width > 0.98 && pl.rect.height > 0.98) continue;
+
+        const first = pl.rect;
+        const geomKey = `${pageNumber}-${pl.shapeType}-${Math.round(first.x * 100)}-${Math.round(first.y * 100)}-${Math.round(first.width * 100)}`;
+        const geomUid = `pdfgeom:${geomKey}`;
+        const externalUid = pl.refId ? `pdfext:${pageNumber}:${pl.refId}` : geomUid;
+
+        diagItems.push({
+          id: pl.refId,
+          subtype: pl.shapeType,
+          status: 'pdflib_only',
+          vectorOps: pl.vectorOps.length,
+          strokes: pl.strokes.length,
+          rect: pl.rect,
+        });
+
+        extracted.push({
+          externalId: `${pageNumber}:${pl.refId ?? `pl-${i}`}`,
+          externalUid,
+          geomUid,
+          pageNumber,
+          annotationType: 'highlight',
+          colorHex: pl.primaryColorHex ?? '#16A34A',
+          rectsJson: [pl.rect],
+          selectedText: null,
+          noteText: null,
+          author: null,
+          subtype: pl.shapeType,
+          isFromNodaria: false,
+          isFreeText: false,
+          drawingData: {
+            shapeType: pl.shapeType,
+            strokeWidthNorm: pl.strokeWidthNorm,
+            ...(pl.vectorOps.length > 0 ? { vectorOps: pl.vectorOps } : {}),
+            ...(pl.strokes.length > 0 ? { strokes: pl.strokes } : {}),
+          },
+        });
+      }
+    }
+
+    if (diagItems.length > 0) {
+      console.info(
+        `[Nodaria PDF dibujos pág. ${pageNumber}] pdfLibLoaded=${pdfLibDrawings.length > 0 || !hasAnyDrawing}, items:`,
+        diagItems,
+      );
     }
 
     return extracted;
@@ -196,11 +403,12 @@ export class PdfAnnotationInteropService {
 
   async extractAllDocumentExternalAnnotations(
     pdfDoc: PDFDocumentProxy,
+    sourceBlob?: Blob | null,
   ): Promise<ExternalPdfAnnotation[]> {
     const all: ExternalPdfAnnotation[] = [];
     for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum += 1) {
       const page = await pdfDoc.getPage(pageNum);
-      const pageAnns = await this.extractPageExternalAnnotations(page, pageNum);
+      const pageAnns = await this.extractPageExternalAnnotations(page, pageNum, sourceBlob);
       all.push(...pageAnns);
     }
     return all;
@@ -537,10 +745,31 @@ export class PdfAnnotationInteropService {
         const plainNote = stripNoteFormatting(ann.noteText);
         const contentText = (plainNote || ann.selectedText || '').trim();
         const isFreeText = ann.noteFormatJson?.kind === 'free_text';
+        const isDrawing =
+          ann.noteFormatJson?.kind === 'drawing' && Boolean(ann.noteFormatJson?.drawing);
         const isFreeNote = Boolean(ann.noteFormatJson?.isFreeNote || isFreeText);
         const subtypeName =
           ann.annotationType === 'underline' ? 'Underline' : 'Highlight';
         const nmValue = `nodaria-${ann.id}`;
+
+        // Standard ISO 32000 Drawing / Geometric Shape export (/Ink, /Circle, /Square, /Line, /PolyLine, /Polygon)
+        if (isDrawing && ann.noteFormatJson?.drawing) {
+          const drawingDict = this.buildPdfLibDrawingDict(
+            pdfDoc,
+            ann,
+            ann.noteFormatJson.drawing,
+            bounds,
+            box,
+            rotation,
+            [r, g, b],
+            nmValue,
+            plainNote,
+          );
+          if (drawingDict) {
+            newAnnotsArray.push(pdfDoc.context.register(drawingDict));
+          }
+          continue;
+        }
 
         if (isFreeText && plainNote) {
           const freeRect = this.normalizedRectToPdfRect(
@@ -1171,12 +1400,16 @@ export class PdfAnnotationInteropService {
     const minY = this.clamp01(Math.min(vpRect[1], vpRect[3]) / viewport.height);
     const maxY = this.clamp01(Math.max(vpRect[1], vpRect[3]) / viewport.height);
 
-    const width = Number((maxX - minX).toFixed(4));
-    const height = Number((maxY - minY).toFixed(4));
+    const rawWidth = maxX - minX;
+    const rawHeight = maxY - minY;
 
-    if (width <= 0.002 || height <= 0.002) {
+    // Only reject truly degenerate zero-area points; preserve thin horizontal/vertical lines!
+    if (rawWidth <= 0.001 && rawHeight <= 0.001) {
       return null;
     }
+
+    const width = Number(Math.min(1 - minX, Math.max(0.008, rawWidth)).toFixed(4));
+    const height = Number(Math.min(1 - minY, Math.max(0.008, rawHeight)).toFixed(4));
 
     return {
       x: Number(minX.toFixed(4)),
@@ -1632,6 +1865,296 @@ export class PdfAnnotationInteropService {
     return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
   }
 
+  private rgbArrayToDrawingHex(color?: Uint8ClampedArray | number[] | null): string {
+    if (!color || color.length < 3) {
+      return '#16A34A';
+    }
+    const maxVal = Math.max(color[0], color[1], color[2]);
+    const scale = maxVal <= 1 ? 255 : 1;
+    const toHex = (n: number) =>
+      Math.max(0, Math.min(255, Math.round(n * scale)))
+        .toString(16)
+        .padStart(2, '0');
+    return `#${toHex(color[0])}${toHex(color[1])}${toHex(color[2])}`.toUpperCase();
+  }
+
+  private extractDrawingData(
+    raw: RawPdfJsAnnotation,
+    shapeType: PdfDrawingShapeType,
+    viewport: {
+      width: number;
+      height: number;
+      convertToViewportPoint: (x: number, y: number) => number[];
+    },
+  ): PdfDrawingData {
+    const borderWidth =
+      typeof raw.borderStyle?.width === 'number' && raw.borderStyle.width > 0
+        ? raw.borderStyle.width
+        : 2;
+    const strokeWidthNorm = Number(
+      Math.max(0.0018, Math.min(0.025, borderWidth / Math.max(1, viewport.width))).toFixed(5),
+    );
+    const opacity =
+      typeof raw.opacity === 'number' && Number.isFinite(raw.opacity)
+        ? Number(this.clamp01(raw.opacity).toFixed(2))
+        : 1;
+    const dashed =
+      raw.borderStyle?.style === 2 ||
+      (Array.isArray(raw.borderStyle?.dashArray) && raw.borderStyle!.dashArray!.length > 0);
+    const fillColorHex =
+      raw.interiorColor && raw.interiorColor.length >= 3
+        ? this.rgbArrayToDrawingHex(raw.interiorColor)
+        : null;
+
+    const toNormPt = (px: number, py: number): [number, number] => {
+      const [vx, vy] = viewport.convertToViewportPoint(px, py);
+      return [
+        Number(this.clamp01(vx / viewport.width).toFixed(4)),
+        Number(this.clamp01(vy / viewport.height).toFixed(4)),
+      ];
+    };
+
+    const downsampleStroke = (pts: Array<[number, number]>): Array<[number, number]> => {
+      if (pts.length <= 40) return pts;
+      const out: Array<[number, number]> = [pts[0]];
+      const minDist = pts.length > 200 ? 0.003 : 0.0016;
+      for (let i = 1; i < pts.length - 1; i += 1) {
+        const prev = out[out.length - 1];
+        const cur = pts[i];
+        if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) >= minDist) {
+          out.push(cur);
+        }
+      }
+      out.push(pts[pts.length - 1]);
+      return out;
+    };
+
+    const strokes: Array<Array<[number, number]>> = [];
+
+    if (shapeType === 'ink' && Array.isArray(raw.inkLists)) {
+      for (const list of raw.inkLists) {
+        if (!list || list.length < 2) continue;
+        const pts: Array<[number, number]> = [];
+        for (let i = 0; i + 1 < list.length; i += 2) {
+          pts.push(toNormPt(list[i], list[i + 1]));
+        }
+        if (pts.length >= 2) {
+          strokes.push(downsampleStroke(pts));
+        }
+      }
+    } else if (shapeType === 'line' && raw.lineCoordinates && raw.lineCoordinates.length >= 4) {
+      const lc = raw.lineCoordinates;
+      strokes.push([toNormPt(lc[0], lc[1]), toNormPt(lc[2], lc[3])]);
+    } else if (
+      (shapeType === 'polyline' || shapeType === 'polygon') &&
+      raw.vertices &&
+      raw.vertices.length >= 4
+    ) {
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i + 1 < raw.vertices.length; i += 2) {
+        pts.push(toNormPt(raw.vertices[i], raw.vertices[i + 1]));
+      }
+      if (pts.length >= 2) {
+        strokes.push(pts);
+      }
+    }
+
+    const lineEndings: [string, string] | undefined =
+      Array.isArray(raw.lineEndings) && raw.lineEndings.length >= 2
+        ? [String(raw.lineEndings[0] || 'None'), String(raw.lineEndings[1] || 'None')]
+        : undefined;
+
+    return {
+      shapeType,
+      strokeWidthNorm,
+      opacity,
+      ...(dashed ? { dashed: true } : {}),
+      ...(fillColorHex ? { fillColorHex } : {}),
+      ...(strokes.length > 0 ? { strokes } : {}),
+      ...(lineEndings ? { lineEndings } : {}),
+    };
+  }
+
+  private ensureDrawingBoundingRect(
+    fallbackRects: PdfAnnotationRect[],
+    strokes: Array<Array<[number, number]>>,
+  ): PdfAnnotationRect[] {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const s of strokes) {
+      for (const [x, y] of s) {
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+      }
+    }
+    if (!Number.isFinite(minX)) return fallbackRects;
+    const pad = 0.006;
+    const x = this.clamp01(minX - pad);
+    const y = this.clamp01(minY - pad);
+    const w = this.clamp01(Math.max(0.014, maxX - minX + pad * 2));
+    const h = this.clamp01(Math.max(0.014, maxY - minY + pad * 2));
+    return [
+      {
+        x: Number(x.toFixed(4)),
+        y: Number(y.toFixed(4)),
+        width: Number(Math.min(1 - x, w).toFixed(4)),
+        height: Number(Math.min(1 - y, h).toFixed(4)),
+      },
+    ];
+  }
+
+  private normalizedPointToPdfPoint(
+    nx: number,
+    ny: number,
+    box: { x: number; y: number; width: number; height: number },
+    rotation: number,
+  ): [number, number] {
+    if (rotation === 90) {
+      return [box.x + ny * box.width, box.y + nx * box.height];
+    }
+    if (rotation === 180) {
+      return [box.x + (1 - nx) * box.width, box.y + ny * box.height];
+    }
+    if (rotation === 270) {
+      return [box.x + (1 - ny) * box.width, box.y + (1 - nx) * box.height];
+    }
+    return [box.x + nx * box.width, box.y + (1 - ny) * box.height];
+  }
+
+  private buildPdfLibDrawingDict(
+    pdfDoc: PDFDocument,
+    _ann: TextAnnotation,
+    drawing: PdfDrawingData,
+    bounds: [number, number, number, number],
+    box: { x: number; y: number; width: number; height: number },
+    rotation: number,
+    rgb: [number, number, number],
+    nmValue: string,
+    plainNote: string,
+  ): PDFDict | null {
+    const strokeW = Math.max(1, Number((drawing.strokeWidthNorm * box.width).toFixed(2)));
+    const opacity = typeof drawing.opacity === 'number' ? drawing.opacity : 1;
+    const dict = pdfDoc.context.obj({
+      Type: PDFName.of('Annot'),
+      NM: PDFString.of(nmValue),
+      Rect: [
+        PDFNumber.of(bounds[0]),
+        PDFNumber.of(bounds[1]),
+        PDFNumber.of(bounds[2]),
+        PDFNumber.of(bounds[3]),
+      ],
+      C: [PDFNumber.of(rgb[0]), PDFNumber.of(rgb[1]), PDFNumber.of(rgb[2])],
+      CA: PDFNumber.of(opacity),
+      BS: pdfDoc.context.obj({
+        Type: PDFName.of('Border'),
+        W: PDFNumber.of(strokeW),
+        S: PDFName.of(drawing.dashed ? 'D' : 'S'),
+      }),
+      F: PDFNumber.of(4),
+      T: PDFString.of('Nodaria'),
+      ...(plainNote ? { Contents: PDFHexString.fromText(plainNote) } : {}),
+    });
+
+    if (drawing.fillColorHex) {
+      const [fr, fg, fb] = this.hexToRgbUnit(drawing.fillColorHex);
+      dict.set(
+        PDFName.of('IC'),
+        pdfDoc.context.obj([PDFNumber.of(fr), PDFNumber.of(fg), PDFNumber.of(fb)]),
+      );
+    }
+
+    if (drawing.shapeType === 'circle') {
+      dict.set(PDFName.of('Subtype'), PDFName.of('Circle'));
+      return dict;
+    }
+
+    if (drawing.shapeType === 'square') {
+      dict.set(PDFName.of('Subtype'), PDFName.of('Square'));
+      return dict;
+    }
+
+    if (drawing.shapeType === 'ink' && drawing.strokes && drawing.strokes.length > 0) {
+      dict.set(PDFName.of('Subtype'), PDFName.of('Ink'));
+      const inkListArrays = drawing.strokes
+        .filter((s) => s.length >= 2)
+        .map((stroke) => {
+          const coords: PDFNumber[] = [];
+          for (const [nx, ny] of stroke) {
+            const [px, py] = this.normalizedPointToPdfPoint(nx, ny, box, rotation);
+            coords.push(PDFNumber.of(Number(px.toFixed(2))), PDFNumber.of(Number(py.toFixed(2))));
+          }
+          return pdfDoc.context.obj(coords);
+        });
+      if (inkListArrays.length === 0) return null;
+      dict.set(PDFName.of('InkList'), pdfDoc.context.obj(inkListArrays));
+      return dict;
+    }
+
+    if (drawing.shapeType === 'line' && drawing.strokes?.[0] && drawing.strokes[0].length >= 2) {
+      dict.set(PDFName.of('Subtype'), PDFName.of('Line'));
+      const [x1, y1] = this.normalizedPointToPdfPoint(
+        drawing.strokes[0][0][0],
+        drawing.strokes[0][0][1],
+        box,
+        rotation,
+      );
+      const last = drawing.strokes[0][drawing.strokes[0].length - 1];
+      const [x2, y2] = this.normalizedPointToPdfPoint(last[0], last[1], box, rotation);
+      dict.set(
+        PDFName.of('L'),
+        pdfDoc.context.obj([
+          PDFNumber.of(Number(x1.toFixed(2))),
+          PDFNumber.of(Number(y1.toFixed(2))),
+          PDFNumber.of(Number(x2.toFixed(2))),
+          PDFNumber.of(Number(y2.toFixed(2))),
+        ]),
+      );
+      if (drawing.lineEndings) {
+        dict.set(
+          PDFName.of('LE'),
+          pdfDoc.context.obj([
+            PDFName.of(drawing.lineEndings[0] || 'None'),
+            PDFName.of(drawing.lineEndings[1] || 'None'),
+          ]),
+        );
+      }
+      return dict;
+    }
+
+    if (
+      (drawing.shapeType === 'polyline' || drawing.shapeType === 'polygon') &&
+      drawing.strokes?.[0] &&
+      drawing.strokes[0].length >= 2
+    ) {
+      dict.set(
+        PDFName.of('Subtype'),
+        PDFName.of(drawing.shapeType === 'polygon' ? 'Polygon' : 'PolyLine'),
+      );
+      const verts: PDFNumber[] = [];
+      for (const [nx, ny] of drawing.strokes[0]) {
+        const [px, py] = this.normalizedPointToPdfPoint(nx, ny, box, rotation);
+        verts.push(PDFNumber.of(Number(px.toFixed(2))), PDFNumber.of(Number(py.toFixed(2))));
+      }
+      dict.set(PDFName.of('Vertices'), pdfDoc.context.obj(verts));
+      if (drawing.shapeType === 'polyline' && drawing.lineEndings) {
+        dict.set(
+          PDFName.of('LE'),
+          pdfDoc.context.obj([
+            PDFName.of(drawing.lineEndings[0] || 'None'),
+            PDFName.of(drawing.lineEndings[1] || 'None'),
+          ]),
+        );
+      }
+      return dict;
+    }
+
+    return null;
+  }
+
   private isSimilarAnnotation(
     ext: ExternalPdfAnnotation,
     existing: TextAnnotation,
@@ -1640,6 +2163,11 @@ export class PdfAnnotationInteropService {
       return true;
     }
     if (existing.pageNumber !== ext.pageNumber) {
+      return false;
+    }
+    const extIsDrawing = Boolean(ext.drawingData);
+    const existingIsDrawing = existing.noteFormatJson?.kind === 'drawing';
+    if (extIsDrawing !== existingIsDrawing) {
       return false;
     }
     const existingRects = existing.rectsJson ?? [];
@@ -1656,6 +2184,860 @@ export class PdfAnnotationInteropService {
       Math.abs(a.width - b.width) <= eps &&
       Math.abs(a.height - b.height) <= eps
     );
+  }
+
+  private findMatchingPdfLibDrawingIndex(
+    list: Array<{
+      refId: string | null;
+      shapeType: PdfDrawingShapeType;
+      rect: PdfAnnotationRect | null;
+      vectorOps: PdfDrawingVectorOp[];
+      strokes: Array<Array<[number, number]>>;
+      primaryColorHex: string | null;
+      strokeWidthNorm: number;
+    }>,
+    used: Set<number>,
+    shapeType: PdfDrawingShapeType,
+    targetRect: PdfAnnotationRect,
+    rawId?: string,
+  ): number {
+    if (rawId) {
+      const exactIdx = list.findIndex(
+        (item, idx) => !used.has(idx) && item.refId === rawId,
+      );
+      if (exactIdx >= 0) return exactIdx;
+    }
+
+    let bestIdx = -1;
+    let bestScore = Infinity;
+    for (let i = 0; i < list.length; i += 1) {
+      if (used.has(i)) continue;
+      const item = list[i];
+      if (item.shapeType !== shapeType || !item.rect) continue;
+      const score =
+        Math.abs(item.rect.x - targetRect.x) +
+        Math.abs(item.rect.y - targetRect.y) +
+        Math.abs(item.rect.width - targetRect.width) +
+        Math.abs(item.rect.height - targetRect.height);
+      if (score < bestScore && score < 0.16) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  private async extractPdfLibPageDrawings(
+    sourceBlob: Blob,
+    pageNumber: number,
+    viewport: {
+      width: number;
+      height: number;
+      convertToViewportPoint: (x: number, y: number) => number[];
+      convertToViewportRectangle: (rect: number[]) => number[];
+    },
+  ): Promise<
+    Array<{
+      refId: string | null;
+      shapeType: PdfDrawingShapeType;
+      rect: PdfAnnotationRect | null;
+      vectorOps: PdfDrawingVectorOp[];
+      strokes: Array<Array<[number, number]>>;
+      primaryColorHex: string | null;
+      strokeWidthNorm: number;
+    }>
+  > {
+    const pdfDoc = await this.getOrLoadPdfLibDoc(sourceBlob);
+    if (!pdfDoc) return [];
+
+    const pages = pdfDoc.getPages();
+    const page = pages[pageNumber - 1];
+    if (!page) return [];
+
+    const annots = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+    if (!annots) return [];
+
+    const out: Array<{
+      refId: string | null;
+      shapeType: PdfDrawingShapeType;
+      rect: PdfAnnotationRect | null;
+      vectorOps: PdfDrawingVectorOp[];
+      strokes: Array<Array<[number, number]>>;
+      primaryColorHex: string | null;
+      strokeWidthNorm: number;
+    }> = [];
+
+    for (let i = 0; i < annots.size(); i += 1) {
+      const refObj = annots.get(i);
+      const refId =
+        refObj instanceof PDFRef
+          ? refObj.generationNumber === 0
+            ? `${refObj.objectNumber}R`
+            : `${refObj.objectNumber}R${refObj.generationNumber}`
+          : null;
+      const dict = pdfDoc.context.lookupMaybe(refObj, PDFDict);
+      if (!dict) continue;
+
+      const subtypeObj = dict.lookup(PDFName.of('Subtype'));
+      const subtype = subtypeObj instanceof PDFName ? subtypeObj.decodeText() : '';
+      const shapeType = DRAWING_SUBTYPE_MAP[subtype];
+      if (!shapeType) continue;
+
+      const rectNums = this.readPdfNumberArray(pdfDoc, dict.get(PDFName.of('Rect')));
+      if (!rectNums || rectNums.length < 4) continue;
+      const normRect = this.pdfRectToNormalized(rectNums.slice(0, 4), viewport);
+
+      // Default color & border width from annotation dict
+      const cNums = this.readPdfNumberArray(pdfDoc, dict.get(PDFName.of('C')));
+      let primaryColorHex: string | null =
+        cNums && cNums.length >= 3
+          ? this.rgbArrayToDrawingHex(cNums)
+          : cNums && cNums.length === 1
+            ? this.rgbArrayToDrawingHex([cNums[0], cNums[0], cNums[0]])
+            : null;
+
+      let borderWidth = 2;
+      const bsDict = dict.lookupMaybe(PDFName.of('BS'), PDFDict);
+      const bsW = bsDict?.get(PDFName.of('W'));
+      if (bsW instanceof PDFNumber && bsW.asNumber() > 0) {
+        borderWidth = bsW.asNumber();
+      }
+      const strokeWidthNorm = Number(
+        Math.max(0.0018, Math.min(0.025, borderWidth / Math.max(1, viewport.width))).toFixed(5),
+      );
+
+      // 1. Resolve indirect /InkList arrays (fixes pdf.js skipping indirect arrays!)
+      const resolvedStrokes: Array<Array<[number, number]>> = [];
+      if (shapeType === 'ink') {
+        const inkListArr = dict.lookupMaybe(PDFName.of('InkList'), PDFArray);
+        if (inkListArr) {
+          for (let s = 0; s < inkListArr.size(); s += 1) {
+            const subNums = this.readPdfNumberArray(pdfDoc, inkListArr.get(s));
+            if (!subNums || subNums.length < 4) continue;
+            const pts: Array<[number, number]> = [];
+            for (let p = 0; p + 1 < subNums.length; p += 2) {
+              const [vx, vy] = viewport.convertToViewportPoint(subNums[p], subNums[p + 1]);
+              pts.push([
+                Number(this.clamp01(vx / viewport.width).toFixed(4)),
+                Number(this.clamp01(vy / viewport.height).toFixed(4)),
+              ]);
+            }
+            if (pts.length >= 2) {
+              resolvedStrokes.push(pts);
+            }
+          }
+        }
+      }
+
+      // 2. Parse /AP /N Appearance Stream for pixel-faithful vector curves, arrows & calligraphic ink!
+      const vectorOps: PdfDrawingVectorOp[] = [];
+      const apDict = dict.lookupMaybe(PDFName.of('AP'), PDFDict);
+      if (apDict) {
+        const normalObj = apDict.lookup(PDFName.of('N'));
+        let apStream: PDFStream | null = null;
+        if (normalObj instanceof PDFStream) {
+          apStream = normalObj;
+        } else if (normalObj instanceof PDFDict) {
+          // Appearance sub-dictionary keyed by /AS state (e.g. /On)
+          const asName = dict.get(PDFName.of('AS'));
+          const candidate =
+            asName instanceof PDFName
+              ? normalObj.lookup(asName)
+              : normalObj.entries().map(([, v]) => pdfDoc.context.lookup(v)).find((v) => v instanceof PDFStream);
+          if (candidate instanceof PDFStream) {
+            apStream = candidate;
+          }
+        }
+
+        if (apStream) {
+          const parsedOps = this.parseAppearanceStreamVectorOps(
+            pdfDoc,
+            apStream,
+            rectNums.slice(0, 4),
+            viewport,
+            primaryColorHex ?? '#16A34A',
+            borderWidth,
+          );
+          vectorOps.push(...parsedOps);
+        }
+      }
+
+      // Pick dominant color from parsed vectorOps when /C was omitted or black
+      if (vectorOps.length > 0) {
+        const firstColor = vectorOps.find((op) => op.stroke || op.fill);
+        if (firstColor) {
+          primaryColorHex = firstColor.stroke || firstColor.fill || primaryColorHex;
+        }
+      }
+
+      out.push({
+        refId,
+        shapeType,
+        rect: normRect,
+        vectorOps,
+        strokes: resolvedStrokes,
+        primaryColorHex,
+        strokeWidthNorm,
+      });
+    }
+
+    return out;
+  }
+
+  private readPdfNumberArray(pdfDoc: PDFDocument, obj: unknown): number[] | null {
+    const resolved = obj instanceof PDFRef ? pdfDoc.context.lookup(obj) : obj;
+    if (!(resolved instanceof PDFArray)) return null;
+    const nums: number[] = [];
+    for (let i = 0; i < resolved.size(); i += 1) {
+      const item = pdfDoc.context.lookup(resolved.get(i));
+      if (item instanceof PDFNumber) {
+        nums.push(item.asNumber());
+      }
+    }
+    return nums;
+  }
+
+  private decodePdfStreamText(stream: PDFStream): string | null {
+    try {
+      let bytes: Uint8Array;
+      if (stream instanceof PDFRawStream) {
+        bytes = decodePDFRawStream(stream).decode();
+      } else {
+        bytes = stream.getContents();
+      }
+      return new TextDecoder('latin1').decode(bytes);
+    } catch {
+      return null;
+    }
+  }
+
+  private multiplyMatrix(mNew: number[], mCur: number[]): number[] {
+    const [a1, b1, c1, d1, e1, f1] = mNew;
+    const [a2, b2, c2, d2, e2, f2] = mCur;
+    return [
+      a1 * a2 + b1 * c2,
+      a1 * b2 + b1 * d2,
+      c1 * a2 + d1 * c2,
+      c1 * b2 + d1 * d2,
+      e1 * a2 + f1 * c2 + e2,
+      e1 * b2 + f1 * d2 + f2,
+    ];
+  }
+
+  private applyMatrix(m: number[], x: number, y: number): [number, number] {
+    return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  }
+
+  private parseAppearanceStreamVectorOps(
+    pdfDoc: PDFDocument,
+    apStream: PDFStream,
+    annotRect: number[],
+    viewport: {
+      width: number;
+      height: number;
+      convertToViewportPoint: (x: number, y: number) => number[];
+    },
+    defaultColorHex: string,
+    defaultLineWidth: number,
+  ): PdfDrawingVectorOp[] {
+    const bbox = this.readPdfNumberArray(pdfDoc, apStream.dict.get(PDFName.of('BBox')));
+    const formMatrix = this.readPdfNumberArray(pdfDoc, apStream.dict.get(PDFName.of('Matrix'))) ?? [
+      1, 0, 0, 1, 0, 0,
+    ];
+
+    const rMinX = Math.min(annotRect[0], annotRect[2]);
+    const rMaxX = Math.max(annotRect[0], annotRect[2]);
+    const rMinY = Math.min(annotRect[1], annotRect[3]);
+    const rMaxY = Math.max(annotRect[1], annotRect[3]);
+
+    // ISO 32000-1 §12.5.5: Transform /BBox by /Matrix, then linearly map into /Rect
+    let initCtm = [1, 0, 0, 1, 0, 0];
+    if (bbox && bbox.length >= 4) {
+      const bMinX = Math.min(bbox[0], bbox[2]);
+      const bMaxX = Math.max(bbox[0], bbox[2]);
+      const bMinY = Math.min(bbox[1], bbox[3]);
+      const bMaxY = Math.max(bbox[1], bbox[3]);
+      const corners = [
+        this.applyMatrix(formMatrix, bMinX, bMinY),
+        this.applyMatrix(formMatrix, bMaxX, bMinY),
+        this.applyMatrix(formMatrix, bMaxX, bMaxY),
+        this.applyMatrix(formMatrix, bMinX, bMaxY),
+      ];
+      const tbMinX = Math.min(...corners.map((c) => c[0]));
+      const tbMaxX = Math.max(...corners.map((c) => c[0]));
+      const tbMinY = Math.min(...corners.map((c) => c[1]));
+      const tbMaxY = Math.max(...corners.map((c) => c[1]));
+      const tbW = tbMaxX - tbMinX;
+      const tbH = tbMaxY - tbMinY;
+      const sx = Math.abs(tbW) > 1e-6 ? (rMaxX - rMinX) / tbW : 1;
+      const sy = Math.abs(tbH) > 1e-6 ? (rMaxY - rMinY) / tbH : 1;
+      const tx = rMinX - tbMinX * sx;
+      const ty = rMinY - tbMinY * sy;
+      const fitMatrix = [sx, 0, 0, sy, tx, ty];
+      initCtm = this.multiplyMatrix(formMatrix, fitMatrix);
+    }
+
+    const ops: PdfDrawingVectorOp[] = [];
+    this.executePdfVectorStream(
+      pdfDoc,
+      apStream,
+      initCtm,
+      viewport,
+      defaultColorHex,
+      defaultLineWidth,
+      ops,
+      0,
+    );
+
+    // Sanity-check: drop vectorOps if every op has no visible paint or maps completely off-page
+    // (so callers automatically fall back to PDF.js's exact canvas-diff renderer!)
+    const validOps = ops.filter((op) => {
+      if (!op.d || op.d.length < 6) return false;
+      if (!op.stroke && !op.fill) return false;
+      const coords = op.d.match(/-?\d+(?:\.\d+)?/g);
+      if (!coords || coords.length < 4) return false;
+      let anyInside = false;
+      for (let i = 0; i + 1 < coords.length; i += 2) {
+        const x = Number(coords[i]);
+        const y = Number(coords[i + 1]);
+        if (x >= -50 && x <= 1050 && y >= -50 && y <= 1050) {
+          anyInside = true;
+          break;
+        }
+      }
+      return anyInside;
+    });
+
+    return validOps;
+  }
+
+  private executePdfVectorStream(
+    pdfDoc: PDFDocument,
+    stream: PDFStream,
+    initialCtm: number[],
+    viewport: {
+      width: number;
+      height: number;
+      convertToViewportPoint: (x: number, y: number) => number[];
+    },
+    defaultColorHex: string,
+    defaultLineWidth: number,
+    outOps: PdfDrawingVectorOp[],
+    depth: number,
+  ): void {
+    if (depth > 4) return;
+    const content = this.decodePdfStreamText(stream);
+    if (!content) return;
+
+    const resources = stream.dict.lookupMaybe(PDFName.of('Resources'), PDFDict);
+    const extGStates = resources?.lookupMaybe(PDFName.of('ExtGState'), PDFDict);
+    const xObjects = resources?.lookupMaybe(PDFName.of('XObject'), PDFDict);
+
+    const tokens = this.tokenizePdfContentStream(content);
+
+    interface GState {
+      ctm: number[];
+      strokeColor: string;
+      fillColor: string;
+      lineWidth: number;
+      strokeAlpha: number;
+      fillAlpha: number;
+      dashed: boolean;
+    }
+
+    let gs: GState = {
+      ctm: [...initialCtm],
+      strokeColor: defaultColorHex,
+      fillColor: defaultColorHex,
+      lineWidth: defaultLineWidth,
+      strokeAlpha: 1,
+      fillAlpha: 1,
+      dashed: false,
+    };
+    const stateStack: GState[] = [];
+
+    const mapPt = (x: number, y: number): [number, number] => {
+      const [px, py] = this.applyMatrix(gs.ctm, x, y);
+      const [vx, vy] = viewport.convertToViewportPoint(px, py);
+      return [
+        Number(((vx / viewport.width) * 1000).toFixed(1)),
+        Number(((vy / viewport.height) * 1000).toFixed(1)),
+      ];
+    };
+
+    const ctmScale = (): number => {
+      const sx = Math.hypot(gs.ctm[0], gs.ctm[1]);
+      const sy = Math.hypot(gs.ctm[2], gs.ctm[3]);
+      return (sx + sy) / 2 || 1;
+    };
+
+    let pathParts: string[] = [];
+    let curX = 0;
+    let curY = 0;
+    let operands: Array<number | string> = [];
+
+    const num = (idx: number, expectedCount?: number): number => {
+      const offset = expectedCount ? Math.max(0, operands.length - expectedCount) : 0;
+      const v = operands[offset + idx];
+      return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+    };
+
+    const cmykToHex = (c: number, m: number, y: number, k: number): string => {
+      const r = (1 - Math.min(1, c)) * (1 - Math.min(1, k));
+      const g = (1 - Math.min(1, m)) * (1 - Math.min(1, k));
+      const b = (1 - Math.min(1, y)) * (1 - Math.min(1, k));
+      return this.rgbArrayToDrawingHex([r, g, b]);
+    };
+
+    const flushPath = (doStroke: boolean, doFill: boolean, evenOdd: boolean, closeFirst: boolean) => {
+      if (closeFirst && pathParts.length > 0) {
+        pathParts.push('Z');
+      }
+      if (pathParts.length > 0 && (doStroke || doFill)) {
+        const scaledW = Math.max(0.5, gs.lineWidth * ctmScale());
+        const swNorm = Number(
+          Math.max(0.0012, Math.min(0.04, scaledW / Math.max(1, viewport.width))).toFixed(5),
+        );
+        const alpha = doFill && !doStroke ? gs.fillAlpha : gs.strokeAlpha;
+        outOps.push({
+          d: pathParts.join(' '),
+          ...(doStroke ? { stroke: gs.strokeColor, strokeWidthNorm: swNorm } : { stroke: null }),
+          ...(doFill
+            ? { fill: gs.fillColor, ...(evenOdd ? { fillRule: 'evenodd' } : {}) }
+            : { fill: null }),
+          ...(alpha < 0.99 ? { opacity: Number(this.clamp01(alpha).toFixed(2)) } : {}),
+          ...(doStroke && gs.dashed ? { dashed: true } : {}),
+        });
+      }
+      pathParts = [];
+    };
+
+    for (const tok of tokens) {
+      if (tok.kind === 'number') {
+        operands.push(tok.value);
+        continue;
+      }
+      if (tok.kind === 'name' || tok.kind === 'array' || tok.kind === 'string') {
+        operands.push(tok.value);
+        continue;
+      }
+
+      const op = tok.value;
+      switch (op) {
+        case 'q':
+          stateStack.push({ ...gs, ctm: [...gs.ctm] });
+          break;
+        case 'Q':
+          if (stateStack.length > 0) {
+            gs = stateStack.pop()!;
+          }
+          break;
+        case 'cm':
+          if (operands.length >= 6) {
+            const m = [num(0, 6), num(1, 6), num(2, 6), num(3, 6), num(4, 6), num(5, 6)];
+            gs.ctm = this.multiplyMatrix(m, gs.ctm);
+          }
+          break;
+        case 'w':
+          if (operands.length >= 1) {
+            gs.lineWidth = Math.max(0.2, num(0, 1));
+          }
+          break;
+        case 'd':
+          if (operands.length >= 1 && typeof operands[0] === 'string') {
+            gs.dashed = /\d/.test(operands[0]);
+          }
+          break;
+        case 'RG':
+          if (operands.length >= 3) gs.strokeColor = this.rgbArrayToDrawingHex([num(0, 3), num(1, 3), num(2, 3)]);
+          break;
+        case 'rg':
+          if (operands.length >= 3) gs.fillColor = this.rgbArrayToDrawingHex([num(0, 3), num(1, 3), num(2, 3)]);
+          break;
+        case 'G':
+          if (operands.length >= 1) {
+            const v = num(0, 1);
+            gs.strokeColor = this.rgbArrayToDrawingHex([v, v, v]);
+          }
+          break;
+        case 'g':
+          if (operands.length >= 1) {
+            const v = num(0, 1);
+            gs.fillColor = this.rgbArrayToDrawingHex([v, v, v]);
+          }
+          break;
+        case 'K':
+          if (operands.length >= 4) gs.strokeColor = cmykToHex(num(0, 4), num(1, 4), num(2, 4), num(3, 4));
+          break;
+        case 'k':
+          if (operands.length >= 4) gs.fillColor = cmykToHex(num(0, 4), num(1, 4), num(2, 4), num(3, 4));
+          break;
+        case 'SC':
+        case 'SCN': {
+          const numericOps = operands.filter((o): o is number => typeof o === 'number');
+          if (numericOps.length >= 4) {
+            gs.strokeColor = cmykToHex(numericOps[0], numericOps[1], numericOps[2], numericOps[3]);
+          } else if (numericOps.length >= 3) {
+            gs.strokeColor = this.rgbArrayToDrawingHex([numericOps[0], numericOps[1], numericOps[2]]);
+          } else if (numericOps.length >= 1) {
+            const v = numericOps[0];
+            gs.strokeColor = this.rgbArrayToDrawingHex([v, v, v]);
+          }
+          break;
+        }
+        case 'sc':
+        case 'scn': {
+          const numericOps = operands.filter((o): o is number => typeof o === 'number');
+          if (numericOps.length >= 4) {
+            gs.fillColor = cmykToHex(numericOps[0], numericOps[1], numericOps[2], numericOps[3]);
+          } else if (numericOps.length >= 3) {
+            gs.fillColor = this.rgbArrayToDrawingHex([numericOps[0], numericOps[1], numericOps[2]]);
+          } else if (numericOps.length >= 1) {
+            const v = numericOps[0];
+            gs.fillColor = this.rgbArrayToDrawingHex([v, v, v]);
+          }
+          break;
+        }
+        case 'gs':
+          if (extGStates && typeof operands[operands.length - 1] === 'string') {
+            const gsName = String(operands[operands.length - 1]).replace(/^\//, '');
+            const gsd = extGStates.lookupMaybe(PDFName.of(gsName), PDFDict);
+            if (gsd) {
+              const caS = gsd.get(PDFName.of('CA'));
+              const caF = gsd.get(PDFName.of('ca'));
+              const lw = gsd.get(PDFName.of('LW'));
+              if (caS instanceof PDFNumber) gs.strokeAlpha = caS.asNumber();
+              if (caF instanceof PDFNumber) gs.fillAlpha = caF.asNumber();
+              if (lw instanceof PDFNumber && lw.asNumber() > 0) gs.lineWidth = lw.asNumber();
+            }
+          }
+          break;
+        case 'm':
+          if (operands.length >= 2) {
+            curX = num(0, 2);
+            curY = num(1, 2);
+            const [sx, sy] = mapPt(curX, curY);
+            pathParts.push(`M${sx} ${sy}`);
+          }
+          break;
+        case 'l':
+          if (operands.length >= 2) {
+            curX = num(0, 2);
+            curY = num(1, 2);
+            const [sx, sy] = mapPt(curX, curY);
+            pathParts.push(`L${sx} ${sy}`);
+          }
+          break;
+        case 'c':
+          if (operands.length >= 6) {
+            const [x1, y1] = mapPt(num(0, 6), num(1, 6));
+            const [x2, y2] = mapPt(num(2, 6), num(3, 6));
+            curX = num(4, 6);
+            curY = num(5, 6);
+            const [x3, y3] = mapPt(curX, curY);
+            pathParts.push(`C${x1} ${y1} ${x2} ${y2} ${x3} ${y3}`);
+          }
+          break;
+        case 'v':
+          if (operands.length >= 4) {
+            const [x1, y1] = mapPt(curX, curY);
+            const [x2, y2] = mapPt(num(0, 4), num(1, 4));
+            curX = num(2, 4);
+            curY = num(3, 4);
+            const [x3, y3] = mapPt(curX, curY);
+            pathParts.push(`C${x1} ${y1} ${x2} ${y2} ${x3} ${y3}`);
+          }
+          break;
+        case 'y':
+          if (operands.length >= 4) {
+            const [x1, y1] = mapPt(num(0, 4), num(1, 4));
+            curX = num(2, 4);
+            curY = num(3, 4);
+            const [x2, y2] = mapPt(curX, curY);
+            pathParts.push(`C${x1} ${y1} ${x2} ${y2} ${x2} ${y2}`);
+          }
+          break;
+        case 're':
+          if (operands.length >= 4) {
+            const rx = num(0, 4);
+            const ry = num(1, 4);
+            const rw = num(2, 4);
+            const rh = num(3, 4);
+            const [p1x, p1y] = mapPt(rx, ry);
+            const [p2x, p2y] = mapPt(rx + rw, ry);
+            const [p3x, p3y] = mapPt(rx + rw, ry + rh);
+            const [p4x, p4y] = mapPt(rx, ry + rh);
+            pathParts.push(`M${p1x} ${p1y} L${p2x} ${p2y} L${p3x} ${p3y} L${p4x} ${p4y} Z`);
+            curX = rx;
+            curY = ry;
+          }
+          break;
+        case 'h':
+          pathParts.push('Z');
+          break;
+        case 'S':
+          flushPath(true, false, false, false);
+          break;
+        case 's':
+          flushPath(true, false, false, true);
+          break;
+        case 'f':
+        case 'F':
+          flushPath(false, true, false, false);
+          break;
+        case 'f*':
+          flushPath(false, true, true, false);
+          break;
+        case 'B':
+          flushPath(true, true, false, false);
+          break;
+        case 'b':
+          flushPath(true, true, false, true);
+          break;
+        case 'B*':
+          flushPath(true, true, true, false);
+          break;
+        case 'b*':
+          flushPath(true, true, true, true);
+          break;
+        case 'n':
+          pathParts = [];
+          break;
+        case 'Do':
+          if (xObjects && typeof operands[0] === 'string') {
+            const xoName = operands[0].replace(/^\//, '');
+            const xo = xObjects.lookup(PDFName.of(xoName));
+            if (xo instanceof PDFStream) {
+              const subMatrix =
+                this.readPdfNumberArray(pdfDoc, xo.dict.get(PDFName.of('Matrix'))) ?? [
+                  1, 0, 0, 1, 0, 0,
+                ];
+              const nestedCtm = this.multiplyMatrix(subMatrix, gs.ctm);
+              this.executePdfVectorStream(
+                pdfDoc,
+                xo,
+                nestedCtm,
+                viewport,
+                gs.strokeColor,
+                gs.lineWidth,
+                outOps,
+                depth + 1,
+              );
+            }
+          }
+          break;
+      }
+
+      operands = [];
+    }
+  }
+
+  private tokenizePdfContentStream(
+    src: string,
+  ): Array<
+    | { kind: 'number'; value: number }
+    | { kind: 'name' | 'array' | 'string' | 'op'; value: string }
+  > {
+    const out: Array<
+      | { kind: 'number'; value: number }
+      | { kind: 'name' | 'array' | 'string' | 'op'; value: string }
+    > = [];
+    const len = src.length;
+    let i = 0;
+
+    while (i < len) {
+      const ch = src[i];
+
+      // Skip whitespace
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\0') {
+        i += 1;
+        continue;
+      }
+
+      // Skip % comments
+      if (ch === '%') {
+        while (i < len && src[i] !== '\n' && src[i] !== '\r') i += 1;
+        continue;
+      }
+
+      // Array [ ... ]
+      if (ch === '[') {
+        let depth = 1;
+        const start = i++;
+        while (i < len && depth > 0) {
+          if (src[i] === '[') depth += 1;
+          else if (src[i] === ']') depth -= 1;
+          i += 1;
+        }
+        out.push({ kind: 'array', value: src.slice(start, i) });
+        continue;
+      }
+
+      // Literal string ( ... )
+      if (ch === '(') {
+        let depth = 1;
+        const start = i++;
+        while (i < len && depth > 0) {
+          if (src[i] === '\\') {
+            i += 2;
+            continue;
+          }
+          if (src[i] === '(') depth += 1;
+          else if (src[i] === ')') depth -= 1;
+          i += 1;
+        }
+        out.push({ kind: 'string', value: src.slice(start, i) });
+        continue;
+      }
+
+      // Hex string or dict << >>
+      if (ch === '<') {
+        const start = i;
+        if (src[i + 1] === '<') {
+          let depth = 1;
+          i += 2;
+          while (i < len && depth > 0) {
+            if (src[i] === '<' && src[i + 1] === '<') {
+              depth += 1;
+              i += 2;
+            } else if (src[i] === '>' && src[i + 1] === '>') {
+              depth -= 1;
+              i += 2;
+            } else {
+              i += 1;
+            }
+          }
+        } else {
+          i += 1;
+          while (i < len && src[i] !== '>') i += 1;
+          if (i < len) i += 1;
+        }
+        out.push({ kind: 'string', value: src.slice(start, i) });
+        continue;
+      }
+
+      // Name /Foo
+      if (ch === '/') {
+        const start = i++;
+        while (i < len && !/[\s()<>[\]{}/%]/.test(src[i])) i += 1;
+        out.push({ kind: 'name', value: src.slice(start, i) });
+        continue;
+      }
+
+      // Number or operator
+      const start = i;
+      while (i < len && !/[\s()<>[\]{}/%]/.test(src[i])) i += 1;
+      const word = src.slice(start, i);
+      if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(word)) {
+        out.push({ kind: 'number', value: Number(word) });
+      } else if (word) {
+        out.push({ kind: 'op', value: word });
+      }
+    }
+
+    return out;
+  }
+
+  /**
+   * Universal pixel-faithful fallback for drawings/shapes whose /AP appearance stream could
+   * not be vectorized (e.g., damaged PDFs where pdf-lib fails, raster stamps, or exotic shaders).
+   * Diffs PDF.js's AnnotationMode.ENABLE render against the clean AnnotationMode.DISABLE canvas
+   * inside each target rect, extracting ONLY the drawing pixels on a 100% transparent PNG!
+   */
+  async extractDrawingRasterFallbacksFromPage(
+    page: PDFPageProxy,
+    cleanCanvas: HTMLCanvasElement,
+    items: Array<{ id: string; rect: PdfAnnotationRect }>,
+  ): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    if (items.length === 0 || typeof document === 'undefined') return result;
+
+    const baseW = cleanCanvas.width;
+    const baseH = cleanCanvas.height;
+    if (baseW <= 0 || baseH <= 0) return result;
+
+    const scale = Math.min(1.5, Math.max(0.75, 1100 / Math.max(1, page.getViewport({ scale: 1 }).width)));
+    const vp = page.getViewport({ scale });
+    const w = Math.max(1, Math.floor(vp.width));
+    const h = Math.max(1, Math.floor(vp.height));
+
+    const offClean = document.createElement('canvas');
+    offClean.width = w;
+    offClean.height = h;
+    const cleanCtx = offClean.getContext('2d', { willReadFrequently: true });
+
+    const offWith = document.createElement('canvas');
+    offWith.width = w;
+    offWith.height = h;
+    const withCtx = offWith.getContext('2d', { willReadFrequently: true });
+    if (!cleanCtx || !withCtx) return result;
+
+    try {
+      await page.render({
+        canvasContext: cleanCtx,
+        viewport: vp,
+        annotationMode: pdfjsLib.AnnotationMode.DISABLE,
+      }).promise;
+      await page.render({
+        canvasContext: withCtx,
+        viewport: vp,
+        annotationMode: pdfjsLib.AnnotationMode.ENABLE,
+      }).promise;
+    } catch {
+      return result;
+    }
+
+    const cleanData = cleanCtx.getImageData(0, 0, w, h).data;
+    const withData = withCtx.getImageData(0, 0, w, h).data;
+
+    for (const item of items) {
+      const r = item.rect;
+      const x0 = Math.max(0, Math.floor(r.x * w) - 2);
+      const y0 = Math.max(0, Math.floor(r.y * h) - 2);
+      const x1 = Math.min(w, Math.ceil((r.x + r.width) * w) + 2);
+      const y1 = Math.min(h, Math.ceil((r.y + r.height) * h) + 2);
+      const cw = x1 - x0;
+      const ch = y1 - y0;
+      if (cw <= 2 || ch <= 2) continue;
+
+      const cropCanvas = document.createElement('canvas');
+      cropCanvas.width = cw;
+      cropCanvas.height = ch;
+      const cropCtx = cropCanvas.getContext('2d');
+      if (!cropCtx) continue;
+      const outImg = cropCtx.createImageData(cw, ch);
+      const outData = outImg.data;
+      let diffPixels = 0;
+
+      for (let py = 0; py < ch; py += 1) {
+        const srcRow = (y0 + py) * w;
+        const dstRow = py * cw;
+        for (let px = 0; px < cw; px += 1) {
+          const sIdx = (srcRow + x0 + px) * 4;
+          const dIdx = (dstRow + px) * 4;
+          const dr = Math.abs(withData[sIdx] - cleanData[sIdx]);
+          const dg = Math.abs(withData[sIdx + 1] - cleanData[sIdx + 1]);
+          const db = Math.abs(withData[sIdx + 2] - cleanData[sIdx + 2]);
+          const diff = dr + dg + db;
+          if (diff > 22) {
+            outData[dIdx] = withData[sIdx];
+            outData[dIdx + 1] = withData[sIdx + 1];
+            outData[dIdx + 2] = withData[sIdx + 2];
+            outData[dIdx + 3] = Math.min(255, Math.max(160, Math.round(diff * 2.2)));
+            diffPixels += 1;
+          } else {
+            outData[dIdx + 3] = 0;
+          }
+        }
+      }
+
+      if (diffPixels > 4) {
+        cropCtx.putImageData(outImg, 0, 0);
+        result.set(item.id, cropCanvas.toDataURL('image/png'));
+      }
+    }
+
+    return result;
   }
 
   private clamp01(value: number): number {

@@ -78,10 +78,19 @@ function parseOptionalNoteFormat(value: unknown): Prisma.InputJsonValue | typeof
     clean.isFreeNote = value.isFreeNote;
   }
   if (value.kind !== undefined) {
-    if (value.kind !== 'note' && value.kind !== 'free_text') {
-      throw new HttpError(400, 'noteFormatJson.kind debe ser "note" o "free_text".');
+    if (value.kind !== 'note' && value.kind !== 'free_text' && value.kind !== 'drawing') {
+      throw new HttpError(400, 'noteFormatJson.kind debe ser "note", "free_text" o "drawing".');
     }
     clean.kind = value.kind;
+  }
+  if (value.drawing !== undefined) {
+    if (value.drawing === null) {
+      clean.drawing = null;
+    } else if (isPlainObject(value.drawing)) {
+      clean.drawing = value.drawing;
+    } else {
+      throw new HttpError(400, 'noteFormatJson.drawing debe ser un objeto JSON válido o null.');
+    }
   }
   if (value.notePos !== undefined) {
     if (

@@ -7,6 +7,65 @@ export interface PdfAnnotationRect {
   height: number;
 }
 
+export type PdfDrawingShapeType =
+  | 'ink'
+  | 'circle'
+  | 'square'
+  | 'line'
+  | 'polyline'
+  | 'polygon'
+  | 'stamp';
+
+export interface PdfDrawingVectorOp {
+  /** SVG path commands in normalized 0..1000 page coordinates */
+  d: string;
+  /** Stroke color hex or null when not stroked */
+  stroke?: string | null;
+  /** Fill color hex or null when not filled */
+  fill?: string | null;
+  /** SVG fill-rule */
+  fillRule?: 'nonzero' | 'evenodd';
+  /** Stroke width normalized relative to page width (0..1) */
+  strokeWidthNorm?: number;
+  /** Opacity (0..1) */
+  opacity?: number;
+  /** Dashed stroke flag */
+  dashed?: boolean;
+}
+
+export interface PdfDrawingData {
+  shapeType: PdfDrawingShapeType;
+  /** Stroke width normalized relative to page width (0..1) */
+  strokeWidthNorm: number;
+  /** Optional stroke opacity (0..1) */
+  opacity?: number;
+  /** Optional dashed stroke style */
+  dashed?: boolean;
+  /** Optional fill color (hex) for closed shapes */
+  fillColorHex?: string | null;
+  /**
+   * Pixel-faithful vector path operations extracted directly from the PDF annotation's
+   * /AP appearance stream (handles calligraphic ink, Bézier arrows, curves, ovals & shapes).
+   */
+  vectorOps?: PdfDrawingVectorOp[];
+  /** Transparent PNG fallback extracted via PDF.js canvas diff when /AP cannot be vectorized */
+  rasterDataUrl?: string;
+  /** Normalized translation delta applied when user drags the drawing in Nodaria */
+  offsetX?: number;
+  offsetY?: number;
+  /** Set true when user explicitly recolors the drawing in Nodaria */
+  colorOverridden?: boolean;
+  /**
+   * Normalized 0..1 page points (fallback & /InkList export):
+   * - ink: array of freehand strokes, each stroke is [x, y][]
+   * - line / polyline / polygon: single point list in strokes[0]
+   * - circle / square: geometry comes from rectsJson[0]
+   */
+  strokes?: Array<Array<[number, number]>>;
+  /** Optional ISO 32000 line endings [start, end] (e.g. 'None', 'OpenArrow', 'ClosedArrow') */
+  lineEndings?: [string, string];
+}
+
 export interface NoteFormatConfig {
   fontSize?: 'sm' | 'md' | 'lg';
   fontSizePx?: number;
@@ -14,7 +73,8 @@ export interface NoteFormatConfig {
   boxWidth?: number;
   boxHeight?: number;
   isFreeNote?: boolean;
-  kind?: 'note' | 'free_text';
+  kind?: 'note' | 'free_text' | 'drawing';
+  drawing?: PdfDrawingData | null;
   notePos?: { x: number; y: number };
   videoStartSec?: number | null;
   videoEndSec?: number | null;
