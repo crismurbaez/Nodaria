@@ -47,10 +47,12 @@ export interface UndoHistoryDisplayItem {
           </button>
         </div>
 
-        @if (menuOpen()) {
+        @if (menuOpen() && dropdownPos(); as pos) {
           <div
             class="undo-dropdown card"
-            [appKeepInViewport]="items.length + '-' + menuOpen()"
+            [appKeepInViewport]="items.length + '-' + pos.x + '-' + pos.y"
+            [style.left.px]="pos.x"
+            [style.top.px]="pos.y"
             (click)="$event.stopPropagation()"
             (mousedown)="$event.stopPropagation()"
           >
@@ -134,10 +136,8 @@ export interface UndoHistoryDisplayItem {
       }
 
       .undo-dropdown {
-        position: absolute;
-        top: calc(100% + 6px);
-        right: 0;
-        z-index: 1250;
+        position: fixed;
+        z-index: 1350;
         width: 295px;
         max-width: calc(100vw - 20px);
         padding: 0.5rem;
@@ -265,6 +265,7 @@ export class UndoSplitButtonComponent {
   @Output() undoAll = new EventEmitter<void>();
 
   readonly menuOpen = signal(false);
+  readonly dropdownPos = signal<{ x: number; y: number } | null>(null);
 
   reversedEntries(): Array<{ originalIndex: number; label: string; detail?: string }> {
     const out: Array<{ originalIndex: number; label: string; detail?: string }> = [];
@@ -280,7 +281,27 @@ export class UndoSplitButtonComponent {
 
   toggleMenu(event: Event): void {
     event.stopPropagation();
-    this.menuOpen.update((open) => !open);
+    const nextOpen = !this.menuOpen();
+    if (nextOpen) {
+      const rect = this.host.nativeElement.getBoundingClientRect();
+      this.dropdownPos.set({
+        x: Math.round(Math.max(10, rect.right - 295)),
+        y: Math.round(rect.bottom + 6),
+      });
+    }
+    this.menuOpen.set(nextOpen);
+  }
+
+  @HostListener('window:scroll')
+  @HostListener('window:resize')
+  onViewportMove(): void {
+    if (this.menuOpen()) {
+      const rect = this.host.nativeElement.getBoundingClientRect();
+      this.dropdownPos.set({
+        x: Math.round(Math.max(10, rect.right - 295)),
+        y: Math.round(rect.bottom + 6),
+      });
+    }
   }
 
   onUndoOne(): void {

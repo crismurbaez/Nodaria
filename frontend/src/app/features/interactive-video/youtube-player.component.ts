@@ -451,6 +451,7 @@ function parseTimeStringToSeconds(raw: string | number): number {
                       <div
                         class="yt-inline-editor-card"
                         [appKeepInViewport]="ann.id"
+                        [escapeOverflow]="true"
                         (mousedown)="$event.stopPropagation()"
                         (click)="$event.stopPropagation()"
                       >
@@ -588,6 +589,7 @@ function parseTimeStringToSeconds(raw: string | number): number {
                       <div
                         class="yt-note-editor"
                         [appKeepInViewport]="ann.id"
+                        [escapeOverflow]="true"
                         (click)="$event.stopPropagation()"
                         (mousedown)="$event.stopPropagation()"
                       >

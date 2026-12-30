@@ -110,7 +110,7 @@
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  z-index: 70;
+  z-index: 1350;
   width: 300px;
   max-width: calc(100vw - 2rem);
   max-height: 360px;

@@ -330,8 +330,13 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 <span class="btn-label-lg">Más</span>
               </button>
 
-              @if (showPdfMoreMenu()) {
-                <div class="pdf-more-popover card" [appKeepInViewport]="showPdfMoreMenu()">
+              @if (showPdfMoreMenu() && pdfMoreMenuPos(); as mp) {
+                <div
+                  class="pdf-more-popover card"
+                  [appKeepInViewport]="mp.x + ',' + mp.y + ',' + showPdfMoreMenu()"
+                  [style.left.px]="mp.x"
+                  [style.top.px]="mp.y"
+                >
                   <div class="pdf-more-section-label">Archivo PDF</div>
                   <button
                     type="button"
@@ -1615,7 +1620,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       (contextmenu)="onFloatingNoteContextMenu($event, ft, slot.pageNumber)"
                     >
                       @if (editingAnnotationId() === ft.id) {
-                        <div class="inline-wysiwyg-card" [appKeepInViewport]="ft.id" (click)="$event.stopPropagation()" (mousedown)="$event.stopPropagation()">
+                        <div class="inline-wysiwyg-card" [appKeepInViewport]="ft.id" [escapeOverflow]="true" (click)="$event.stopPropagation()" (mousedown)="$event.stopPropagation()">
                           <div class="note-color-row">
                             <span class="ctx-sub-label">Fondo:</span>
                             <button
@@ -1751,7 +1756,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       </div>
 
                       @if (editingAnnotationId() === note.id) {
-                        <div class="pdf-note-editor" [appKeepInViewport]="note.id" (click)="$event.stopPropagation()">
+                        <div class="pdf-note-editor" [appKeepInViewport]="note.id" [escapeOverflow]="true" (click)="$event.stopPropagation()">
                           <div class="note-color-row">
                             @for (color of notePalette; track color) {
                               <button
@@ -1824,198 +1829,199 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                   ></div>
                 }
               </div>
-
-              <!-- Floating Annotation / Free-Text Composer anchored on exact page -->
-              @if (pendingSelection() && pendingSelection()!.pageNumber === slot.pageNumber) {
-                <div
-                  class="floating-toolbar no-print"
-                  [appKeepInViewport]="pendingSelection()!.anchorXPercent + ',' + pendingSelection()!.anchorYPercent + ',' + showNoteComposer() + ',' + pendingKind()"
-                  [style.left.%]="pendingSelection()!.anchorXPercent"
-                  [style.top.%]="pendingSelection()!.anchorYPercent"
-                  (mousedown)="$event.stopPropagation()"
-                  (mouseup)="$event.stopPropagation()"
-                  (click)="$event.stopPropagation()"
-                >
-                  <div class="floating-top-row">
-                    @if (pendingKind() !== 'free_text') {
-                      <div class="floating-colors">
-                        @for (color of palette; track color) {
-                          <button
-                            type="button"
-                            class="color-dot"
-                            [style.backgroundColor]="color"
-                            [class.active]="activeColor() === color"
-                            (click)="activeColor.set(color)"
-                            [attr.aria-label]="'Color ' + color"
-                          ></button>
-                        }
-                      </div>
-                    } @else {
-                      <div class="floating-colors">
-                        <strong class="floating-ft-title">Fondo:</strong>
-                        <button
-                          type="button"
-                          class="color-dot is-transparent-dot"
-                          [class.active]="!pendingFreeTextBg()"
-                          (click)="pendingFreeTextBg.set(null)"
-                          title="Sin fondo (transparente)"
-                          aria-label="Sin fondo"
-                        >
-                          ∅
-                        </button>
-                        @for (color of palette; track color) {
-                          <button
-                            type="button"
-                            class="color-dot"
-                            [style.backgroundColor]="color"
-                            [class.active]="pendingFreeTextBg() === color"
-                            (click)="pendingFreeTextBg.set(color)"
-                            [attr.aria-label]="'Fondo ' + color"
-                          ></button>
-                        }
-                        <button
-                          type="button"
-                          class="color-dot"
-                          style="background-color: #FFFCF5"
-                          [class.active]="pendingFreeTextBg() === '#FFFCF5'"
-                          (click)="pendingFreeTextBg.set('#FFFCF5')"
-                          title="Fondo blanco"
-                          aria-label="Fondo blanco"
-                        ></button>
-                      </div>
-                    }
-
-                    @if (customGroups().length > 0) {
-                      <select
-                        class="select floating-group-select"
-                        [ngModel]="pendingGroupTitle()"
-                        (ngModelChange)="pendingGroupTitle.set($event)"
-                        title="Asignar a un subgrupo (opcional)"
-                      >
-                        <option value="">Sin subgrupo</option>
-                        @for (g of customGroups(); track g) {
-                          <option [value]="g">{{ g }}</option>
-                        }
-                      </select>
-                    }
-                  </div>
-
-                  @if (pendingKind() === 'selection') {
-                    <div class="floating-actions">
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        [disabled]="savingAnnotation()"
-                        (click)="savePendingAnnotation('highlight')"
-                      >
-                        Resaltar
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        [disabled]="savingAnnotation()"
-                        (click)="savePendingAnnotation('underline')"
-                      >
-                        Subrayar
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        [class.btn-primary]="showNoteComposer()"
-                        [disabled]="savingAnnotation()"
-                        (click)="showNoteComposer.set(!showNoteComposer())"
-                      >
-                        Nota
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-emerald"
-                        [disabled]="savingAnnotation()"
-                        (click)="saveAndCreateNode()"
-                      >
-                        + Nodo conceptual
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        [disabled]="savingAnnotation()"
-                        (click)="saveAndRelateToVideo()"
-                        title="Relacionar este fragmento del PDF con un momento o nota de un video"
-                      >
-                        🔗 Relacionar con video
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        [disabled]="savingAnnotation()"
-                        (click)="createBookmarkFromPendingSelection()"
-                        title="Crear un marcador del PDF usando el texto seleccionado"
-                      >
-                        📑 Marcador
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        (click)="clearPendingSelection()"
-                        aria-label="Cancelar selección"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  }
-
-                  @if (showNoteComposer() || pendingKind() !== 'selection') {
-                    <div class="floating-note-box">
-                      <app-rich-note-editor
-                        [value]="pendingNoteText()"
-                        [fontSize]="pendingNoteFontSize()"
-                        [placeholder]="
-                          pendingKind() === 'free_text'
-                            ? 'Escribe tu texto libre…'
-                            : 'Escribe tu nota con formato…'
-                        "
-                        (valueChange)="pendingNoteText.set($event)"
-                        (fontSizeChange)="pendingNoteFontSize.set($event)"
-                        (commit)="savePendingAnnotation('note')"
-                        (cancel)="clearPendingSelection()"
-                      />
-                      <div class="floating-note-footer">
-                        <button
-                          type="button"
-                          class="btn btn-sm btn-emerald"
-                          [disabled]="savingAnnotation() || !hasPlainContent(pendingNoteText())"
-                          (click)="saveAndCreateNode()"
-                        >
-                          Guardar y + Nodo
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-sm btn-primary"
-                          [disabled]="savingAnnotation() || !hasPlainContent(pendingNoteText())"
-                          (click)="savePendingAnnotation('note')"
-                        >
-                          {{ pendingKind() === 'free_text' ? 'Guardar texto' : 'Guardar nota' }}
-                        </button>
-                        @if (pendingKind() !== 'selection') {
-                          <button
-                            type="button"
-                            class="btn btn-sm"
-                            (click)="clearPendingSelection()"
-                          >
-                            Cancelar
-                          </button>
-                        }
-                      </div>
-                    </div>
-                  }
-                </div>
-              }
             </div>
           }
         </div>
       </div>
       </div>
       </div>
+
+      <!-- Viewport-Fixed Floating Annotation / Free-Text Composer (NEVER clipped by PDF scroll or topbar!) -->
+      @if (pendingSelection() && floatingToolbarPos(); as ftPos) {
+        <div
+          class="floating-toolbar no-print"
+          [class.is-below-selection]="ftPos.placeBelow"
+          [appKeepInViewport]="ftPos.x + ',' + ftPos.y + ',' + ftPos.placeBelow + ',' + showNoteComposer() + ',' + pendingKind()"
+          [style.left.px]="ftPos.x"
+          [style.top.px]="ftPos.y"
+          (mousedown)="$event.stopPropagation()"
+          (mouseup)="$event.stopPropagation()"
+          (click)="$event.stopPropagation()"
+        >
+          <div class="floating-top-row">
+            @if (pendingKind() !== 'free_text') {
+              <div class="floating-colors">
+                @for (color of palette; track color) {
+                  <button
+                    type="button"
+                    class="color-dot"
+                    [style.backgroundColor]="color"
+                    [class.active]="activeColor() === color"
+                    (click)="activeColor.set(color)"
+                    [attr.aria-label]="'Color ' + color"
+                  ></button>
+                }
+              </div>
+            } @else {
+              <div class="floating-colors">
+                <strong class="floating-ft-title">Fondo:</strong>
+                <button
+                  type="button"
+                  class="color-dot is-transparent-dot"
+                  [class.active]="!pendingFreeTextBg()"
+                  (click)="pendingFreeTextBg.set(null)"
+                  title="Sin fondo (transparente)"
+                  aria-label="Sin fondo"
+                >
+                  ∅
+                </button>
+                @for (color of palette; track color) {
+                  <button
+                    type="button"
+                    class="color-dot"
+                    [style.backgroundColor]="color"
+                    [class.active]="pendingFreeTextBg() === color"
+                    (click)="pendingFreeTextBg.set(color)"
+                    [attr.aria-label]="'Fondo ' + color"
+                  ></button>
+                }
+                <button
+                  type="button"
+                  class="color-dot"
+                  style="background-color: #FFFCF5"
+                  [class.active]="pendingFreeTextBg() === '#FFFCF5'"
+                  (click)="pendingFreeTextBg.set('#FFFCF5')"
+                  title="Fondo blanco"
+                  aria-label="Fondo blanco"
+                ></button>
+              </div>
+            }
+
+            @if (customGroups().length > 0) {
+              <select
+                class="select floating-group-select"
+                [ngModel]="pendingGroupTitle()"
+                (ngModelChange)="pendingGroupTitle.set($event)"
+                title="Asignar a un subgrupo (opcional)"
+              >
+                <option value="">Sin subgrupo</option>
+                @for (g of customGroups(); track g) {
+                  <option [value]="g">{{ g }}</option>
+                }
+              </select>
+            }
+          </div>
+
+          @if (pendingKind() === 'selection') {
+            <div class="floating-actions">
+              <button
+                type="button"
+                class="btn btn-sm"
+                [disabled]="savingAnnotation()"
+                (click)="savePendingAnnotation('highlight')"
+              >
+                Resaltar
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                [disabled]="savingAnnotation()"
+                (click)="savePendingAnnotation('underline')"
+              >
+                Subrayar
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="showNoteComposer()"
+                [disabled]="savingAnnotation()"
+                (click)="showNoteComposer.set(!showNoteComposer())"
+              >
+                Nota
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-emerald"
+                [disabled]="savingAnnotation()"
+                (click)="saveAndCreateNode()"
+              >
+                + Nodo conceptual
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                [disabled]="savingAnnotation()"
+                (click)="saveAndRelateToVideo()"
+                title="Relacionar este fragmento del PDF con un momento o nota de un video"
+              >
+                🔗 Relacionar con video
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                [disabled]="savingAnnotation()"
+                (click)="createBookmarkFromPendingSelection()"
+                title="Crear un marcador del PDF usando el texto seleccionado"
+              >
+                📑 Marcador
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                (click)="clearPendingSelection()"
+                aria-label="Cancelar selección"
+              >
+                ✕
+              </button>
+            </div>
+          }
+
+          @if (showNoteComposer() || pendingKind() !== 'selection') {
+            <div class="floating-note-box">
+              <app-rich-note-editor
+                [value]="pendingNoteText()"
+                [fontSize]="pendingNoteFontSize()"
+                [placeholder]="
+                  pendingKind() === 'free_text'
+                    ? 'Escribe tu texto libre…'
+                    : 'Escribe tu nota con formato…'
+                "
+                (valueChange)="pendingNoteText.set($event)"
+                (fontSizeChange)="pendingNoteFontSize.set($event)"
+                (commit)="savePendingAnnotation('note')"
+                (cancel)="clearPendingSelection()"
+              />
+              <div class="floating-note-footer">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-emerald"
+                  [disabled]="savingAnnotation() || !hasPlainContent(pendingNoteText())"
+                  (click)="saveAndCreateNode()"
+                >
+                  Guardar y + Nodo
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  [disabled]="savingAnnotation() || !hasPlainContent(pendingNoteText())"
+                  (click)="savePendingAnnotation('note')"
+                >
+                  {{ pendingKind() === 'free_text' ? 'Guardar texto' : 'Guardar nota' }}
+                </button>
+                @if (pendingKind() !== 'selection') {
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    (click)="clearPendingSelection()"
+                  >
+                    Cancelar
+                  </button>
+                }
+              </div>
+            </div>
+          }
+        </div>
+      }
 
       <!-- Overlap Quick Picker -->
       @if (overlapPicker(); as picker) {
@@ -3577,6 +3583,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly showAnnotationsTray = signal(true);
   readonly trayBodyHeightPx = signal<number | null>(null);
   readonly showPdfMoreMenu = signal(false);
+  readonly pdfMoreMenuPos = signal<{ x: number; y: number } | null>(null);
+  readonly floatingViewportTick = signal(0);
   readonly wheelPageTurnEnabled = signal<boolean>(this.readWheelPageTurnPref());
   private lastWheelTurnAt = 0;
   private pdfTouchStart: { x: number; y: number; time: number } | null = null;
@@ -4613,6 +4621,37 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           : target.colorHex,
       items,
       onClear: () => this.clearTraySelection(),
+    };
+  });
+
+  readonly floatingToolbarPos = computed<{ x: number; y: number; placeBelow: boolean } | null>(() => {
+    const pending = this.pendingSelection();
+    this.floatingViewportTick();
+    this.scale();
+    this.showNoteComposer();
+    if (!pending || typeof window === 'undefined') return null;
+
+    const stageEl = this.findStageElement(pending.pageNumber);
+    if (!stageEl) {
+      return { x: 24, y: 110, placeBelow: true };
+    }
+    const stageRect = stageEl.getBoundingClientRect();
+    const firstRect = pending.rects[0];
+    const selLeft = stageRect.left + (firstRect ? firstRect.x * stageRect.width : (pending.anchorXPercent / 100) * stageRect.width);
+    const selTop = stageRect.top + (firstRect ? firstRect.y * stageRect.height : (pending.anchorYPercent / 100) * stageRect.height);
+    const selBottom = stageRect.top + (firstRect ? (firstRect.y + firstRect.height) * stageRect.height : (pending.anchorYPercent / 100) * stageRect.height + 20);
+
+    const header =
+      document.querySelector<HTMLElement>('.topbar') ??
+      document.querySelector<HTMLElement>('.popout-topbar');
+    const safeTop = header ? Math.max(12, Math.round(header.getBoundingClientRect().bottom + 8)) : 12;
+    const estHeight = this.showNoteComposer() || this.pendingKind() !== 'selection' ? 270 : 130;
+
+    const placeBelow = selTop - estHeight - 10 < safeTop;
+    return {
+      x: Math.round(Math.max(12, Math.min(window.innerWidth - 320, selLeft))),
+      y: Math.round(placeBelow ? selBottom + 10 : selTop - 10),
+      placeBelow,
     };
   });
 
@@ -10017,9 +10056,30 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   // --- Navigation & Editable Zoom (persisted per PDF!) ---
+  @HostListener('window:scroll')
+  onWindowScrollRepositionFloating(): void {
+    if (this.pendingSelection()) {
+      this.floatingViewportTick.update((n) => n + 1);
+    }
+    if (this.showPdfMoreMenu()) {
+      this.showPdfMoreMenu.set(false);
+    }
+  }
+
   togglePdfMoreMenu(event: MouseEvent): void {
     event.stopPropagation();
-    this.showPdfMoreMenu.set(!this.showPdfMoreMenu());
+    const nextOpen = !this.showPdfMoreMenu();
+    if (nextOpen) {
+      const btn = event.currentTarget as HTMLElement | null;
+      if (btn) {
+        const rect = btn.getBoundingClientRect();
+        this.pdfMoreMenuPos.set({
+          x: Math.round(Math.max(10, rect.right - 280)),
+          y: Math.round(rect.bottom + 6),
+        });
+      }
+    }
+    this.showPdfMoreMenu.set(nextOpen);
   }
 
   toggleWheelPageTurn(): void {
