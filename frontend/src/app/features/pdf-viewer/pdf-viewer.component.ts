@@ -87,7 +87,7 @@ export interface NodeFromPdfRequest {
   suggestedSummary: string;
 }
 
-type ViewerToolMode = 'text' | 'select' | 'box' | 'free_note' | 'free_text' | 'draw' | 'pan';
+type ViewerToolMode = 'text' | 'select' | 'free_note' | 'free_text' | 'draw' | 'pan';
 type DrawToolShape = 'ink' | 'arrow' | 'line' | 'circle' | 'square' | 'eraser';
 type TrayScopeMode = 'visible' | 'all' | 'range';
 type TrayGroupByMode = 'custom' | 'type_color' | 'color' | 'type' | 'page';
@@ -410,20 +410,6 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 7V4h16v3M9 20h6M12 4v16"/>
               </svg>
               <span class="tool-btn-label">Texto</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="toolMode() === 'box' && !spacePanning()"
-              (click)="setToolMode('box')"
-              title="Arrastrar caja sobre diagramas o ilustraciones"
-            >
-              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                <rect x="3" y="3" width="18" height="18" rx="2"/>
-                <circle cx="8.5" cy="8.5" r="1.5"/>
-                <polyline points="21 15 16 10 5 21"/>
-              </svg>
-              <span class="tool-btn-label">Diagrama</span>
             </button>
             <button
               type="button"
@@ -1272,7 +1258,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             <div
               class="pdf-page-stage"
               [attr.data-slot-page]="slot.pageNumber"
-              [class.box-mode]="(toolMode() === 'box' || toolMode() === 'draw') && !spacePanning()"
+              [class.box-mode]="toolMode() === 'draw' && !spacePanning()"
               [class.draw-mode]="toolMode() === 'draw' && drawShape() !== 'eraser' && !spacePanning()"
               [class.eraser-mode]="toolMode() === 'draw' && drawShape() === 'eraser' && !spacePanning()"
               [class.select-mode]="toolMode() === 'select' && !spacePanning()"
@@ -2041,16 +2027,6 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                       }
                     </div>
                   }
-                }
-
-                @if (draftBox() && draftBoxPage() === slot.pageNumber) {
-                  <div
-                    class="pdf-draft-box"
-                    [style.left.%]="draftBox()!.x * 100"
-                    [style.top.%]="draftBox()!.y * 100"
-                    [style.width.%]="draftBox()!.width * 100"
-                    [style.height.%]="draftBox()!.height * 100"
-                  ></div>
                 }
 
                 @if (pdfMarqueeBox() && pdfMarqueePage() === slot.pageNumber) {
@@ -3271,9 +3247,8 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               (trayScope() !== 'visible' || unimportedExternalOnVisiblePages().length === 0)
             ) {
               <p class="empty-hint">
-                No hay anotaciones en esta vista. Selecciona texto en el documento, usa
-                <strong>Caja / Diagrama</strong>, <strong>+ Nota</strong> o
-                <strong>+ Texto libre</strong>.
+                No hay anotaciones en esta vista. Selecciona texto en el documento o usa
+                <strong>Nota</strong>, <strong>Texto libre</strong> o <strong>Dibujar</strong>.
               </p>
             } @else if (trayViewMode() === 'summary') {
               @if (summaryFreeLayout()) {
@@ -3987,8 +3962,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly editingColorHex = signal('#FEF08A');
   readonly editingNoteFormat = signal<NoteFormatConfig>({});
 
-  readonly draftBox = signal<PdfAnnotationRect | null>(null);
-  readonly draftBoxPage = signal<number | null>(null);
   readonly pdfMarqueeBox = signal<PdfAnnotationRect | null>(null);
   readonly pdfMarqueePage = signal<number | null>(null);
   readonly trayMarqueeRect = signal<{ left: number; top: number; width: number; height: number } | null>(null);
@@ -4009,7 +3982,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.pendingSelection() !== null ||
       this.draggingNoteId() !== null ||
       this.isPanDragging() ||
-      this.draftBox() !== null ||
       this.pdfMarqueeBox() !== null ||
       this.contextMenu() !== null ||
       this.overlapPicker() !== null ||
@@ -4379,7 +4351,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   private lastHandledFocusToken = 0;
   private lastHandledSyncToken = 0;
   private lastHandledDeleteToken = 0;
-  private boxStartPoint: { pageNumber: number; x: number; y: number } | null = null;
   private pdfMarqueeState: {
     pageNumber: number;
     startX: number;
@@ -6344,9 +6315,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   setToolMode(mode: ViewerToolMode): void {
     this.toolMode.set(mode);
     this.clearPendingSelection();
-    this.draftBox.set(null);
-    this.draftBoxPage.set(null);
-    this.boxStartPoint = null;
     if (mode !== 'draw') {
       this.resetEraserState();
     }
@@ -6660,9 +6628,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
     if (this.toolMode() === 'free_text') {
       this.openFreeItemAt(pageNumber, coords.nx, coords.ny, 'free_text');
-      return;
-    }
-    if (this.toolMode() === 'box') {
       return;
     }
     if (this.toolMode() === 'draw' && this.drawShape() === 'eraser') {
@@ -9713,7 +9678,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
     const mode = this.toolMode();
-    if (mode !== 'box' && mode !== 'select' && mode !== 'draw') {
+    if (mode !== 'select' && mode !== 'draw') {
       return;
     }
     const target = event.target as HTMLElement;
@@ -9721,7 +9686,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
     if (
-      (mode === 'box' || (mode === 'draw' && this.drawShape() !== 'eraser')) &&
+      mode === 'draw' &&
+      this.drawShape() !== 'eraser' &&
       (target.closest('.pdf-floating-note') ||
         target.closest('.pdf-free-text-box') ||
         target.closest('.pdf-drawing-move-pill') ||
@@ -9782,11 +9748,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.pdfMarqueeBox.set({ x: coords.nx, y: coords.ny, width: 0.001, height: 0.001 });
       return;
     }
-
-    this.boxStartPoint = { pageNumber, x: coords.nx, y: coords.ny };
-    this.draftBoxPage.set(pageNumber);
-    this.draftBox.set({ x: coords.nx, y: coords.ny, width: 0.001, height: 0.001 });
-    this.clearPendingSelection();
   }
 
   onStageMouseMove(event: MouseEvent, pageNumber: number): void {
@@ -9882,24 +9843,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       }
       return;
     }
-
-    if (
-      this.toolMode() !== 'box' ||
-      !this.boxStartPoint ||
-      this.boxStartPoint.pageNumber !== pageNumber
-    ) {
-      return;
-    }
-
-    const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
-    if (!coords) return;
-
-    const x = Math.min(this.boxStartPoint.x, coords.nx);
-    const y = Math.min(this.boxStartPoint.y, coords.ny);
-    const width = Math.max(0.001, Math.abs(coords.nx - this.boxStartPoint.x));
-    const height = Math.max(0.001, Math.abs(coords.ny - this.boxStartPoint.y));
-
-    this.draftBox.set({ x, y, width, height });
   }
 
   onStageMouseLeave(pageNumber: number): void {
@@ -9930,32 +9873,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       }
       return;
     }
-
-    if (
-      this.toolMode() !== 'box' ||
-      !this.boxStartPoint ||
-      this.boxStartPoint.pageNumber !== pageNumber
-    ) {
-      return;
-    }
-
-    const box = this.draftBox();
-    this.boxStartPoint = null;
-    this.draftBox.set(null);
-    this.draftBoxPage.set(null);
-
-    if (!box || box.width < 0.015 || box.height < 0.01) return;
-
-    this.pendingKind.set('selection');
-    this.pendingSelection.set({
-      pageNumber,
-      rects: [box],
-      selectedText: null,
-      anchorXPercent: Math.min(62, Math.max(3, box.x * 100)),
-      anchorYPercent: Math.max(4, box.y * 100 - 2),
-    });
-    this.showNoteComposer.set(false);
-    this.pendingNoteText.set('');
   }
 
   private async finishActiveDrawing(pageNumber: number): Promise<void> {
