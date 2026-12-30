@@ -296,8 +296,7 @@ En la barra encima del video verás el tiempo actual y, si el video dispone de s
 
 ### Mascota motivadora
 La polilla **Nodaria** flota libremente (sin recuadro) en la esquina inferior derecha para celebrar tus avances y **vuela en arco hacia cada ventana emergente que se abre** (avisos flotantes, diálogos de confirmación/subgrupos, Ajustes, ventana de relaciones cruzadas, pausas interactivas del video y editores flotantes del mapa de conceptos) para acompañarte y presentarte la información, volviendo suavemente a su esquina cuando las cierras:
-- **Ícono de sonido (`Silenciar` / `Activar`):** justo debajo de la mascota; cuando está silenciada permanece fija en su esquina sin volar ni mostrar animaciones o mensajes motivadores.
-- **Ícono de ojo tachado (`Ocultar`):** la retira de la pantalla. Cuando quieras volver a verla, pulsa **`Mascota`** en la barra superior.
+- **Ícono de ojo (`Ocultar` / `Mostrar`):** justo debajo de la mascota tienes el botón de ojo para ocultarla cuando prefieras. Cuando quieras volver a verla, pulsa el botón del ojo (**`Mascota`**) en la barra superior.
 
 ---
 
