@@ -408,9 +408,21 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             <button
               type="button"
               class="seg-btn"
+              [class.is-active]="toolMode() === 'select' && !spacePanning()"
+              (click)="setToolMode('select')"
+              title="Seleccionar cualquier anotación, nota o dibujo con un clic, o arrastrar un recuadro para seleccionar varios"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 3l14 9-6.5 1.5L9.5 20 5 3z"/>
+              </svg>
+              <span class="tool-btn-label">Seleccionar</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
               [class.is-active]="toolMode() === 'text' && !spacePanning()"
               (click)="setToolMode('text')"
-              title="Seleccionar texto del PDF (incluso sobre textos ya resaltados)"
+              title="Seleccionar texto del PDF para resaltar, subrayar, anotar o crear conceptos"
             >
               <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 7V4h16v3M9 20h6M12 4v16"/>
@@ -455,18 +467,6 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                 <circle cx="19" cy="5" r="2"/>
               </svg>
               <span class="tool-btn-label">Dibujar</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              [class.is-active]="toolMode() === 'select' && !spacePanning()"
-              (click)="setToolMode('select')"
-              title="Dibujar un recuadro arrastrando el ratón para seleccionar una o varias anotaciones en el PDF"
-            >
-              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-                <rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2.5"/>
-              </svg>
-              <span class="tool-btn-label">Seleccionar</span>
             </button>
             <button
               type="button"
@@ -2955,69 +2955,13 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               }
             </p>
 
-            @if (selectedTrayAnnotations().length > 0) {
-              <div class="tray-selection-bar no-print">
-                <span class="tray-sel-count">
-                  <strong>{{ selectedTrayAnnotations().length }}</strong>
-                  {{
-                    selectedTrayAnnotations().length === 1
-                      ? 'anotación seleccionada'
-                      : 'anotaciones seleccionadas'
-                  }}
-                </span>
-
-                <div class="tray-sel-actions">
-                  <select
-                    class="select tray-sel-group-select"
-                    [ngModel]="''"
-                    (ngModelChange)="assignSelectionToGroup($event)"
-                    title="Agregar las anotaciones seleccionadas a un subgrupo existente"
-                  >
-                    <option value="" disabled>Agregar a subgrupo…</option>
-                    <option value="__none__">Quitar de subgrupo</option>
-                    @for (g of customGroups(); track g) {
-                      <option [value]="g">{{ g }}</option>
-                    }
-                  </select>
-
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-emerald"
-                    (click)="createSubgroupFromSelection()"
-                  >
-                    + Crear subgrupo con seleccionadas
-                  </button>
-
-                  @if (selectedTrayAnnotations().length < filteredTrayAnnotations().length) {
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      (click)="selectAllTrayItems()"
-                    >
-                      Seleccionar todas ({{ filteredTrayAnnotations().length }})
-                    </button>
-                  }
-
-                  @if (selectedTrayAnnotations().length > 1) {
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-danger"
-                      (click)="deleteSelectedTrayItems()"
-                    >
-                      Eliminar ({{ selectedTrayAnnotations().length }})
-                    </button>
-                  }
-
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    (click)="clearTraySelection()"
-                  >
-                    Limpiar
-                  </button>
-                </div>
-              </div>
-            }
+            <!-- Dedicated Fixed Contextual Bar for Anotaciones y resaltados (zero layout shift!) -->
+            <div class="tray-fixed-ribbon-wrap no-print">
+              <app-selection-ribbon
+                [state]="trayContextRibbon()"
+                emptyText="Un clic selecciona una anotación · Shift / Ctrl o arrastra para seleccionar varias · Doble clic va al PDF"
+              />
+            </div>
 
             <div
               #trayScrollBody
@@ -3730,6 +3674,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   readonly activeColor = signal('#FEF08A');
   readonly pendingFreeTextBg = signal<string | null>(null);
+  readonly textMarkupAction = signal<'ask' | 'highlight' | 'underline'>('ask');
+  readonly textDefaultGroup = signal<string>('');
   readonly pendingSelection = signal<PendingSelection | null>(null);
   readonly pendingKind = signal<'selection' | 'free_note' | 'free_text'>('selection');
   readonly pendingGroupTitle = signal('');
@@ -4013,7 +3959,80 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       };
     }
 
-    // 3. Selected object(s) in PDF or Anotaciones y resaltados
+    // 3. Active Text tool with live text selection OR text-markup preset tools
+    const pendingSel = this.pendingSelection();
+    if (loaded && mode === 'text' && pendingSel && this.pendingKind() === 'selection') {
+      const items: SelectionRibbonItem[] = [
+        {
+          kind: 'color-dots',
+          id: 'text-sel-color',
+          colors: this.palette,
+          activeColor: this.activeColor(),
+          onSelect: (c) => {
+            if (c) this.activeColor.set(c);
+          },
+        },
+        { kind: 'divider', id: 'text-sel-div-1' },
+        {
+          kind: 'button',
+          id: 'text-sel-hl',
+          label: 'Resaltar',
+          primary: true,
+          onClick: () => this.savePendingAnnotation('highlight'),
+        },
+        {
+          kind: 'button',
+          id: 'text-sel-ul',
+          label: 'Subrayar',
+          onClick: () => this.savePendingAnnotation('underline'),
+        },
+        {
+          kind: 'button',
+          id: 'text-sel-note',
+          label: 'Nota',
+          active: this.showNoteComposer(),
+          onClick: () => this.showNoteComposer.set(!this.showNoteComposer()),
+        },
+        {
+          kind: 'button',
+          id: 'text-sel-node',
+          label: '+ Concepto',
+          onClick: () => this.saveAndCreateNode(),
+        },
+        {
+          kind: 'button',
+          id: 'text-sel-rel',
+          label: 'Relacionar',
+          onClick: () => this.saveAndRelateToVideo(),
+        },
+        {
+          kind: 'button',
+          id: 'text-sel-bm',
+          label: 'Marcador',
+          onClick: () => this.createBookmarkFromPendingSelection(),
+        },
+        {
+          kind: 'select',
+          id: 'text-sel-grp',
+          label: 'Subgrupo:',
+          value: this.pendingGroupTitle(),
+          options: [
+            { value: '', label: 'Sin subgrupo' },
+            ...groups.map((g) => ({ value: g, label: g })),
+          ],
+          onChange: (val) => this.pendingGroupTitle.set(val),
+        },
+      ];
+      return {
+        sourceId,
+        badge: 'Texto seleccionado',
+        badgeColor: this.activeColor(),
+        items,
+        onClear: () => this.clearPendingSelection(),
+      };
+    }
+
+    // 4. Selected existing object(s) in PDF or Anotaciones y resaltados
     const selectedList =
       trayIds.size > 1
         ? anns.filter((a) => trayIds.has(a.id))
@@ -4306,7 +4325,70 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       };
     }
 
-    // 4. Secondary navigation modes with no active selection
+    // 5. Text tool active (no existing object selected) -> show standard PDF text-markup studio tools!
+    if (loaded && mode === 'text') {
+      const action = this.textMarkupAction();
+      return {
+        sourceId,
+        badge: 'Texto',
+        badgeColor: this.activeColor(),
+        hideClear: true,
+        items: [
+          {
+            kind: 'segmented',
+            id: 'text-action-mode',
+            label: 'Al seleccionar:',
+            options: [
+              {
+                label: 'Preguntar',
+                title: 'Al seleccionar texto abre las opciones para elegir entre resaltar, subrayar, nota, concepto o marcador',
+                active: action === 'ask',
+                onClick: () => this.textMarkupAction.set('ask'),
+              },
+              {
+                label: 'Resaltar',
+                title: 'Modo resaltador directo: arrastra sobre el texto para resaltarlo al instante',
+                active: action === 'highlight',
+                onClick: () => this.textMarkupAction.set('highlight'),
+              },
+              {
+                label: 'Subrayar',
+                title: 'Modo subrayador directo: arrastra sobre el texto para subrayarlo al instante',
+                active: action === 'underline',
+                onClick: () => this.textMarkupAction.set('underline'),
+              },
+            ],
+          },
+          { kind: 'divider', id: 'text-div-1' },
+          {
+            kind: 'color-dots',
+            id: 'text-color-palette',
+            label: 'Color:',
+            colors: this.palette,
+            activeColor: this.activeColor(),
+            onSelect: (c) => {
+              if (c) this.activeColor.set(c);
+            },
+          },
+          {
+            kind: 'select',
+            id: 'text-default-group',
+            label: 'Subgrupo:',
+            value: this.textDefaultGroup(),
+            options: [
+              { value: '', label: 'Sin subgrupo' },
+              ...groups.map((g) => ({ value: g, label: g })),
+            ],
+            onChange: (val) => {
+              this.textDefaultGroup.set(val);
+              this.pendingGroupTitle.set(val);
+            },
+          },
+        ],
+      };
+    }
+
+    // 6. Pointer Select & Pan modes with no active selection
     if (loaded && mode === 'select') {
       return {
         sourceId,
@@ -4316,13 +4398,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           {
             kind: 'hint',
             id: 'select-hint',
-            text: 'Arrastra un recuadro sobre el documento para seleccionar varias anotaciones o dibujos',
-          },
-          {
-            kind: 'button',
-            id: 'select-done',
-            label: 'Volver a Texto',
-            onClick: () => this.setToolMode('text'),
+            text: 'Haz clic en cualquier anotación, nota o dibujo para editarlo, o arrastra un recuadro para seleccionar varios',
           },
         ],
       };
@@ -4342,14 +4418,202 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           {
             kind: 'button',
             id: 'pan-done',
-            label: 'Volver a Texto',
-            onClick: () => this.setToolMode('text'),
+            label: 'Volver a Seleccionar',
+            onClick: () => this.setToolMode('select'),
           },
         ],
       };
     }
 
     return null;
+  });
+
+  /**
+   * Dedicated fixed contextual bar inside "Anotaciones y resaltados" so selecting 1 or N cards
+   * NEVER shifts the list down!
+   */
+  readonly trayContextRibbon = computed<SelectionToolbarState | null>(() => {
+    const selected = this.selectedTrayAnnotations();
+    const filtered = this.filteredTrayAnnotations();
+    const groups = this.customGroups();
+    const sourceId = `pdf-tray:${this.block?.id ?? 'active'}`;
+
+    if (selected.length === 0) {
+      return null;
+    }
+
+    if (selected.length > 1) {
+      const count = selected.length;
+      const items: SelectionRibbonItem[] = [
+        {
+          kind: 'button',
+          id: 'tray-bulk-new-group',
+          label: '+ Nuevo subgrupo',
+          onClick: () => this.createSubgroupFromSelection(),
+        },
+        {
+          kind: 'select',
+          id: 'tray-bulk-assign-group',
+          label: 'Subgrupo:',
+          value: '',
+          placeholder: 'Agregar a subgrupo…',
+          options: [
+            { value: '__none__', label: 'Quitar de subgrupo' },
+            ...groups.map((g) => ({ value: g, label: g })),
+          ],
+          onChange: (val) => this.assignSelectionToGroup(val),
+        },
+      ];
+      if (count < filtered.length) {
+        items.push({
+          kind: 'button',
+          id: 'tray-bulk-all',
+          label: `Todas (${filtered.length})`,
+          onClick: () => this.selectAllTrayItems(),
+        });
+      }
+      items.push({ kind: 'divider', id: 'tray-bulk-div' });
+      items.push({
+        kind: 'button',
+        id: 'tray-bulk-del',
+        label: `Eliminar (${count})`,
+        danger: true,
+        onClick: () => void this.deleteSelectedTrayItems(),
+      });
+
+      return {
+        sourceId,
+        badge: `${count} seleccionadas`,
+        items,
+        onClear: () => this.clearTraySelection(),
+      };
+    }
+
+    const target = selected[0];
+    const items: SelectionRibbonItem[] = [];
+
+    if (target.noteFormatJson?.kind === 'free_text') {
+      items.push({
+        kind: 'color-dots',
+        id: 'tray-ft-bg',
+        label: 'Fondo:',
+        colors: [...this.palette, '#FFFCF5'],
+        activeColor: target.noteFormatJson?.bgColorHex ?? null,
+        allowTransparent: true,
+        onSelect: (c) => this.changeFreeTextBgColor(target, c),
+      });
+    } else if (target.noteFormatJson?.kind === 'drawing') {
+      items.push({
+        kind: 'color-dots',
+        id: 'tray-draw-color',
+        colors: this.drawingPalette,
+        activeColor: target.colorHex,
+        allowCustom: true,
+        onSelect: (c) => {
+          if (c) this.changeAnnotationColor(target, c);
+        },
+      });
+    } else {
+      items.push({
+        kind: 'color-dots',
+        id: 'tray-ann-color',
+        colors: target.annotationType === 'note' ? this.notePalette : this.palette,
+        activeColor: target.colorHex,
+        onSelect: (c) => {
+          if (c) this.changeAnnotationColor(target, c);
+        },
+      });
+    }
+
+    items.push({ kind: 'divider', id: 'tray-div-1' });
+    items.push({
+      kind: 'button',
+      id: 'tray-edit',
+      label: target.noteText ? 'Editar' : 'Agregar nota',
+      onClick: () => this.openEditorFromMenu(target),
+    });
+
+    if (target.pageNumber !== null) {
+      items.push({
+        kind: 'button',
+        id: 'tray-go-pdf',
+        label: `Ver en PDF (p. ${target.pageNumber})`,
+        primary: true,
+        onClick: () => this.jumpToAnnotationInPdf(target),
+      });
+    }
+
+    if (this.hasLinkedNode(target.id)) {
+      items.push({
+        kind: 'button',
+        id: 'tray-go-node',
+        label: 'Ir al concepto',
+        onClick: () => this.jumpToLinkedNode(target),
+      });
+    } else {
+      items.push({
+        kind: 'button',
+        id: 'tray-add-node',
+        label: '+ Concepto',
+        onClick: () => this.emitNodeFromExistingAnnotation(target),
+      });
+    }
+
+    items.push({
+      kind: 'button',
+      id: 'tray-relate',
+      label: 'Relacionar',
+      onClick: () => this.relateAnnotationToVideo(target),
+    });
+
+    items.push({
+      kind: 'select',
+      id: 'tray-group',
+      label: 'Subgrupo:',
+      value: target.groupTitle || '',
+      options: [
+        { value: '', label: 'Sin subgrupo' },
+        ...groups.map((g) => ({ value: g, label: g })),
+      ],
+      onChange: (val) => this.assignAnnotationToGroup(target, val),
+    });
+
+    items.push({
+      kind: 'button',
+      id: 'tray-new-group',
+      label: '+ Nuevo subgrupo',
+      onClick: () => this.createSubgroupFromSelection(),
+    });
+
+    if (filtered.length > 1) {
+      items.push({
+        kind: 'button',
+        id: 'tray-sel-all',
+        label: `Todas (${filtered.length})`,
+        onClick: () => this.selectAllTrayItems(),
+      });
+    }
+
+    items.push({ kind: 'divider', id: 'tray-div-2' });
+    items.push({
+      kind: 'button',
+      id: 'tray-del',
+      label: 'Eliminar',
+      danger: true,
+      onClick: () => void this.requestDeleteAnnotation(target),
+    });
+
+    const pageTag = target.pageNumber ? ` · p. ${target.pageNumber}` : '';
+    return {
+      sourceId,
+      badge: `${this.formatAnnotationKind(target)}${pageTag}`,
+      badgeColor:
+        target.noteFormatJson?.kind === 'free_text'
+          ? (target.noteFormatJson?.bgColorHex ?? null)
+          : target.colorHex,
+      items,
+      onClear: () => this.clearTraySelection(),
+    };
   });
 
   readonly totalBookmarksCount = computed<number>(() => {
@@ -9962,6 +10226,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     const first = rects[0];
     this.pendingKind.set('selection');
+    this.pendingGroupTitle.set(this.textDefaultGroup());
     this.pendingSelection.set({
       pageNumber,
       rects,
@@ -9971,6 +10236,14 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     });
     this.showNoteComposer.set(false);
     this.pendingNoteText.set('');
+
+    // Instant one-gesture highlight/underline when chosen in the Texto contextual ribbon
+    const quickAction = this.textMarkupAction();
+    if (quickAction === 'highlight') {
+      this.savePendingAnnotation('highlight');
+    } else if (quickAction === 'underline') {
+      this.savePendingAnnotation('underline');
+    }
   }
 
   onStageMouseDown(event: MouseEvent, pageNumber: number): void {

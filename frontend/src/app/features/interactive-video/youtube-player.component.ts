@@ -1350,28 +1350,13 @@ function parseTimeStringToSeconds(raw: string | number): number {
             </div>
           </div>
 
-          <!-- Bulk selection bar -->
-          @if (selectedTrayIds().size > 0) {
-            <div class="tray-selection-bar">
-              <span>
-                <strong>{{ selectedTrayIds().size }}</strong>
-                {{ selectedTrayIds().size === 1 ? 'anotación seleccionada' : 'anotaciones seleccionadas' }}
-              </span>
-              <div class="tray-sel-actions">
-                <button type="button" class="btn btn-sm btn-emerald" (click)="createSubgroupFromSelection()">
-                  + Crear subgrupo con seleccionadas
-                </button>
-                @if (selectedTrayIds().size > 1) {
-                  <button type="button" class="btn btn-sm btn-danger" (click)="deleteSelectedTrayItems()">
-                    Eliminar ({{ selectedTrayIds().size }})
-                  </button>
-                }
-                <button type="button" class="btn btn-sm" (click)="clearTraySelection()">
-                  Limpiar
-                </button>
-              </div>
-            </div>
-          }
+          <!-- Dedicated Fixed Contextual Bar inside Video Annotations Tray (zero layout shift!) -->
+          <div class="tray-fixed-ribbon-wrap no-print">
+            <app-selection-ribbon
+              [state]="videoTrayContextRibbon()"
+              emptyText="Un clic selecciona una nota o texto libre · Shift / Ctrl o arrastra para seleccionar varias"
+            />
+          </div>
 
           <div
             #trayScrollBody
@@ -2374,6 +2359,124 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     }
 
     return null;
+  });
+
+  readonly videoTrayContextRibbon = computed<SelectionToolbarState | null>(() => {
+    const trayIds = this.selectedTrayIds();
+    const anns = this.annotations();
+    const groups = this.customGroups();
+    const sourceId = `video-tray:${this.block?.id ?? 'active'}`;
+
+    const selected = anns.filter((a) => trayIds.has(a.id));
+    if (selected.length === 0) return null;
+
+    if (selected.length > 1) {
+      const count = selected.length;
+      return {
+        sourceId,
+        badge: `${count} seleccionadas`,
+        items: [
+          {
+            kind: 'button',
+            id: 'vtray-bulk-group',
+            label: '+ Nuevo subgrupo',
+            onClick: () => this.createSubgroupFromSelection(),
+          },
+          { kind: 'divider', id: 'vtray-bulk-div' },
+          {
+            kind: 'button',
+            id: 'vtray-bulk-del',
+            label: `Eliminar (${count})`,
+            danger: true,
+            onClick: () => void this.deleteSelectedTrayItems(),
+          },
+        ],
+        onClear: () => this.clearTraySelection(),
+      };
+    }
+
+    const target = selected[0];
+    const isFree = target.noteFormatJson?.kind === 'free_text';
+    const items: SelectionRibbonItem[] = [
+      {
+        kind: 'button',
+        id: 'vtray-edit',
+        label: 'Editar',
+        onClick: () => this.startEditAnnotation(target),
+      },
+      {
+        kind: 'button',
+        id: 'vtray-seek',
+        label: `Ir a ${this.formatTime(target.noteFormatJson?.videoStartSec ?? 0)}`,
+        primary: true,
+        onClick: () => this.jumpToVideoAnnotation(target),
+      },
+      {
+        kind: 'button',
+        id: 'vtray-convert',
+        label: isFree ? 'A tarjeta de nota' : 'A texto libre',
+        onClick: () => this.toggleNoteVsFreeText(target),
+      },
+    ];
+
+    if (this.hasLinkedNode(target.id)) {
+      items.push({
+        kind: 'button',
+        id: 'vtray-jump-node',
+        label: 'Ir al concepto',
+        onClick: () => this.jumpToLinkedNode(target),
+      });
+    } else {
+      items.push({
+        kind: 'button',
+        id: 'vtray-create-node',
+        label: '+ Concepto',
+        onClick: () => this.emitNodeFromAnnotation(target),
+      });
+    }
+
+    items.push({
+      kind: 'button',
+      id: 'vtray-relate',
+      label: 'Relacionar',
+      onClick: () => this.relateAnnotationToPdf(target),
+    });
+
+    items.push({
+      kind: 'select',
+      id: 'vtray-group',
+      label: 'Subgrupo:',
+      value: target.groupTitle || '',
+      options: [
+        { value: '', label: 'Sin subgrupo' },
+        ...groups.map((g) => ({ value: g, label: g })),
+      ],
+      onChange: (val) => this.assignAnnotationGroup(target, val),
+    });
+
+    items.push({
+      kind: 'button',
+      id: 'vtray-new-group',
+      label: '+ Nuevo subgrupo',
+      onClick: () => this.createSubgroupFromSelection(),
+    });
+
+    items.push({ kind: 'divider', id: 'vtray-div-del' });
+    items.push({
+      kind: 'button',
+      id: 'vtray-del',
+      label: 'Eliminar',
+      danger: true,
+      onClick: () => void this.requestDeleteAnnotation(target),
+    });
+
+    return {
+      sourceId,
+      badge: `${isFree ? 'Texto libre' : 'Nota'} · ${this.formatAnnRange(target)}`,
+      badgeColor: target.colorHex,
+      items,
+      onClear: () => this.clearTraySelection(),
+    };
   });
 
   constructor() {

@@ -1053,6 +1053,17 @@
   background-color: var(--border-strong);
 }
 
+.tray-fixed-ribbon-wrap {
+  margin: 0.4rem 0 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.tray-fixed-ribbon-wrap .selection-ribbon {
+  border-bottom: none;
+}
+
 .tray-resize-bar:hover .tray-resize-pill {
   width: 68px;
   background-color: var(--accent-primary);

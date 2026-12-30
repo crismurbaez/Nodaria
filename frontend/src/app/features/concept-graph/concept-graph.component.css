@@ -238,7 +238,9 @@
 .edge-hit-path {
   fill: none;
   stroke: transparent;
-  stroke-width: 18;
+  stroke-width: 24;
+  pointer-events: stroke;
+  cursor: pointer;
 }
 
 .edge-line {
@@ -365,11 +367,20 @@
   fill: var(--accent-emerald);
 }
 
+.edge-bend-stem {
+  stroke: var(--accent-primary);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+  opacity: 0.78;
+  pointer-events: none;
+}
+
 .edge-bend-handle {
   fill: var(--bg-surface);
   stroke: var(--accent-primary);
-  stroke-width: 2;
+  stroke-width: 2.2;
   cursor: move;
+  filter: drop-shadow(0 1px 3px rgba(15, 23, 42, 0.25));
 }
 
 /* Nodes & Shapes */

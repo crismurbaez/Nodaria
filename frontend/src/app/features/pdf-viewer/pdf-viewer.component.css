@@ -1554,7 +1554,7 @@
 }
 
 .pdf-page-stage.select-mode {
-  cursor: crosshair;
+  cursor: default;
   user-select: none;
 }
 
@@ -1989,6 +1989,17 @@
 }
 
 /* Continuous Summary Flow View (looks like a clean study summary following PDF paragraphs!) */
+.tray-fixed-ribbon-wrap {
+  margin: 0.45rem 0 0.55rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.tray-fixed-ribbon-wrap .selection-ribbon {
+  border-bottom: none;
+}
+
 .tray-selection-bar {
   display: flex;
   flex-wrap: wrap;

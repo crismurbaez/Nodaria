@@ -74,6 +74,10 @@ interface RenderEdge {
   endHandleY: number;
   bendX: number;
   bendY: number;
+  curveMidX: number;
+  curveMidY: number;
+  bendHandleX: number;
+  bendHandleY: number;
   labelX: number;
   labelY: number;
   fromLabel: string;
@@ -332,6 +336,7 @@ type GraphUndoAction =
                 class="edge-group"
                 [class.is-selected]="selectedEdgeId() === item.edge.id"
                 [class.is-related]="isEdgeRelated(item.edge.id)"
+                (pointerdown)="onEdgePointerDown($event, item.edge)"
                 (click)="selectEdge(item.edge, $event)"
                 (dblclick)="openInlineEdgeLabelEditor(item.edge, $event)"
                 (contextmenu)="onEdgeContextMenu($event, item.edge)"
@@ -570,17 +575,24 @@ type GraphUndoAction =
                 >
                   <title>Arrastra esta punta para mover el destino a otro lado o a otro concepto</title>
                 </circle>
+                <line
+                  [attr.x1]="selItem.curveMidX"
+                  [attr.y1]="selItem.curveMidY"
+                  [attr.x2]="selItem.bendHandleX"
+                  [attr.y2]="selItem.bendHandleY"
+                  class="edge-bend-stem"
+                />
                 <rect
-                  [attr.x]="selItem.bendX - 6"
-                  [attr.y]="selItem.bendY - 6"
-                  width="12"
-                  height="12"
+                  [attr.x]="selItem.bendHandleX - 6.5"
+                  [attr.y]="selItem.bendHandleY - 6.5"
+                  width="13"
+                  height="13"
                   rx="2.5"
-                  [attr.transform]="'rotate(45 ' + selItem.bendX + ' ' + selItem.bendY + ')'"
+                  [attr.transform]="'rotate(45 ' + selItem.bendHandleX + ' ' + selItem.bendHandleY + ')'"
                   class="edge-bend-handle"
                   (pointerdown)="onEdgeBendPointerDown($event, selItem.edge)"
                 >
-                  <title>Arrastra para curvar o reacomodar la trayectoria</title>
+                  <title>Arrastra esta manija para curvar o doblar la conexión</title>
                 </rect>
               </g>
             }
@@ -1536,6 +1548,33 @@ export class ConceptGraphComponent implements OnChanges {
         labelT,
       );
 
+      // Compute midpoint on the actual rendered curve and separate the bend handle clearly from the label pill!
+      const curveMidPt = this.pointOnEdgePath(
+        x1,
+        y1,
+        x2,
+        y2,
+        curveType,
+        bendOffsetX,
+        bendOffsetY,
+        0.5,
+      );
+      const edgeDx = x2 - x1;
+      const edgeDy = y2 - y1;
+      const edgeLen = Math.hypot(edgeDx, edgeDy) || 1;
+      // Unit normal pointing cleanly upward/outward so the bend handle never collides with label text
+      let nx = -edgeDy / edgeLen;
+      let ny = edgeDx / edgeLen;
+      if (ny > 0.2) {
+        nx = -nx;
+        ny = -ny;
+      }
+      const hasLabel = Boolean(edge.relationLabel || style.labelHtml);
+      const nearLabel = Math.hypot(curveMidPt.x - labelPt.x, curveMidPt.y - labelPt.y) < 44;
+      const offsetDist = hasLabel || nearLabel ? 36 : 22;
+      const bendHandleX = curveMidPt.x + nx * offsetDist;
+      const bendHandleY = curveMidPt.y + ny * offsetDist;
+
       // Place start/end tip handles slightly along the line so they sit cleanly clear of node borders
       const startPt = this.pointOnEdgePath(x1, y1, x2, y2, curveType, bendOffsetX, bendOffsetY, 0.04);
       const endPt = this.pointOnEdgePath(x1, y1, x2, y2, curveType, bendOffsetX, bendOffsetY, 0.96);
@@ -1553,6 +1592,10 @@ export class ConceptGraphComponent implements OnChanges {
         endHandleY: endPt.y,
         bendX,
         bendY,
+        curveMidX: curveMidPt.x,
+        curveMidY: curveMidPt.y,
+        bendHandleX,
+        bendHandleY,
         labelX: labelPt.x,
         labelY: labelPt.y,
         fromLabel: from.label,
@@ -3169,12 +3212,22 @@ export class ConceptGraphComponent implements OnChanges {
     this.clearNodeSelection();
   }
 
+  onEdgePointerDown(event: PointerEvent, edge: ConceptEdge): void {
+    if (event.button !== 0) return;
+    if (this.canvasTool() === 'pan' || this.spacePanning()) return;
+    event.stopPropagation();
+    this.closeContextMenu();
+    this.selectedEdgeId.set(edge.id);
+    this.selectedNodeId.set(null);
+    this.selectedNodeIds.set(new Set());
+  }
+
   selectEdge(edge: ConceptEdge, event: MouseEvent): void {
     event.stopPropagation();
     this.closeContextMenu();
     this.selectedEdgeId.set(edge.id);
     this.selectedNodeId.set(null);
-    this.showEdgeStylePopover.set(true);
+    this.selectedNodeIds.set(new Set());
   }
 
   startClickConnectMode(node: ConceptNode): void {
