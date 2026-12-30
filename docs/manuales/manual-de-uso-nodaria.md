@@ -85,13 +85,18 @@ Si tu documento PDF incluye un índice de marcadores, Nodaria los muestra autom�
 - **Crear marcadores (con texto seleccionado y ubicación automática en orden del PDF):** selecciona cualquier título o frase en el PDF y pulsa **`📑 Marcador`** en la barra flotante (o pulsa **`+ Nuevo`** en el panel, **`+`** sobre un marcador para agregar un submarcador, o **clic derecho en el PDF → `📑 Crear marcador aquí`**). Si seleccionaste texto, aparecerá ya escrito en el cuadro para que lo dejes igual o lo modifiques. Al crearlo, se coloca **automáticamente en el lugar que le corresponde según el orden del PDF** y hace un **suave parpadeo estilo respiración** durante unos segundos para que lo ubiques al instante.
 - **Arrastrar, renombrar o eliminar marcadores:** puedes **arrastrar cualquier marcador** desde el ícono `⋮⋮` hacia arriba o abajo para reordenarlo (o soltarlo justo sobre otro marcador para anidarlo como submarcador), renombrarlo con **`✎`** o eliminarlo con **`×`**. Al pulsar **`Guardar en PDF`** (`Ctrl + S`) o **`Exportar copia PDF`**, tus marcadores y su orden se guardan en el archivo para verlos también en otros lectores de PDF.
 
-### Crear resaltados, subrayados de colores, notas y textos libres con formato visual
-Puedes elegir entre cinco herramientas en la barra del visor:
+### Crear resaltados, subrayados de colores, notas, textos libres, dibujos y figuras
+Puedes elegir entre siete herramientas en la barra del visor:
 1. **`Texto`:** selecciona cualquier palabra o párrafo con el mouse. **Puedes volver a seleccionar texto que ya tiene resaltados o subrayados** (completo o solo una parte) para combinar distintas anotaciones encima sin perder lo anterior.
-2. **`Caja / Diagrama`:** ideal para gráficos, fórmulas o ilustraciones; mantén presionado el mouse y dibuja un rectángulo sobre la zona que quieres destacar.
-3. **`+ Nota`:** haz clic en cualquier parte de la página (o clic derecho → **`+ Agregar nota aquí`**) para crear una tarjeta de nota desplegable.
-4. **`+ Texto libre`:** haz clic en cualquier lugar del documento (o clic derecho → **`+ Agregar texto libre aquí`**) para escribir texto directamente sobre la página sin recuadro de tarjeta, igual que los textos libres traídos de otros lectores de PDF.
-5. **`✋ Mover`:** desplaza el documento con la mano.
+2. **`Seleccionar`:** dibuja un recuadro arrastrando el mouse para seleccionar varias anotaciones, dibujos o resaltados a la vez.
+3. **`Diagrama`:** ideal para gráficos, fórmulas o ilustraciones; mantén presionado el mouse y dibuja un rectángulo sobre la zona que quieres destacar.
+4. **`Nota`:** haz clic en cualquier parte de la página (o clic derecho → **`+ Agregar nota aquí`**) para crear una tarjeta de nota desplegable.
+5. **`Texto libre`:** haz clic en cualquier lugar del documento (o clic derecho → **`+ Agregar texto libre aquí`**) para escribir texto directamente sobre la página sin recuadro de tarjeta, igual que los textos libres traídos de otros lectores de PDF.
+6. **`Dibujar`:** abre la barra de dibujo y figuras directamente sobre el PDF para trazar:
+   - **`Lápiz`** *(trazo libre a mano alzada)*, **`Flecha`**, **`Línea`**, **`Óvalo`** y **`Rectángulo`** *(mantén **`Shift`** mientras arrastras para trazar círculos/cuadrados perfectos o flechas/líneas en ángulos rectos y de 45°)*.
+   - Elige **color** (paleta rápida o selector personalizado), **grosor** (`Fino`, `Medio`, `Grueso`, `Extra`), **estilo de trazo** (`Llena` o `Punteada`), **relleno suave** en óvalos/rectángulos y **opacidad** (`100 %` o `50 %`).
+   - **Modificar cualquier dibujo o figura (tanto nuevos como traídos de otros lectores):** haz **un clic** para seleccionarlo y ver su recuadro: arrastra la pestaña **`⋮⋮`** para **moverlo**, arrastra el **cuadrado azul en la esquina inferior derecha** para **cambiar su tamaño**, o haz **clic derecho** para cambiar color, grosor, línea llena/punteada, relleno, puntas de flecha (`—`, `→`, `←`, `↔`), agregar nota, crear concepto en el mapa, relacionar con un video/PDF o eliminarlo (también con **`Delete` / `Supr`** y deshacer con **`Ctrl + Z`**). Al pulsar **`Guardar PDF`** o **`Exportar PDF`**, todos tus dibujos nuevos o modificados se guardan en formato estándar visibles en otros lectores de PDF.
+7. **`Mover`:** desplaza el documento con la mano.
 
 Al seleccionar texto o dibujar una caja aparecerá una **barra flotante** con:
 - **Paleta de colores** (aplicable tanto a resaltados como a **subrayados de distintos colores**) y un selector opcional de **subgrupo**.

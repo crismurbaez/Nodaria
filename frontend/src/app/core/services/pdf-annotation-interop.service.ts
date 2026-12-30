@@ -179,8 +179,6 @@ export class PdfAnnotationInteropService {
         : [];
     const usedPdfLibIndices = new Set<number>();
 
-    const diagItems: Array<Record<string, unknown>> = [];
-
     // Extract normalized text boxes once per page so external highlights get their exact selectedText
     const pageTextItems = await this.extractPageNormalizedTextItems(page, viewport);
 
@@ -190,9 +188,6 @@ export class PdfAnnotationInteropService {
       const raw = rawAnnotations[idx];
       const subtype = raw.subtype ?? '';
       if (!SUPPORTED_EXTERNAL_SUBTYPES.has(subtype)) {
-        if (subtype && subtype !== 'Link' && subtype !== 'Popup' && subtype !== 'Widget') {
-          diagItems.push({ id: raw.id, subtype, status: 'unsupported_subtype', rect: raw.rect });
-        }
         continue;
       }
 
@@ -262,9 +257,6 @@ export class PdfAnnotationInteropService {
           : refinedRects;
 
       if (finalRects.length === 0) {
-        if (drawingShapeType) {
-          diagItems.push({ id: raw.id, subtype, status: 'empty_rect', rawRect: raw.rect });
-        }
         continue;
       }
 
@@ -274,19 +266,7 @@ export class PdfAnnotationInteropService {
         finalRects[0].width > 0.98 &&
         finalRects[0].height > 0.98
       ) {
-        diagItems.push({ id: raw.id, subtype, status: 'skipped_fullpage_stamp', rect: finalRects[0] });
         continue;
-      }
-
-      if (drawingShapeType) {
-        diagItems.push({
-          id: raw.id,
-          subtype,
-          status: 'ok',
-          vectorOps: drawingData?.vectorOps?.length ?? 0,
-          strokes: drawingData?.strokes?.length ?? 0,
-          rect: finalRects[0],
-        });
       }
 
       const isMarkup =
@@ -358,15 +338,6 @@ export class PdfAnnotationInteropService {
         const geomUid = `pdfgeom:${geomKey}`;
         const externalUid = pl.refId ? `pdfext:${pageNumber}:${pl.refId}` : geomUid;
 
-        diagItems.push({
-          id: pl.refId,
-          subtype: pl.shapeType,
-          status: 'pdflib_only',
-          vectorOps: pl.vectorOps.length,
-          strokes: pl.strokes.length,
-          rect: pl.rect,
-        });
-
         extracted.push({
           externalId: `${pageNumber}:${pl.refId ?? `pl-${i}`}`,
           externalUid,
@@ -389,13 +360,6 @@ export class PdfAnnotationInteropService {
           },
         });
       }
-    }
-
-    if (diagItems.length > 0) {
-      console.info(
-        `[Nodaria PDF dibujos pág. ${pageNumber}] pdfLibLoaded=${pdfLibDrawings.length > 0 || !hasAnyDrawing}, items:`,
-        diagItems,
-      );
     }
 
     return extracted;
@@ -2025,6 +1989,46 @@ export class PdfAnnotationInteropService {
     return [box.x + nx * box.width, box.y + (1 - ny) * box.height];
   }
 
+  private extractStrokesFromVectorOps(
+    drawing: PdfDrawingData,
+    currentBox?: PdfAnnotationRect,
+  ): Array<Array<[number, number]>> {
+    const ops = drawing.vectorOps ?? [];
+    if (ops.length === 0) return [];
+    const orig = drawing.origBox;
+    const scaleX = orig && currentBox && orig.width > 1e-5 ? currentBox.width / orig.width : 1;
+    const scaleY = orig && currentBox && orig.height > 1e-5 ? currentBox.height / orig.height : 1;
+    const offX = drawing.offsetX ?? 0;
+    const offY = drawing.offsetY ?? 0;
+
+    const mapPt = (sx: number, sy: number): [number, number] => {
+      let nx = sx / 1000;
+      let ny = sy / 1000;
+      if (orig && currentBox) {
+        nx = currentBox.x + (nx - orig.x) * scaleX;
+        ny = currentBox.y + (ny - orig.y) * scaleY;
+      } else {
+        nx += offX;
+        ny += offY;
+      }
+      return [this.clamp01(nx), this.clamp01(ny)];
+    };
+
+    const strokes: Array<Array<[number, number]>> = [];
+    for (const op of ops) {
+      const nums = op.d.match(/-?\d+(?:\.\d+)?/g);
+      if (!nums || nums.length < 4) continue;
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        pts.push(mapPt(Number(nums[i]), Number(nums[i + 1])));
+      }
+      if (pts.length >= 2) {
+        strokes.push(pts);
+      }
+    }
+    return strokes;
+  }
+
   private buildPdfLibDrawingDict(
     pdfDoc: PDFDocument,
     _ann: TextAnnotation,
@@ -2077,9 +2081,13 @@ export class PdfAnnotationInteropService {
       return dict;
     }
 
-    if (drawing.shapeType === 'ink' && drawing.strokes && drawing.strokes.length > 0) {
+    if (drawing.shapeType === 'ink' || drawing.shapeType === 'stamp') {
       dict.set(PDFName.of('Subtype'), PDFName.of('Ink'));
-      const inkListArrays = drawing.strokes
+      const sourceStrokes =
+        drawing.strokes && drawing.strokes.length > 0
+          ? drawing.strokes
+          : this.extractStrokesFromVectorOps(drawing, _ann.rectsJson?.[0]);
+      const inkListArrays = sourceStrokes
         .filter((s) => s.length >= 2)
         .map((stroke) => {
           const coords: PDFNumber[] = [];

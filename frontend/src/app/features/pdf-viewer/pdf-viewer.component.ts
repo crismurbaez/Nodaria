@@ -86,7 +86,8 @@ export interface NodeFromPdfRequest {
   suggestedSummary: string;
 }
 
-type ViewerToolMode = 'text' | 'select' | 'box' | 'free_note' | 'free_text' | 'pan';
+type ViewerToolMode = 'text' | 'select' | 'box' | 'free_note' | 'free_text' | 'draw' | 'pan';
+type DrawToolShape = 'ink' | 'arrow' | 'line' | 'circle' | 'square';
 type TrayScopeMode = 'visible' | 'all' | 'range';
 type TrayGroupByMode = 'custom' | 'type_color' | 'color' | 'type' | 'page';
 type TrayViewMode = 'summary' | 'cards';
@@ -464,6 +465,19 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             <button
               type="button"
               class="seg-btn"
+              [class.is-active]="toolMode() === 'draw' && !spacePanning()"
+              (click)="setToolMode('draw')"
+              title="Dibujar a mano alzada o trazar flechas, líneas, óvalos y rectángulos sobre el PDF"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M2 17c2-4 5-6 8-4s4 6 8 2c1.5-1.5 2.5-3.5 4-6"/>
+                <circle cx="19" cy="5" r="2"/>
+              </svg>
+              <span class="tool-btn-label">Dibujar</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
               [class.is-active]="toolMode() === 'pan' || spacePanning()"
               (click)="setToolMode('pan')"
               title="Mover el documento arrastrando con la mano (también puedes mantener Espacio)"
@@ -614,6 +628,184 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
           </div>
         </div>
       </header>
+
+      <!-- Drawing & Geometric Shapes Sub-Bar (shown when Dibujar tool is active) -->
+      @if (toolMode() === 'draw' && pdfLoaded()) {
+        <div class="pdf-draw-bar no-print" (click)="$event.stopPropagation()">
+          <div class="segmented-group" role="group" aria-label="Tipo de dibujo o figura">
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawShape() === 'ink'"
+              (click)="drawShape.set('ink')"
+              title="Dibujo a mano alzada"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 17c3-5 6-5 9-1s6 3 9-3"/>
+              </svg>
+              <span>Lápiz</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawShape() === 'arrow'"
+              (click)="drawShape.set('arrow')"
+              title="Flecha recta (mantén Shift para ángulos rectos)"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <line stroke-linecap="round" x1="5" y1="19" x2="19" y2="5"/>
+                <polyline stroke-linecap="round" stroke-linejoin="round" points="11 5 19 5 19 13"/>
+              </svg>
+              <span>Flecha</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawShape() === 'line'"
+              (click)="drawShape.set('line')"
+              title="Línea recta (mantén Shift para línea horizontal/vertical)"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <line stroke-linecap="round" x1="4" y1="19" x2="20" y2="5"/>
+              </svg>
+              <span>Línea</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawShape() === 'circle'"
+              (click)="drawShape.set('circle')"
+              title="Óvalo o círculo (mantén Shift para círculo perfecto)"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <ellipse cx="12" cy="12" rx="9" ry="6.5"/>
+              </svg>
+              <span>Óvalo</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawShape() === 'square'"
+              (click)="drawShape.set('square')"
+              title="Rectángulo o cuadrado (mantén Shift para cuadrado perfecto)"
+            >
+              <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                <rect x="4" y="5" width="16" height="14" rx="1.5"/>
+              </svg>
+              <span>Rectángulo</span>
+            </button>
+          </div>
+
+          <div class="draw-colors-wrap" role="group" aria-label="Color de trazo">
+            @for (c of drawingPalette; track c) {
+              <button
+                type="button"
+                class="color-dot"
+                [style.backgroundColor]="c"
+                [class.active]="drawColor().toUpperCase() === c"
+                (click)="drawColor.set(c)"
+                [attr.aria-label]="'Color ' + c"
+              ></button>
+            }
+            <label class="draw-custom-color" title="Elegir otro color personalizado">
+              <input
+                type="color"
+                [ngModel]="drawColor()"
+                (ngModelChange)="drawColor.set($event)"
+              />
+            </label>
+          </div>
+
+          <div class="segmented-group" role="group" aria-label="Grosor del trazo">
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawStrokeNorm() <= 0.003"
+              (click)="drawStrokeNorm.set(0.0024)"
+              title="Trazo fino"
+            >
+              Fino
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawStrokeNorm() > 0.003 && drawStrokeNorm() <= 0.0055"
+              (click)="drawStrokeNorm.set(0.0042)"
+              title="Trazo medio"
+            >
+              Medio
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawStrokeNorm() > 0.0055 && drawStrokeNorm() <= 0.009"
+              (click)="drawStrokeNorm.set(0.007)"
+              title="Trazo grueso"
+            >
+              Grueso
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawStrokeNorm() > 0.009"
+              (click)="drawStrokeNorm.set(0.0115)"
+              title="Trazo extra grueso"
+            >
+              Extra
+            </button>
+          </div>
+
+          <div class="segmented-group" role="group" aria-label="Estilo de trazo">
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="!drawDashed()"
+              (click)="drawDashed.set(false)"
+            >
+              Llena
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              [class.is-active]="drawDashed()"
+              (click)="drawDashed.set(true)"
+            >
+              Punteada
+            </button>
+          </div>
+
+          @if (drawShape() === 'circle' || drawShape() === 'square') {
+            <button
+              type="button"
+              class="btn btn-sm"
+              [class.btn-primary]="drawFilled()"
+              (click)="drawFilled.set(!drawFilled())"
+              title="Activar o desactivar relleno suave dentro de la figura"
+            >
+              {{ drawFilled() ? 'Con relleno' : 'Sin relleno' }}
+            </button>
+          }
+
+          <button
+            type="button"
+            class="btn btn-sm"
+            [class.btn-primary]="drawOpacity() < 0.9"
+            (click)="drawOpacity.set(drawOpacity() < 0.9 ? 1 : 0.5)"
+            title="Alternar entre trazo opaco (100%) o semitransparente (50%)"
+          >
+            {{ drawOpacity() < 0.9 ? '50 %' : '100 %' }}
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-sm"
+            (click)="setToolMode('text')"
+            title="Terminar de dibujar y volver a selección de texto"
+          >
+            Listo
+          </button>
+        </div>
+      }
 
       <input
         #fallbackFileInput
@@ -1119,7 +1311,8 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             <div
               class="pdf-page-stage"
               [attr.data-slot-page]="slot.pageNumber"
-              [class.box-mode]="toolMode() === 'box' && !spacePanning()"
+              [class.box-mode]="(toolMode() === 'box' || toolMode() === 'draw') && !spacePanning()"
+              [class.draw-mode]="toolMode() === 'draw' && !spacePanning()"
               [class.select-mode]="toolMode() === 'select' && !spacePanning()"
               [class.free-note-mode]="(toolMode() === 'free_note' || toolMode() === 'free_text') && !spacePanning()"
               [class.pan-mode]="isPanActive()"
@@ -1278,7 +1471,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                           <g
                             class="pdf-drawing-group"
                             [attr.data-ann-id]="ann.id"
-                            [attr.transform]="getDrawingTranslateTransform(d)"
+                            [attr.transform]="getDrawingSvgTransform(d, ann.rectsJson?.[0])"
                           >
                             @for (op of d.vectorOps; track $index) {
                               <path
@@ -1286,9 +1479,9 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                                 [attr.fill]="op.fill ? (d.colorOverridden ? ann.colorHex : op.fill) : 'none'"
                                 [attr.fill-rule]="op.fillRule || null"
                                 [attr.stroke]="op.stroke ? (d.colorOverridden ? ann.colorHex : op.stroke) : 'none'"
-                                [attr.stroke-width]="op.stroke ? getDrawingStrokePxFromNorm(op.strokeWidthNorm ?? d.strokeWidthNorm, slot.width) : null"
-                                [attr.opacity]="op.opacity ?? d.opacity ?? 1"
-                                [attr.stroke-dasharray]="op.dashed ? '6 4' : null"
+                                [attr.stroke-width]="op.stroke ? getDrawingStrokePxFromNorm(d.styleOverridden ? d.strokeWidthNorm : (op.strokeWidthNorm ?? d.strokeWidthNorm), slot.width) : null"
+                                [attr.opacity]="d.styleOverridden ? (d.opacity ?? 1) : (op.opacity ?? d.opacity ?? 1)"
+                                [attr.stroke-dasharray]="(d.styleOverridden ? d.dashed : op.dashed) ? '6 4' : null"
                                 stroke-linecap="round"
                                 stroke-linejoin="round"
                                 vector-effect="non-scaling-stroke"
@@ -1474,7 +1667,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                     }
                   </svg>
 
-                  <!-- Selection & drag-move frame for selected/related drawings (never blocks text selection at rest!) -->
+                  <!-- Selection, drag-move & corner resize frame for selected/related drawings (never blocks text selection at rest!) -->
                   @for (ann of drawingAnnotationsForPage(slot.pageNumber); track ann.id) {
                     @if (
                       (selectedAnnotationId() === ann.id ||
@@ -1496,15 +1689,95 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                         <button
                           type="button"
                           class="pdf-drawing-move-pill"
-                          title="Arrastra para mover este dibujo o figura"
+                          title="Arrastra para mover este dibujo o figura (clic derecho para editar estilo)"
                           (mousedown)="startDraggingBoxAnnotation($event, ann, slot.pageNumber)"
                           (click)="$event.stopPropagation()"
                           (contextmenu)="onStageContextMenu($event, slot.pageNumber)"
                         >
                           ⋮⋮ {{ formatAnnotationKind(ann) }}
                         </button>
+                        <div
+                          class="pdf-drawing-resize-handle"
+                          title="Arrastra para cambiar el tamaño de este dibujo o figura"
+                          (mousedown)="startResizingDrawing($event, ann, slot.pageNumber)"
+                          (click)="$event.stopPropagation()"
+                        ></div>
                       </div>
                     }
+                  }
+                }
+
+                <!-- Live Preview Overlay while drawing a new freehand stroke, arrow, line, oval, or rectangle -->
+                @if (activeDrawPreview(); as dp) {
+                  @if (dp.pageNumber === slot.pageNumber) {
+                    @let sw = getDrawingStrokePxFromNorm(drawStrokeNorm(), slot.width);
+                    <svg
+                      class="pdf-drawing-svg is-live-preview"
+                      [attr.viewBox]="'0 0 ' + slot.width + ' ' + slot.height"
+                    >
+                      <g [attr.opacity]="drawOpacity()">
+                        @if (dp.shape === 'ink') {
+                          <path
+                            [attr.d]="buildLiveInkPath(dp.points, slot.width, slot.height)"
+                            fill="none"
+                            [attr.stroke]="drawColor()"
+                            [attr.stroke-width]="sw"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            [attr.stroke-dasharray]="drawDashed() ? '6 4' : null"
+                          />
+                        } @else if (dp.shape === 'circle') {
+                          @let b = buildRectFromEndpoints(dp.start, dp.end);
+                          <ellipse
+                            [attr.cx]="(b.x + b.width / 2) * slot.width"
+                            [attr.cy]="(b.y + b.height / 2) * slot.height"
+                            [attr.rx]="Math.max(1, (b.width * slot.width) / 2)"
+                            [attr.ry]="Math.max(1, (b.height * slot.height) / 2)"
+                            [attr.fill]="drawFilled() ? drawColor() : 'none'"
+                            [attr.fill-opacity]="drawFilled() ? 0.22 : null"
+                            [attr.stroke]="drawColor()"
+                            [attr.stroke-width]="sw"
+                            [attr.stroke-dasharray]="drawDashed() ? '6 4' : null"
+                          />
+                        } @else if (dp.shape === 'square') {
+                          @let b = buildRectFromEndpoints(dp.start, dp.end);
+                          <rect
+                            [attr.x]="b.x * slot.width"
+                            [attr.y]="b.y * slot.height"
+                            [attr.width]="Math.max(1, b.width * slot.width)"
+                            [attr.height]="Math.max(1, b.height * slot.height)"
+                            [attr.fill]="drawFilled() ? drawColor() : 'none'"
+                            [attr.fill-opacity]="drawFilled() ? 0.22 : null"
+                            [attr.stroke]="drawColor()"
+                            [attr.stroke-width]="sw"
+                            [attr.stroke-dasharray]="drawDashed() ? '6 4' : null"
+                          />
+                        } @else {
+                          <line
+                            [attr.x1]="dp.start[0] * slot.width"
+                            [attr.y1]="dp.start[1] * slot.height"
+                            [attr.x2]="dp.end[0] * slot.width"
+                            [attr.y2]="dp.end[1] * slot.height"
+                            [attr.stroke]="drawColor()"
+                            [attr.stroke-width]="sw"
+                            stroke-linecap="round"
+                            [attr.stroke-dasharray]="drawDashed() ? '6 4' : null"
+                          />
+                          @if (dp.shape === 'arrow') {
+                            @if (buildLiveArrowHead(dp.start, dp.end, slot.width, slot.height, sw); as arrD) {
+                              <path
+                                [attr.d]="arrD"
+                                fill="none"
+                                [attr.stroke]="drawColor()"
+                                [attr.stroke-width]="sw"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            }
+                          }
+                        }
+                      </g>
+                    </svg>
                   }
                 }
 
@@ -2127,7 +2400,135 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               }
             </div>
 
-            @if (target.noteFormatJson?.kind !== 'free_text') {
+            @if (target.noteFormatJson?.kind === 'drawing' && target.noteFormatJson?.drawing; as drawCfg) {
+              <div class="ctx-colors">
+                @for (color of drawingPalette; track color) {
+                  <button
+                    type="button"
+                    class="color-dot"
+                    [style.backgroundColor]="color"
+                    [class.active]="target.colorHex.toUpperCase() === color"
+                    (click)="changeAnnotationColor(target, color)"
+                    [attr.aria-label]="'Cambiar color a ' + color"
+                  ></button>
+                }
+                <label class="draw-custom-color" title="Elegir color personalizado" (click)="$event.stopPropagation()">
+                  <input
+                    type="color"
+                    [ngModel]="target.colorHex"
+                    (ngModelChange)="changeAnnotationColor(target, $event)"
+                  />
+                </label>
+              </div>
+
+              <div class="ctx-submenu-group" (click)="$event.stopPropagation()">
+                <span class="ctx-sub-label">Grosor:</span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="drawCfg.strokeWidthNorm <= 0.003"
+                  (click)="updateDrawingStyle(target, { strokeWidthNorm: 0.0024 })"
+                >
+                  Fino
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="drawCfg.strokeWidthNorm > 0.003 && drawCfg.strokeWidthNorm <= 0.0055"
+                  (click)="updateDrawingStyle(target, { strokeWidthNorm: 0.0042 })"
+                >
+                  Medio
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="drawCfg.strokeWidthNorm > 0.0055 && drawCfg.strokeWidthNorm <= 0.009"
+                  (click)="updateDrawingStyle(target, { strokeWidthNorm: 0.007 })"
+                >
+                  Grueso
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="drawCfg.strokeWidthNorm > 0.009"
+                  (click)="updateDrawingStyle(target, { strokeWidthNorm: 0.0115 })"
+                >
+                  Extra
+                </button>
+              </div>
+
+              <div class="ctx-submenu-group" (click)="$event.stopPropagation()">
+                <span class="ctx-sub-label">Trazo:</span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="!drawCfg.dashed"
+                  (click)="updateDrawingStyle(target, { dashed: false })"
+                >
+                  Llena
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="!!drawCfg.dashed"
+                  (click)="updateDrawingStyle(target, { dashed: true })"
+                >
+                  Punteada
+                </button>
+                @if (
+                  drawCfg.shapeType === 'circle' ||
+                  drawCfg.shapeType === 'square' ||
+                  drawCfg.shapeType === 'polygon'
+                ) {
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="!!drawCfg.fillColorHex"
+                    (click)="updateDrawingStyle(target, { fillColorHex: drawCfg.fillColorHex ? null : target.colorHex })"
+                  >
+                    {{ drawCfg.fillColorHex ? 'Quitar relleno' : 'Relleno' }}
+                  </button>
+                }
+              </div>
+
+              @if (drawCfg.shapeType === 'line' || drawCfg.shapeType === 'polyline') {
+                <div class="ctx-submenu-group" (click)="$event.stopPropagation()">
+                  <span class="ctx-sub-label">Punta:</span>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="!drawCfg.lineEndings || (drawCfg.lineEndings[0] === 'None' && drawCfg.lineEndings[1] === 'None')"
+                    (click)="updateDrawingStyle(target, { lineEndings: ['None', 'None'] })"
+                  >
+                    —
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="drawCfg.lineEndings?.[0] === 'None' && drawCfg.lineEndings?.[1] === 'OpenArrow'"
+                    (click)="updateDrawingStyle(target, { lineEndings: ['None', 'OpenArrow'] })"
+                  >
+                    →
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="drawCfg.lineEndings?.[0] === 'OpenArrow' && drawCfg.lineEndings?.[1] === 'None'"
+                    (click)="updateDrawingStyle(target, { lineEndings: ['OpenArrow', 'None'] })"
+                  >
+                    ←
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="drawCfg.lineEndings?.[0] === 'OpenArrow' && drawCfg.lineEndings?.[1] === 'OpenArrow'"
+                    (click)="updateDrawingStyle(target, { lineEndings: ['OpenArrow', 'OpenArrow'] })"
+                  >
+                    ↔
+                  </button>
+                </div>
+              }
+            } @else if (target.noteFormatJson?.kind !== 'free_text') {
               <div class="ctx-colors">
                 @for (color of palette; track color) {
                   <button
@@ -3180,7 +3581,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
                             preserveAspectRatio="xMidYMid meet"
                             aria-hidden="true"
                           >
-                            <g [attr.transform]="getDrawingTranslateTransform(drawPreview)">
+                            <g [attr.transform]="getDrawingSvgTransform(drawPreview, ann.rectsJson?.[0])">
                               @for (op of drawPreview.vectorOps; track $index) {
                                 <path
                                   [attr.d]="op.d"
@@ -3402,7 +3803,32 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     '#DDD6FE',
     '#FECACA',
   ];
+  readonly drawingPalette = [
+    '#16A34A',
+    '#2563EB',
+    '#06B6D4',
+    '#DC2626',
+    '#EA580C',
+    '#7C3AED',
+    '#CA8A04',
+    '#1F2937',
+  ];
   readonly notePalette = ['#FEF08A', '#BFDBFE', '#BBF7D0', '#FBCFE8', '#FFFCF5'];
+
+  // Drawing & Geometric Shapes Studio state
+  readonly drawShape = signal<DrawToolShape>('ink');
+  readonly drawColor = signal<string>('#16A34A');
+  readonly drawStrokeNorm = signal<number>(0.0042);
+  readonly drawDashed = signal<boolean>(false);
+  readonly drawFilled = signal<boolean>(false);
+  readonly drawOpacity = signal<number>(1);
+  readonly activeDrawPreview = signal<{
+    pageNumber: number;
+    shape: DrawToolShape;
+    points: Array<[number, number]>;
+    start: [number, number];
+    end: [number, number];
+  } | null>(null);
 
   readonly pdfLoaded = signal(false);
   readonly loadingPdf = signal(false);
@@ -3580,7 +4006,8 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.contextMenu() !== null ||
       this.overlapPicker() !== null ||
       this.toolMode() === 'free_note' ||
-      this.toolMode() === 'free_text',
+      this.toolMode() === 'free_text' ||
+      this.toolMode() === 'draw',
   );
 
   readonly totalBookmarksCount = computed<number>(() => {
@@ -3978,6 +4405,15 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     startClientY: number;
     origRects: PdfAnnotationRect[];
     origDrawing?: PdfDrawingData | null;
+    moved: boolean;
+  } | null = null;
+  private drawingResizeState: {
+    ann: TextAnnotation;
+    pageNumber: number;
+    startClientX: number;
+    startClientY: number;
+    origBox: PdfAnnotationRect;
+    origDrawing: PdfDrawingData;
     moved: boolean;
   } | null = null;
   private freeTextResizeState: {
@@ -4532,7 +4968,82 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
 
-    // 2. Dragging a standalone Diagram Box
+    // 2. Resizing a Drawing or Geometric Shape (both imported /AP drawings and new Nodaria shapes!)
+    if (this.drawingResizeState) {
+      const rz = this.drawingResizeState;
+      const stageEl = this.findStageElement(rz.pageNumber);
+      if (!stageEl) return;
+      const stageRect = stageEl.getBoundingClientRect();
+      if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+      const dxPx = event.clientX - rz.startClientX;
+      const dyPx = event.clientY - rz.startClientY;
+      if (Math.hypot(dxPx, dyPx) > 2) {
+        rz.moved = true;
+      }
+      if (!rz.moved) return;
+
+      const nextW = Number(
+        Math.max(0.015, Math.min(1 - rz.origBox.x, rz.origBox.width + dxPx / stageRect.width)).toFixed(4),
+      );
+      const nextH = Number(
+        Math.max(0.012, Math.min(1 - rz.origBox.y, rz.origBox.height + dyPx / stageRect.height)).toFixed(4),
+      );
+      const nextBox: PdfAnnotationRect = {
+        x: rz.origBox.x,
+        y: rz.origBox.y,
+        width: nextW,
+        height: nextH,
+      };
+
+      const scaleX = rz.origBox.width > 1e-5 ? nextW / rz.origBox.width : 1;
+      const scaleY = rz.origBox.height > 1e-5 ? nextH / rz.origBox.height : 1;
+
+      // Capture immutable original box for /AP vectorOps affine transform
+      const baseOrigBox: PdfAnnotationRect = rz.origDrawing.origBox ?? {
+        x: Number((rz.origBox.x - (rz.origDrawing.offsetX ?? 0)).toFixed(4)),
+        y: Number((rz.origBox.y - (rz.origDrawing.offsetY ?? 0)).toFixed(4)),
+        width: rz.origBox.width,
+        height: rz.origBox.height,
+      };
+
+      const resizedDrawing: PdfDrawingData = {
+        ...rz.origDrawing,
+        origBox: baseOrigBox,
+        ...(rz.origDrawing.strokes
+          ? {
+              strokes: rz.origDrawing.strokes.map((stroke) =>
+                stroke.map(
+                  ([px, py]) =>
+                    [
+                      Number(this.clamp01(rz.origBox.x + (px - rz.origBox.x) * scaleX).toFixed(4)),
+                      Number(this.clamp01(rz.origBox.y + (py - rz.origBox.y) * scaleY).toFixed(4)),
+                    ] as [number, number],
+                ),
+              ),
+            }
+          : {}),
+      };
+
+      this.annotations.set(
+        this.annotations().map((item) =>
+          item.id === rz.ann.id
+            ? {
+                ...item,
+                rectsJson: [nextBox],
+                noteFormatJson: {
+                  ...(item.noteFormatJson ?? {}),
+                  kind: 'drawing',
+                  drawing: resizedDrawing,
+                },
+              }
+            : item,
+        ),
+      );
+      return;
+    }
+
+    // 2b. Dragging a standalone Diagram Box or Drawing/Shape
     if (this.boxDragState) {
       const drag = this.boxDragState;
       const stageEl = this.findStageElement(drag.pageNumber);
@@ -4768,6 +5279,57 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
           },
           error: () => {
             this.errorMessage.set('No se pudo guardar la nueva ubicación.');
+          },
+        });
+      return;
+    }
+
+    if (this.activeDrawPreview()) {
+      const dp = this.activeDrawPreview()!;
+      void this.finishActiveDrawing(dp.pageNumber);
+      return;
+    }
+
+    if (this.drawingResizeState) {
+      const rz = this.drawingResizeState;
+      this.drawingResizeState = null;
+      this.draggingNoteId.set(null);
+      if (!rz.moved) return;
+
+      const updatedLocal = this.annotations().find((a) => a.id === rz.ann.id);
+      if (!updatedLocal || !updatedLocal.rectsJson) return;
+
+      if (updatedLocal.externalUid?.startsWith('pdfext:')) {
+        this.registerExternalDeletionIfNeeded(rz.ann);
+      }
+      const nextExternalUid = updatedLocal.externalUid?.startsWith('pdfext:')
+        ? null
+        : updatedLocal.externalUid;
+
+      if (updatedLocal.id.startsWith('local-')) {
+        this.pushPdfUndo({ kind: 'update', before: this.cloneAnn(rz.ann), label: 'tamaño de dibujo' });
+        this.setAnnotationsAndBroadcast(this.annotations());
+        this.unsavedPdfChanges.update((c) => c + 1);
+        return;
+      }
+
+      this.annotationApi
+        .updateAnnotation(updatedLocal.id, {
+          rectsJson: updatedLocal.rectsJson,
+          externalUid: nextExternalUid ?? null,
+          noteFormatJson: updatedLocal.noteFormatJson ?? null,
+        })
+        .subscribe({
+          next: (saved) => {
+            this.pushPdfUndo({ kind: 'update', before: this.cloneAnn(rz.ann), label: 'tamaño de dibujo' });
+            const nextList = this.annotations().map((item) =>
+              item.id === saved.id ? saved : item,
+            );
+            this.setAnnotationsAndBroadcast(nextList);
+            this.unsavedPdfChanges.update((c) => c + 1);
+          },
+          error: () => {
+            this.errorMessage.set('No se pudo guardar el nuevo tamaño del dibujo.');
           },
         });
       return;
@@ -5219,6 +5781,163 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     const dy = (drawing.offsetY ?? 0) * 1000;
     if (Math.abs(dx) < 0.05 && Math.abs(dy) < 0.05) return null;
     return `translate(${dx.toFixed(1)} ${dy.toFixed(1)})`;
+  }
+
+  /**
+   * Computes exact SVG affine transform for /AP vectorOps supporting BOTH drag-move AND resize!
+   */
+  getDrawingSvgTransform(
+    drawing: PdfDrawingData,
+    currentBox?: PdfAnnotationRect,
+  ): string | null {
+    const orig = drawing.origBox;
+    if (orig && currentBox && orig.width > 1e-5 && orig.height > 1e-5) {
+      const sx = currentBox.width / orig.width;
+      const sy = currentBox.height / orig.height;
+      const cx = currentBox.x * 1000;
+      const cy = currentBox.y * 1000;
+      const ox = orig.x * 1000;
+      const oy = orig.y * 1000;
+      return `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) scale(${sx.toFixed(4)} ${sy.toFixed(4)}) translate(${(-ox).toFixed(1)} ${(-oy).toFixed(1)})`;
+    }
+    return this.getDrawingTranslateTransform(drawing);
+  }
+
+  buildLiveInkPath(points: Array<[number, number]>, pageW: number, pageH: number): string {
+    if (points.length < 2) return '';
+    return points
+      .map(
+        ([x, y], idx) =>
+          `${idx === 0 ? 'M' : 'L'}${(x * pageW).toFixed(1)} ${(y * pageH).toFixed(1)}`,
+      )
+      .join(' ');
+  }
+
+  buildRectFromEndpoints(
+    start: [number, number],
+    end: [number, number],
+  ): PdfAnnotationRect {
+    const x = Math.min(start[0], end[0]);
+    const y = Math.min(start[1], end[1]);
+    return {
+      x,
+      y,
+      width: Math.max(0.002, Math.abs(end[0] - start[0])),
+      height: Math.max(0.002, Math.abs(end[1] - start[1])),
+    };
+  }
+
+  buildLiveArrowHead(
+    start: [number, number],
+    end: [number, number],
+    pageW: number,
+    pageH: number,
+    strokeW: number,
+  ): string | null {
+    const x1 = start[0] * pageW;
+    const y1 = start[1] * pageH;
+    const x2 = end[0] * pageW;
+    const y2 = end[1] * pageH;
+    if (Math.hypot(x2 - x1, y2 - y1) < 6) return null;
+    const arrowSize = Math.max(9, Math.min(20, strokeW * 3.8));
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const spread = Math.PI / 6.5;
+    const lx = x2 - arrowSize * Math.cos(angle - spread);
+    const ly = y2 - arrowSize * Math.sin(angle - spread);
+    const rx = x2 - arrowSize * Math.cos(angle + spread);
+    const ry = y2 - arrowSize * Math.sin(angle + spread);
+    return `M${lx.toFixed(1)} ${ly.toFixed(1)} L${x2.toFixed(1)} ${y2.toFixed(1)} L${rx.toFixed(1)} ${ry.toFixed(1)}`;
+  }
+
+  startResizingDrawing(
+    event: MouseEvent,
+    ann: TextAnnotation,
+    pageNumber: number,
+  ): void {
+    if (event.button !== 0 || this.isPanActive()) return;
+    const origBox = ann.rectsJson?.[0];
+    const origDrawing = ann.noteFormatJson?.drawing;
+    if (!origBox || !origDrawing) return;
+
+    event.stopPropagation();
+    event.preventDefault();
+    this.closeContextMenu();
+    this.overlapPicker.set(null);
+
+    this.draggingNoteId.set(ann.id);
+    this.drawingResizeState = {
+      ann,
+      pageNumber,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      origBox: { ...origBox },
+      origDrawing: {
+        ...origDrawing,
+        ...(origDrawing.strokes
+          ? {
+              strokes: origDrawing.strokes.map((s) =>
+                s.map(([x, y]) => [x, y] as [number, number]),
+              ),
+            }
+          : {}),
+      },
+      moved: false,
+    };
+  }
+
+  updateDrawingStyle(
+    ann: TextAnnotation,
+    patch: Partial<Pick<PdfDrawingData, 'strokeWidthNorm' | 'dashed' | 'fillColorHex' | 'lineEndings' | 'opacity'>>,
+  ): void {
+    const existing = ann.noteFormatJson?.drawing;
+    if (!existing) return;
+    const before = this.cloneAnn(ann);
+    if (ann.externalUid?.startsWith('pdfext:')) {
+      this.registerExternalDeletionIfNeeded(ann);
+    }
+    const nextExternalUid = ann.externalUid?.startsWith('pdfext:') ? null : ann.externalUid;
+    const nextDrawing: PdfDrawingData = {
+      ...existing,
+      ...patch,
+      styleOverridden: true,
+    };
+    const nextFormat: NoteFormatConfig = {
+      ...(ann.noteFormatJson ?? {}),
+      kind: 'drawing',
+      drawing: nextDrawing,
+    };
+
+    if (ann.id.startsWith('local-')) {
+      const updated: TextAnnotation = {
+        ...ann,
+        externalUid: nextExternalUid,
+        noteFormatJson: nextFormat,
+      };
+      this.pushPdfUndo({ kind: 'update', before, label: 'estilo de dibujo' });
+      this.setAnnotationsAndBroadcast(
+        this.annotations().map((item) => (item.id === updated.id ? updated : item)),
+      );
+      this.unsavedPdfChanges.update((c) => c + 1);
+      return;
+    }
+
+    this.annotationApi
+      .updateAnnotation(ann.id, {
+        externalUid: nextExternalUid ?? null,
+        noteFormatJson: nextFormat,
+      })
+      .subscribe({
+        next: (saved) => {
+          this.pushPdfUndo({ kind: 'update', before, label: 'estilo de dibujo' });
+          this.setAnnotationsAndBroadcast(
+            this.annotations().map((item) => (item.id === saved.id ? saved : item)),
+          );
+          this.unsavedPdfChanges.update((c) => c + 1);
+        },
+        error: () => {
+          this.errorMessage.set('No se pudo actualizar el estilo del dibujo.');
+        },
+      });
   }
 
   buildDrawingThumbViewBox(ann: TextAnnotation): string {
@@ -8805,19 +9524,41 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
     const mode = this.toolMode();
-    if (mode !== 'box' && mode !== 'select') {
+    if (mode !== 'box' && mode !== 'select' && mode !== 'draw') {
       return;
     }
     const target = event.target as HTMLElement;
     if (target.closest('.floating-toolbar')) {
       return;
     }
-    if (mode === 'box' && (target.closest('.pdf-floating-note') || target.closest('.pdf-free-text-box'))) {
+    if (
+      (mode === 'box' || mode === 'draw') &&
+      (target.closest('.pdf-floating-note') ||
+        target.closest('.pdf-free-text-box') ||
+        target.closest('.pdf-drawing-move-pill') ||
+        target.closest('.pdf-drawing-resize-handle'))
+    ) {
       return;
     }
 
     const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
     if (!coords) return;
+
+    if (mode === 'draw') {
+      event.preventDefault();
+      this.closeContextMenu();
+      this.overlapPicker.set(null);
+      this.clearPendingSelection();
+      const pt: [number, number] = [coords.nx, coords.ny];
+      this.activeDrawPreview.set({
+        pageNumber,
+        shape: this.drawShape(),
+        points: [pt],
+        start: pt,
+        end: pt,
+      });
+      return;
+    }
 
     if (mode === 'select') {
       event.preventDefault();
@@ -8845,6 +9586,50 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   onStageMouseMove(event: MouseEvent, pageNumber: number): void {
     if (this.spacePanning()) return;
+
+    const dp = this.activeDrawPreview();
+    if (dp && dp.pageNumber === pageNumber) {
+      const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
+      if (!coords) return;
+
+      if (dp.shape === 'ink') {
+        const last = dp.points[dp.points.length - 1];
+        if (Math.hypot(coords.nx - last[0], coords.ny - last[1]) >= 0.0022) {
+          this.activeDrawPreview.set({
+            ...dp,
+            points: [...dp.points, [coords.nx, coords.ny]],
+            end: [coords.nx, coords.ny],
+          });
+        }
+        return;
+      }
+
+      let ex = coords.nx;
+      let ey = coords.ny;
+      if (event.shiftKey) {
+        const dx = ex - dp.start[0];
+        const dy = ey - dp.start[1];
+        if (dp.shape === 'circle' || dp.shape === 'square') {
+          const stageEl = this.findStageElement(pageNumber);
+          const ratio = stageEl && stageEl.clientHeight > 0 ? stageEl.clientWidth / stageEl.clientHeight : 0.77;
+          const sizeX = Math.max(Math.abs(dx), Math.abs(dy) / ratio);
+          ex = this.clamp01(dp.start[0] + Math.sign(dx || 1) * sizeX);
+          ey = this.clamp01(dp.start[1] + Math.sign(dy || 1) * sizeX * ratio);
+        } else {
+          // Snap arrow/line to 45° increments
+          const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          const dist = Math.hypot(dx, dy);
+          ex = this.clamp01(dp.start[0] + Math.cos(angle) * dist);
+          ey = this.clamp01(dp.start[1] + Math.sin(angle) * dist);
+        }
+      }
+
+      this.activeDrawPreview.set({
+        ...dp,
+        end: [Number(ex.toFixed(4)), Number(ey.toFixed(4))],
+      });
+      return;
+    }
 
     if (this.pdfMarqueeState && this.pdfMarqueeState.pageNumber === pageNumber) {
       const coords = this.clientToNormalized(event.clientX, event.clientY, pageNumber);
@@ -8889,6 +9674,11 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   onStageMouseUp(_event: MouseEvent, pageNumber: number): void {
+    if (this.activeDrawPreview()?.pageNumber === pageNumber) {
+      void this.finishActiveDrawing(pageNumber);
+      return;
+    }
+
     if (this.pdfMarqueeState && this.pdfMarqueeState.pageNumber === pageNumber) {
       const moved = this.pdfMarqueeState.moved;
       this.pdfMarqueeState = null;
@@ -8926,6 +9716,151 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
     });
     this.showNoteComposer.set(false);
     this.pendingNoteText.set('');
+  }
+
+  private async finishActiveDrawing(pageNumber: number): Promise<void> {
+    const dp = this.activeDrawPreview();
+    this.activeDrawPreview.set(null);
+    if (!dp || dp.pageNumber !== pageNumber) return;
+
+    this.suppressNextStageClick = true;
+    setTimeout(() => (this.suppressNextStageClick = false), 80);
+
+    const colorHex = this.drawColor();
+    const strokeWidthNorm = this.drawStrokeNorm();
+    const dashed = this.drawDashed();
+    const opacity = this.drawOpacity();
+    const filled = this.drawFilled();
+
+    let drawing: PdfDrawingData;
+    let rect: PdfAnnotationRect;
+
+    if (dp.shape === 'ink') {
+      if (dp.points.length < 2) return;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const [x, y] of dp.points) {
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+      }
+      if (Math.hypot(maxX - minX, maxY - minY) < 0.008) return;
+      const pad = 0.007;
+      const rx = this.clamp01(minX - pad);
+      const ry = this.clamp01(minY - pad);
+      const rw = Math.min(1 - rx, Math.max(0.016, maxX - minX + pad * 2));
+      const rh = Math.min(1 - ry, Math.max(0.014, maxY - minY + pad * 2));
+      rect = {
+        x: Number(rx.toFixed(4)),
+        y: Number(ry.toFixed(4)),
+        width: Number(rw.toFixed(4)),
+        height: Number(rh.toFixed(4)),
+      };
+      drawing = {
+        shapeType: 'ink',
+        strokeWidthNorm,
+        opacity,
+        ...(dashed ? { dashed: true } : {}),
+        strokes: [dp.points],
+      };
+    } else if (dp.shape === 'circle' || dp.shape === 'square') {
+      const box = this.buildRectFromEndpoints(dp.start, dp.end);
+      if (box.width < 0.012 && box.height < 0.012) return;
+      rect = {
+        x: Number(box.x.toFixed(4)),
+        y: Number(box.y.toFixed(4)),
+        width: Number(Math.min(1 - box.x, Math.max(0.014, box.width)).toFixed(4)),
+        height: Number(Math.min(1 - box.y, Math.max(0.014, box.height)).toFixed(4)),
+      };
+      drawing = {
+        shapeType: dp.shape,
+        strokeWidthNorm,
+        opacity,
+        ...(dashed ? { dashed: true } : {}),
+        ...(filled ? { fillColorHex: colorHex } : {}),
+      };
+    } else {
+      // 'arrow' or 'line'
+      const dist = Math.hypot(dp.end[0] - dp.start[0], dp.end[1] - dp.start[1]);
+      if (dist < 0.012) return;
+      const box = this.buildRectFromEndpoints(dp.start, dp.end);
+      const pad = 0.008;
+      const rx = this.clamp01(box.x - pad);
+      const ry = this.clamp01(box.y - pad);
+      const rw = Math.min(1 - rx, Math.max(0.018, box.width + pad * 2));
+      const rh = Math.min(1 - ry, Math.max(0.016, box.height + pad * 2));
+      rect = {
+        x: Number(rx.toFixed(4)),
+        y: Number(ry.toFixed(4)),
+        width: Number(rw.toFixed(4)),
+        height: Number(rh.toFixed(4)),
+      };
+      drawing = {
+        shapeType: 'line',
+        strokeWidthNorm,
+        opacity,
+        ...(dashed ? { dashed: true } : {}),
+        strokes: [[dp.start, dp.end]],
+        ...(dp.shape === 'arrow' ? { lineEndings: ['None', 'OpenArrow'] } : {}),
+      };
+    }
+
+    const noteFormatJson: NoteFormatConfig = {
+      kind: 'drawing',
+      drawing,
+    };
+
+    if (this.pdfSettings.settings().storagePolicy === 'pdf_priority') {
+      const localAnn: TextAnnotation = {
+        id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        blockId: this.block.id,
+        annotationType: 'highlight',
+        colorHex,
+        startOffset: null,
+        endOffset: null,
+        pageNumber,
+        rectsJson: [rect],
+        selectedText: null,
+        noteText: null,
+        noteFormatJson,
+      };
+      this.pushPdfUndo({
+        kind: 'create',
+        annotation: this.cloneAnn(localAnn),
+        label: `nuevo ${this.formatAnnotationKind(localAnn).toLowerCase()}`,
+      });
+      this.setAnnotationsAndBroadcast(this.mergeAnnotationIntoList(this.annotations(), localAnn));
+      this.touchedPages.add(pageNumber);
+      this.unsavedPdfChanges.update((c) => c + 1);
+      return;
+    }
+
+    try {
+      const created = await firstValueFrom(
+        this.annotationApi.createAnnotation(this.block.id, {
+          annotationType: 'highlight',
+          colorHex,
+          pageNumber,
+          rectsJson: [rect],
+          selectedText: null,
+          noteText: null,
+          noteFormatJson,
+        }),
+      );
+      this.pushPdfUndo({
+        kind: 'create',
+        annotation: this.cloneAnn(created),
+        label: `nuevo ${this.formatAnnotationKind(created).toLowerCase()}`,
+      });
+      this.setAnnotationsAndBroadcast(this.mergeAnnotationIntoList(this.annotations(), created));
+      this.touchedPages.add(pageNumber);
+      this.unsavedPdfChanges.update((c) => c + 1);
+    } catch {
+      this.errorMessage.set('No se pudo guardar el dibujo en el documento.');
+    }
   }
 
   private applyPdfMarqueeSelection(
@@ -10213,24 +11148,6 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         // Backfill pixel-exact transparent raster fallback for any drawings that lacked /AP vectorOps
         void Promise.all([reconcilePromise, autoImportPromise ?? Promise.resolve()]).then(() => {
           if (token === this.renderVersion) {
-            const pageAnns = this.annotations().filter((a) => a.pageNumber === pageNumber);
-            const pageDrawings = this.drawingAnnotationsForPage(pageNumber);
-            if (flatExternal.some((e) => Boolean(e.drawingData)) || pageDrawings.length > 0) {
-              console.info(`[Nodaria PDF render pág. ${pageNumber}]`, {
-                totalAnnsOnPage: pageAnns.length,
-                drawingsOnPage: pageDrawings.length,
-                deletedUidsForPage: this.deletedExternalUids().filter(
-                  (u) => u.includes(`:${pageNumber}:`),
-                ).length,
-                sampleDrawing: pageDrawings[0]?.noteFormatJson?.drawing?.vectorOps?.[0]
-                  ? {
-                      stroke: pageDrawings[0].noteFormatJson.drawing.vectorOps[0].stroke,
-                      fill: pageDrawings[0].noteFormatJson.drawing.vectorOps[0].fill,
-                      dPreview: pageDrawings[0].noteFormatJson.drawing.vectorOps[0].d.slice(0, 80),
-                    }
-                  : null,
-              });
-            }
             void this.backfillDrawingRasterFallbacksForPage(page, pageNumber, canvas);
           }
         });

@@ -286,6 +286,43 @@
   border-bottom: 1px solid var(--border-color);
 }
 
+.pdf-draw-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.95rem;
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.draw-colors-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.draw-custom-color {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.draw-custom-color input[type='color'] {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
 .pdf-search-input {
   flex: 1 1 220px;
   max-width: 420px;
@@ -1019,6 +1056,33 @@
 .pdf-drawing-move-pill:hover {
   background-color: var(--accent-primary);
   color: #ffffff;
+}
+
+.pdf-drawing-resize-handle {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1.5px solid #ffffff;
+  background-color: var(--accent-primary);
+  box-shadow: var(--shadow-sm);
+  pointer-events: auto;
+  cursor: nwse-resize;
+}
+
+.pdf-drawing-resize-handle:hover {
+  transform: scale(1.18);
+}
+
+.pdf-drawing-svg.is-live-preview {
+  z-index: 9;
+}
+
+.pdf-page-stage.draw-mode {
+  cursor: crosshair;
+  user-select: none;
 }
 
 .ann-drawing-preview-row {

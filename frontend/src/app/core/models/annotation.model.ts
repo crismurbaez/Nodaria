@@ -53,8 +53,12 @@ export interface PdfDrawingData {
   /** Normalized translation delta applied when user drags the drawing in Nodaria */
   offsetX?: number;
   offsetY?: number;
+  /** Original normalized bounding box captured before first resize/move of /AP vectorOps */
+  origBox?: PdfAnnotationRect;
   /** Set true when user explicitly recolors the drawing in Nodaria */
   colorOverridden?: boolean;
+  /** Set true when user explicitly changes stroke width or dash style in Nodaria */
+  styleOverridden?: boolean;
   /**
    * Normalized 0..1 page points (fallback & /InkList export):
    * - ink: array of freehand strokes, each stroke is [x, y][]
