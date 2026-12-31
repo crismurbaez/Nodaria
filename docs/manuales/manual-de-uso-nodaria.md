@@ -295,8 +295,8 @@ En la barra encima del video verás el tiempo actual y, si el video dispone de s
 - Pulsa **`☾ Modo oscuro`** o **`☀ Modo claro`** en la barra superior para cambiar entre el tema claro (tonos pergamino suaves para lectura prolongada) y el tema oscuro (tonos pizarra). Tu elección queda guardada automáticamente.
 
 ### Mascota motivadora
-La polilla **Nodaria** flota libremente (sin recuadro) en la esquina inferior derecha para celebrar tus avances, **vuela en arco hacia cada ventana emergente que se abre** (avisos flotantes, diálogos de confirmación/subgrupos, Ajustes, ventana de relaciones cruzadas, pausas interactivas del video y editores flotantes del mapa de conceptos) y **da una vuelta de festejo alrededor de cada nueva sección que agregas** (PDF, Video o Texto) mientras la pantalla enfoca automáticamente la sección recién creada, volviendo sola a su esquina al terminar:
-- **Ícono de ojo (`Ocultar` / `Mostrar`):** justo debajo de la mascota tienes el botón de ojo para ocultarla cuando prefieras. Cuando quieras volver a verla, pulsa el botón del ojo (**`Mascota`**) en la barra superior.
+La polilla **Nodaria** flota libremente (sin recuadro) en la esquina inferior derecha para celebrar tus avances, **vuela en arco hacia cada ventana emergente que se abre** (avisos flotantes, diálogos de confirmación/subgrupos, Ajustes, ventana de relaciones cruzadas, pausas interactivas del video y editores flotantes del mapa de conceptos), **da una vuelta de festejo alrededor de cada nueva sección que agregas** (PDF, Video o Texto) y **viaja automáticamente entre tus ventanas desacopladas (multimonitor)** saliendo por el borde hacia la ventana donde actúas y entrando desde el borde contrario para acompañarte también ahí (sin duplicarse, y volviendo sola a la ventana principal si cierras la ventana aparte):
+- **Ícono de ojo (`Ocultar` / `Mostrar`):** justo debajo de la mascota tienes el botón de ojo para ocultarla en todas las ventanas. Cuando quieras volver a verla, pulsa el botón del ojo (**`Mascota`**) en la barra superior de cualquiera de tus ventanas.
 
 ---
 

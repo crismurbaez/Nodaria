@@ -15,7 +15,7 @@ import { WindowSyncService } from '../../core/services/window-sync.service';
     @if (toastService.toasts().length > 0) {
       <div
         class="nodaria-toast-stack no-print"
-        [class.has-mascot-companion]="mascotService.mode() === 'active' && !windowSync.isPopoutMode()"
+        [class.has-mascot-companion]="mascotService.mode() === 'active' && mascotService.isHostWindow()"
         role="region"
         aria-label="Notificaciones de Nodaria"
       >

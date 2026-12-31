@@ -29,7 +29,10 @@ export type WindowSyncMessageType =
   | 'jump_pdf'
   | 'jump_video'
   | 'jump_graph'
-  | 'lesson_updated';
+  | 'lesson_updated'
+  | 'mascot_claim'
+  | 'mascot_departed'
+  | 'mascot_mode_changed';
 
 export interface WindowSyncEnvelope<T = unknown> {
   senderId: string;

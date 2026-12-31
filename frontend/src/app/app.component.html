@@ -26,6 +26,21 @@
       </div>
 
       <div class="popout-topbar-right">
+        @if (mascotService.mode() === 'hidden') {
+          <button
+            type="button"
+            class="btn btn-sm"
+            (click)="mascotService.setMode('active')"
+            title="Volver a mostrar la mascota"
+            aria-label="Mostrar mascota"
+          >
+            <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+            <span>Mascota</span>
+          </button>
+        }
         <button
           type="button"
           class="btn btn-sm"
@@ -365,7 +380,5 @@
 
   <app-nodaria-dialog />
   <app-nodaria-toast-host />
-  @if (!windowSync.isPopoutMode()) {
-    <app-mascot-widget />
-  }
+  <app-mascot-widget />
 </div>

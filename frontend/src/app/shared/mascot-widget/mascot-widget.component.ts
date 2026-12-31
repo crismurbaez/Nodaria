@@ -13,7 +13,7 @@ import {
   untracked,
   ViewChild,
 } from '@angular/core';
-import { MascotService } from '../../core/services/mascot.service';
+import { MascotScreenEdge, MascotService } from '../../core/services/mascot.service';
 import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
 import { NodariaToastService } from '../../core/services/nodaria-toast.service';
 
@@ -61,7 +61,7 @@ const POPUP_SELECTORS: Array<{ selector: string; mode: 'toast' | 'popup'; key: s
   standalone: true,
   imports: [CommonModule],
   template: `
-    @if (mascot.mode() !== 'hidden') {
+    @if (mascot.mode() !== 'hidden' && mascot.isHostWindow()) {
       @if (sparkles().length > 0) {
         <div
           class="mascot-sparkle-layer no-print"
@@ -175,7 +175,9 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
   private domObserver: MutationObserver | null = null;
   private sparkleSeq = 0;
   private lastLapToken = 0;
+  private lastCrossToken = 0;
   private isDoingVictoryLap = false;
+  private isDepartingWindow = false;
 
   readonly showStandaloneBubble = computed(
     () =>
@@ -203,6 +205,23 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
   constructor() {
     effect(
       () => {
+        const ev = this.mascot.crossWindowEvent();
+        if (!ev || ev.token === this.lastCrossToken) return;
+        this.lastCrossToken = ev.token;
+        untracked(() => {
+          if (this.mascot.mode() !== 'active') return;
+          if (ev.kind === 'depart' && ev.targetWindowId) {
+            this.flyOutToEdge(ev.edge, ev.targetWindowId);
+          } else if (ev.kind === 'arrive') {
+            this.flyInFromEdge(ev.edge);
+          }
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
+    effect(
+      () => {
         const req = this.mascot.celebrationLapRequest();
         if (!req || req.token === this.lastLapToken) return;
         this.lastLapToken = req.token;
@@ -218,6 +237,7 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
     effect(
       () => {
         const mode = this.mascot.mode();
+        const isHost = this.mascot.isHostWindow();
         // Also subscribe to reactive dialog & toast signals for instant response
         this.dialogService.activeDialog();
         this.toastService.toasts();
@@ -229,6 +249,14 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
             this.activeTargetKey = 'rest';
             this.activeTargetEl = null;
             this.flightMode.set('rest');
+            return;
+          }
+
+          if (!isHost) {
+            this.hasInitializedPos = false;
+            if (mode === 'active') {
+              this.schedulePopupScan();
+            }
             return;
           }
 
@@ -257,7 +285,7 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
   }
 
   ngAfterViewInit(): void {
-    if (this.mascot.mode() !== 'hidden') {
+    if (this.mascot.mode() !== 'hidden' && this.mascot.isHostWindow()) {
       const target = this.mascot.mode() === 'active' ? this.detectTopmostPopup() : null;
       const initialPos = target
         ? this.computeTargetPos(target)
@@ -297,7 +325,7 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
     this.ngZone.runOutsideAngular(() => {
       this.domObserver = new MutationObserver((mutations) => {
-        if (this.mascot.mode() !== 'active' || !this.hasInitializedPos) return;
+        if (this.mascot.mode() !== 'active') return;
         // Ignore mutations inside our own mascot dock or sparkle layer
         const relevant = mutations.some((m) => {
           const node = m.target as HTMLElement | null;
@@ -340,10 +368,22 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
   }
 
   private syncToTopmostPopup(): void {
-    if (this.mascot.mode() !== 'active' || !this.hasInitializedPos) return;
-    if (this.isDoingVictoryLap) return;
+    if (this.mascot.mode() !== 'active') return;
+    if (this.isDoingVictoryLap || this.isDepartingWindow) return;
 
     const detected = this.detectTopmostPopup();
+
+    // If a popup opens in THIS window while Nodaria is currently in another window, summon her here!
+    if (!this.mascot.isHostWindow()) {
+      if (detected) {
+        this.ngZone.run(() => {
+          this.mascot.claimHostHere();
+        });
+      }
+      return;
+    }
+
+    if (!this.hasInitializedPos) return;
     const nextMode: MascotFlightMode = detected?.mode ?? 'rest';
     const nextKey = detected?.key ?? 'rest';
     const nextEl = detected?.el ?? null;
@@ -457,11 +497,121 @@ export class MascotWidgetComponent implements AfterViewInit, OnDestroy {
       this.flightRafId = null;
     }
     this.isDoingVictoryLap = false;
+    this.isDepartingWindow = false;
     if (this.isFlying()) {
       this.ngZone.run(() => {
         this.isFlying.set(false);
       });
     }
+  }
+
+  private computeOffscreenEdgePos(edge: MascotScreenEdge, refY?: number, refX?: number): { x: number; y: number } {
+    const { w, h } = this.viewportSize();
+    const clampedY = Math.round(Math.max(48, Math.min(h - MOTH_BOX_HEIGHT - 24, refY ?? h * 0.42)));
+    const clampedX = Math.round(Math.max(24, Math.min(w - MOTH_BOX_WIDTH - 24, refX ?? w * 0.5)));
+    switch (edge) {
+      case 'left':
+        return { x: -MOTH_BOX_WIDTH - 16, y: clampedY };
+      case 'right':
+        return { x: w + 16, y: clampedY };
+      case 'top':
+        return { x: clampedX, y: -MOTH_BOX_HEIGHT - 16 };
+      case 'bottom':
+        return { x: clampedX, y: h + 16 };
+    }
+  }
+
+  private flyOutToEdge(edge: MascotScreenEdge, targetWindowId: string): void {
+    const dockEl = this.dockElRef?.nativeElement;
+    if (!dockEl || !this.hasInitializedPos) {
+      this.mascot.notifyDepartureComplete(targetWindowId);
+      return;
+    }
+
+    if (this.flightRafId !== null) {
+      cancelAnimationFrame(this.flightRafId);
+      this.flightRafId = null;
+    }
+    this.isDoingVictoryLap = false;
+    this.isDepartingWindow = true;
+
+    const fromX = this.currentPos.x;
+    const fromY = this.currentPos.y;
+    const dest = this.computeOffscreenEdgePos(edge, fromY, fromX);
+    const durationMs = 340;
+    const startTime = performance.now();
+    let lastSparkleAt = 0;
+
+    this.ngZone.run(() => {
+      this.isFlying.set(true);
+    });
+
+    this.ngZone.runOutsideAngular(() => {
+      const step = (now: number) => {
+        if (!this.isDepartingWindow) return;
+        const rawT = Math.min(1, (now - startTime) / durationMs);
+        // Accelerate smoothly off-edge
+        const e = rawT * rawT;
+        const x = fromX + (dest.x - fromX) * e;
+        const y = fromY + (dest.y - fromY) * e - Math.sin(rawT * Math.PI) * 18;
+        const bankDeg = edge === 'left' ? -18 : edge === 'right' ? 18 : 0;
+
+        this.currentPos = { x, y };
+        dockEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+        const avatarEl = this.avatarElRef?.nativeElement;
+        if (avatarEl) {
+          avatarEl.style.transform = `rotate(${(bankDeg * rawT).toFixed(1)}deg) scale(${(1 + 0.08 * rawT).toFixed(3)})`;
+        }
+
+        if (rawT < 0.85 && now - lastSparkleAt > 70) {
+          lastSparkleAt = now;
+          this.spawnSparkle(x + MOTH_BOX_WIDTH * 0.5, y + 56);
+        }
+
+        if (rawT < 1) {
+          this.flightRafId = requestAnimationFrame(step);
+        } else {
+          this.flightRafId = null;
+          this.isDepartingWindow = false;
+          this.hasInitializedPos = false;
+          if (avatarEl) {
+            avatarEl.style.transform = '';
+          }
+          this.ngZone.run(() => {
+            this.isFlying.set(false);
+            this.mascot.notifyDepartureComplete(targetWindowId);
+          });
+        }
+      };
+      this.flightRafId = requestAnimationFrame(step);
+    });
+  }
+
+  private flyInFromEdge(edge: MascotScreenEdge): void {
+    if (typeof window === 'undefined') return;
+    // Wait one frame for Angular to mount <aside #dockEl> now that isHostWindow() is true
+    requestAnimationFrame(() => {
+      if (!this.mascot.isHostWindow() || this.mascot.mode() !== 'active') return;
+      const detected = this.detectTopmostPopup();
+      const dest = detected ? this.computeTargetPos(detected) : this.computeRestPos();
+      const start = this.computeOffscreenEdgePos(edge, dest.y, dest.x);
+
+      this.activeTargetKey = detected?.key ?? 'rest';
+      this.activeTargetEl = detected?.el ?? null;
+      this.flightMode.set(detected?.mode ?? 'rest');
+      this.snapTo(start);
+      this.hasInitializedPos = true;
+
+      requestAnimationFrame(() => {
+        if (!this.mascot.isHostWindow() || this.mascot.mode() !== 'active') return;
+        const freshTarget = this.detectTopmostPopup();
+        const freshDest = freshTarget ? this.computeTargetPos(freshTarget) : this.computeRestPos();
+        this.activeTargetKey = freshTarget?.key ?? 'rest';
+        this.activeTargetEl = freshTarget?.el ?? null;
+        this.flightMode.set(freshTarget?.mode ?? 'rest');
+        this.flyTo(freshDest);
+      });
+    });
   }
 
   /**
