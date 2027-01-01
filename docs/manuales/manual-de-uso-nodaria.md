@@ -23,7 +23,7 @@ Al abrir Nodaria verás cuatro zonas principales:
 Una **lección** puede representar un capítulo de un libro, una clase o un tema completo de estudio.
 
 ### Crear una lección nueva
-1. En la barra superior, pulsa **`+ Nueva lección`**.
+1. En la barra superior, pulsa **`+ Nueva lección`**. Se abrirá una ventana emergente centrada en pantalla (siempre visible sin importar en qué parte de la lección estés) y la mascota Nodaria volará junto a ella para acompañarte.
 2. Completa el formulario:
    - **Título de la lección o capítulo** *(obligatorio)*.
    - **Nombre del libro o materia** *(opcional, útil para agrupar capítulos de un mismo libro)*.
@@ -186,14 +186,13 @@ Pulsa **`⚙ Ajustes`** en la barra superior (pestaña **`Documentos PDF`**) par
    - *Guardar en Nodaria y también poder sincronizar con el PDF* *(recomendado)*: guarda al instante y te permite consultar tus apuntes aunque no tengas el PDF abierto.
    - *Guardar anotaciones solo dentro del archivo PDF*: recuerda pulsar **Guardar en PDF** o **Exportar copia PDF** antes de cerrar; en Nodaria se guardan solo los nodos conceptuales y la última página leída.
 
-### Almacenamiento local, sincronización con tu nube personal, respaldo e instalación sin conexión
-Pulsa el indicador de estado en la barra superior (por ejemplo **`Nube personal`**, **`Guardado`**, **`Pendiente`** o **`Solo local`**) o ve a **`⚙ Ajustes`** → pestaña **`Almacenamiento y sincronización`**:
+### Almacenamiento local, sincronización con Google Drive, respaldo e instalación sin conexión
+Pulsa el indicador de estado en la barra superior (por ejemplo **`Google Drive`**, **`Conectar Google Drive`** o **`Solo local`**) o ve a **`⚙ Ajustes`** → pestaña **`Almacenamiento y sincronización`**:
 - **Modo de guardado:**
-  - *Guardar en este equipo y sincronizar con tu nube personal (Gratis · Varios dispositivos)*: tus lecciones, anotaciones, mapas de conceptos y los PDF que elijas se sincronizan dentro de una carpeta propia llamada **`Nodaria`** en tu nube personal para abrirlas desde tu PC, tablet o celular sin costos adicionales. Nodaria solo puede acceder a sus propios archivos y nunca al resto de tu nube.
-  - *Guardar en este equipo y sincronizar con el servicio de pruebas*: tus cambios se guardan al instante en este equipo para estudiar sin conexión y se agrupan antes de sincronizarse para reducir el consumo de red.
+  - *Guardar en este equipo y sincronizar con Google Drive (Varios dispositivos)*: tus lecciones, anotaciones, mapas de conceptos y los PDF que elijas se sincronizan dentro de una carpeta propia llamada **`Nodaria`** en tu cuenta de Google Drive para abrirlas desde tu PC, tablet o celular. Nodaria solo puede acceder a sus propios archivos y nunca al resto de tu Google Drive.
   - *Solo en este equipo (sin conexión remota)*: todo permanece únicamente en tu dispositivo sin enviar nada a internet.
 - **Qué lecciones sincronizar:** puedes elegir entre **Sincronizar todo automáticamente** o **Elegir manualmente qué lecciones sincronizar** marcando con casillas las lecciones que desees mantener sincronizadas.
-- **Documentos PDF en tu nube:** elige si deseas sincronizar **todos tus PDF automáticamente**, **elegir manualmente con casillas qué PDF sincronizar** o **mantenerlos siempre solo en este equipo**. Cuando un PDF ya fue subido a tu nube personal desde otro equipo, Nodaria lo descarga y lo abre automáticamente en tu otro dispositivo (sin necesidad de volver a marcar la casilla en cada equipo), y también puedes traerlo en un clic con el botón **`Traer desde tu nube personal`** directamente sobre la sección del PDF.
+- **Documentos PDF en Google Drive:** elige si deseas sincronizar **todos tus PDF automáticamente**, **elegir manualmente con casillas qué PDF sincronizar** o **mantenerlos siempre solo en este equipo**. Cuando un PDF ya fue subido a Google Drive desde otro equipo, Nodaria lo descarga y lo abre automáticamente en tu otro dispositivo (sin necesidad de volver a marcar la casilla en cada equipo), y también puedes traerlo en un clic con el botón **`Traer desde Google Drive`** directamente sobre la sección del PDF.
 - **Respaldo portátil e instalación sin conexión:** usa **`Exportar respaldo completo`** para descargar una copia de seguridad con todas tus lecciones, anotaciones y mapas conceptuales, e **`Importar respaldo`** para cargarla en otro equipo. Si tu navegador lo permite, verás el botón **`⬇ Instalar app`** (en la barra superior o en Ajustes) para instalar Nodaria como aplicación en tu escritorio, tablet o celular y usarla incluso sin conexión.
 
 ---
@@ -238,16 +237,16 @@ Al pulsar **`+ Nuevo concepto`**, hacer clic derecho sobre el lienzo (**`+ Crear
 
 ## 6. Estudiar con videos interactivos (`+ Video`)
 
-Puedes sumar videos explicativos desde **YouTube**, **archivos de video en tu equipo** (MP4 / WebM sin consumo de internet) o **videos guardados en tu nube personal**, crear preguntas interactivas modificables, agregar notas y textos libres directamente sobre la imagen del video, crear conceptos (con sugerencia automática de subtítulos en YouTube) y relacionar cualquier momento del video con tus documentos PDF.
+Puedes sumar videos explicativos desde **YouTube**, **archivos de video en tu equipo** (MP4 / WebM sin consumo de internet) o **videos guardados en Google Drive**, crear preguntas interactivas modificables, agregar notas y textos libres directamente sobre la imagen del video, crear conceptos (con sugerencia automática de subtítulos en YouTube) y relacionar cualquier momento del video con tus documentos PDF.
 
 ### Agregar un video
 1. En la barra superior, pulsa **`+ Video`**.
 2. Elige el origen del video:
    - **YouTube:** escribe un título opcional, pega el enlace del video de YouTube y pulsa **`Agregar video`**.
    - **Video de este equipo:** elige un archivo de video local (MP4 / WebM). El archivo permanece en tu equipo sin consumos de red y admite todas las pausas interactivas, notas, textos libres y saltos por segundo (puedes usar **`Revincular video`** si lo mueves de carpeta).
-   - **Video en tu nube personal:** pega el enlace compartido de tu video y elige el modo de reproducción (puedes cambiarlo luego desde la barra superior del video):
-     - **`Modo interactivo con pausas`** *(recomendado para MP4 / WebM)*: reproduce con pausas automáticas, notas sobre el video y saltos por segundo al conectar tu nube personal.
-     - **`Modo vista simple (sin pausas)`**: compatible con cualquier formato que reproduzca tu nube, sin pausas automáticas.
+   - **Video en Google Drive:** pega el enlace compartido de tu video y elige el modo de reproducción (puedes cambiarlo luego desde la barra superior del video):
+     - **`Modo interactivo con pausas`** *(recomendado para MP4 / WebM)*: reproduce con pausas automáticas, notas sobre el video y saltos por segundo al conectar Google Drive.
+     - **`Modo vista simple (sin pausas)`**: compatible con cualquier formato que reproduzca Google Drive, sin pausas automáticas.
 3. Pulsa **`Agregar video`**.
 
 ### Crear y editar pausas interactivas (preguntas y minuto/segundo)
@@ -260,7 +259,7 @@ Puedes sumar videos explicativos desde **YouTube**, **archivos de video en tu eq
 
 ### Índice y capítulos del video (`📑 Índice`)
 - **Cortes automáticos de YouTube:** si un video de YouTube ya tiene capítulos o cortes definidos, Nodaria los detecta automáticamente para que los uses como índice interactivo (destacando el capítulo en curso y saltando al instante al hacer clic en cualquiera).
-- **Mostrar, ocultar y editar a tu gusto:** pulsa **`📑 Índice (N)`** en la barra encima del video para mostrarlo u ocultarlo (tu preferencia se guarda automáticamente). Desde el índice puedes pulsar **`+ Agregar corte`** (capturando el minuto/segundo actual), editar título y tiempo con **`✎`**, eliminar cualquier corte con **`×`** (con soporte de **`↶ Deshacer`**) o recuperar los cortes originales con **`↺ Traer cortes de YouTube`**. También puedes armar tu propio índice en videos locales o de tu nube personal.
+- **Mostrar, ocultar y editar a tu gusto:** pulsa **`📑 Índice (N)`** en la barra encima del video para mostrarlo u ocultarlo (tu preferencia se guarda automáticamente). Desde el índice puedes pulsar **`+ Agregar corte`** (capturando el minuto/segundo actual), editar título y tiempo con **`✎`**, eliminar cualquier corte con **`×`** (con soporte de **`↶ Deshacer`**) o recuperar los cortes originales con **`↺ Traer cortes de YouTube`**. También puedes armar tu propio índice en videos locales o de Google Drive.
 
 ### Crear conceptos, notas y textos libres sobre el video
 En la barra encima del video verás el tiempo actual y, si el video dispone de subtítulos, el indicador **`💬 Subtítulos listos`**:

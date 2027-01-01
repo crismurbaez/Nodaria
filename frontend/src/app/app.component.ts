@@ -100,9 +100,9 @@ export class AppComponent {
     if (mode === 'local_only') return 'Solo local';
     if (mode === 'google_drive') {
       const ds = this.driveSync.state();
-      if (ds.syncing) return 'Sincronizando nube…';
-      if (ds.connected) return 'Nube personal';
-      return 'Conectar nube';
+      if (ds.syncing) return 'Sincronizando Drive…';
+      if (ds.connected) return 'Google Drive';
+      return 'Conectar Google Drive';
     }
     if (st.status === 'syncing') return 'Sincronizando…';
     if (st.status === 'offline') return 'Sin conexión';

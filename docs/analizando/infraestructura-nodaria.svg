@@ -1,0 +1,243 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 760" width="1160" height="760" role="img" aria-label="Diagrama de Infraestructura de Nodaria: Frontend, Servicios Externos y Backend">
+  <defs>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#A78BFA"/>
+    </marker>
+  </defs>
+
+  <style>
+    .bg { fill: #0F141E; }
+    .title { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; font-size: 20px; font-weight: 700; fill: #F8FAFC; }
+    .subtitle { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; font-size: 12.5px; fill: #94A3B8; }
+
+    .col-fe { fill: #141E2B; stroke: #10B981; stroke-width: 1.5; rx: 14; }
+    .col-ext { fill: #151B26; stroke: #334155; stroke-width: 1.5; rx: 14; }
+    .col-be { fill: #1B1A24; stroke: #F59E0B; stroke-width: 1.5; rx: 14; }
+
+    .col-title { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; font-weight: 700; letter-spacing: 0.4px; }
+    .col-sub { font-family: "Segoe UI", system-ui, sans-serif; font-size: 11px; fill: #94A3B8; }
+
+    .card-live { fill: #112A27; stroke: #10B981; stroke-width: 1.4; rx: 10; }
+    .card-local { fill: #2B2216; stroke: #F59E0B; stroke-width: 1.4; rx: 10; }
+    .card-pending { fill: #1F1B2E; stroke: #A78BFA; stroke-width: 1.4; stroke-dasharray: 6 4; rx: 10; }
+
+    .card-title { font-family: "Segoe UI", system-ui, sans-serif; font-size: 12.5px; font-weight: 700; fill: #F1F5F9; }
+    .card-line { font-family: "Segoe UI", system-ui, sans-serif; font-size: 11px; fill: #CBD5E1; }
+
+    .pill-live { fill: #065F46; rx: 6; }
+    .pill-local { fill: #78350F; rx: 6; }
+    .pill-pending { fill: #4C1D95; rx: 6; }
+    .pill-text { font-family: "Segoe UI", system-ui, sans-serif; font-size: 9.5px; font-weight: 700; fill: #F8FAFC; text-anchor: middle; }
+
+    .legend-bg-live { fill: #0D2D26; stroke: #10B981; stroke-width: 1; rx: 8; }
+    .legend-bg-local { fill: #2B2012; stroke: #F59E0B; stroke-width: 1; rx: 8; }
+    .legend-bg-pending { fill: #211A33; stroke: #A78BFA; stroke-width: 1; stroke-dasharray: 4 3; rx: 8; }
+    .legend-text { font-family: "Segoe UI", system-ui, sans-serif; font-size: 11px; font-weight: 600; fill: #E2E8F0; }
+  </style>
+
+  <!-- Fondo -->
+  <rect class="bg" x="0" y="0" width="1160" height="760" rx="16"/>
+
+  <!-- Encabezado -->
+  <text class="title" x="28" y="36">Infraestructura de Nodaria — Frontend, Servicios Externos y Backend</text>
+  <text class="subtitle" x="28" y="56">Arquitectura híbrida Local-First (Escenario C · Opción 5 Freemium): qué corre hoy en producción ($0), qué está listo en local y qué falta implementar</text>
+
+  <!-- Leyenda -->
+  <rect class="legend-bg-live" x="28" y="68" width="286" height="26"/>
+  <circle cx="43" cy="81" r="4.5" fill="#10B981"/>
+  <text class="legend-text" x="55" y="85">Activo HOY en producción (Vercel · $0/mes)</text>
+
+  <rect class="legend-bg-local" x="326" y="68" width="256" height="26"/>
+  <circle cx="341" cy="81" r="4.5" fill="#F59E0B"/>
+  <text class="legend-text" x="353" y="85">Construido (en uso hoy solo en local)</text>
+
+  <rect class="legend-bg-pending" x="594" y="68" width="302" height="26"/>
+  <circle cx="609" cy="81" r="4.5" fill="none" stroke="#A78BFA" stroke-width="1.8"/>
+  <text class="legend-text" x="621" y="85">Pendiente por implementar (MVP / Nodaria Plus)</text>
+
+  <!-- ========================================================= -->
+  <!-- COLUMNA 1: FRONTEND                                       -->
+  <!-- ========================================================= -->
+  <rect class="col-fe" x="28" y="108" width="390" height="626"/>
+  <text class="col-title" x="46" y="133" fill="#34D399">FRONTEND · ANGULAR 18 + CSS + PWA</text>
+  <text class="col-sub" x="46" y="150">Desplegado en Vercel · Corre 100 % en el navegador ($0/mes)</text>
+
+  <!-- FE-1: UI y Secciones -->
+  <rect class="card-live" x="44" y="166" width="358" height="126"/>
+  <text class="card-title" x="58" y="188">Interfaz y Secciones Flexibles</text>
+  <rect class="pill-live" x="318" y="175" width="72" height="18"/>
+  <text class="pill-text" x="354" y="187">HOY ACTIVO</text>
+  <text class="card-line" x="58" y="208">• Visor PDF + Dibujo/Goma + Marcadores + Buscador</text>
+  <text class="card-line" x="58" y="224">• Bandeja de Anotaciones, Modo Resumen y Subgrupos</text>
+  <text class="card-line" x="58" y="240">• Mapa de Conceptos SVG infinito + Relaciones cruzadas</text>
+  <text class="card-line" x="58" y="256">• Video Interactivo (YouTube / Local / Google Drive)</text>
+  <text class="card-line" x="58" y="272">• Multimonitor + Mascota Nodaria + Avisos flotantes</text>
+
+  <!-- Flecha FE-1 -> FE-2 -->
+  <line x1="223" y1="292" x2="223" y2="306" stroke="#10B981" stroke-width="1.8" marker-end="url(#arrowGreen)"/>
+
+  <!-- FE-2: Motores en Navegador -->
+  <rect class="card-live" x="44" y="308" width="358" height="106"/>
+  <text class="card-title" x="58" y="330">Motores Locales en el Navegador</text>
+  <rect class="pill-live" x="318" y="317" width="72" height="18"/>
+  <text class="pill-text" x="354" y="329">HOY ACTIVO</text>
+  <text class="card-line" x="58" y="350">• pdfjs-dist (lectura/render) · pdf-lib (ISO 32000)</text>
+  <text class="card-line" x="58" y="366">• qpdf-wasm (reparación local de PDFs dañados)</text>
+  <text class="card-line" x="58" y="382">• BroadcastChannel (ventanas desacopladas en vivo)</text>
+  <text class="card-line" x="58" y="398">• Service Worker sw.js + Manifest (PWA offline)</text>
+
+  <!-- Flecha FE-2 -> FE-3 -->
+  <line x1="223" y1="414" x2="223" y2="428" stroke="#10B981" stroke-width="1.8" marker-end="url(#arrowGreen)"/>
+
+  <!-- FE-3: Almacenamiento Local-First -->
+  <rect class="card-live" x="44" y="430" width="358" height="126"/>
+  <text class="card-title" x="58" y="452">Capa Unificada + Almacenamiento Local</text>
+  <rect class="pill-live" x="318" y="439" width="72" height="18"/>
+  <text class="pill-text" x="354" y="451">HOY ACTIVO</text>
+  <text class="card-line" x="58" y="472">• HybridStorageRepository (Local-First + Cola sync)</text>
+  <text class="card-line" x="58" y="488">• IndexedDB (lecciones, anotaciones, nodos y aristas)</text>
+  <text class="card-line" x="58" y="504">• File System Access API (PDFs/videos sin duplicar)</text>
+  <text class="card-line" x="58" y="520">• localStorage (tema, preferencias, layout guardado)</text>
+  <text class="card-line" x="58" y="536">• Exportar / Importar respaldo .nodaria.json</text>
+
+  <!-- FE-4: Pendiente en Frontend -->
+  <rect class="card-pending" x="44" y="572" width="358" height="146"/>
+  <text class="card-title" x="58" y="594">Pendiente en Frontend</text>
+  <rect class="pill-pending" x="336" y="581" width="54" height="18"/>
+  <text class="pill-text" x="363" y="593">FALTA</text>
+  <text class="card-line" x="58" y="614">• Anotador interactivo en bloques + Texto (rich_text)</text>
+  <text class="card-line" x="58" y="630">• Modal de impresión configurable (@media print)</text>
+  <text class="card-line" x="58" y="646">• Pantallas de Cuenta, Cuota y Plan Nodaria Plus</text>
+  <text class="card-line" x="58" y="662">• Asistente de migración Free ↔ Plus (1 clic)</text>
+  <text class="card-line" x="58" y="678">• Pruebas automatizadas (unitarias y E2E)</text>
+  <text class="card-line" x="58" y="694">• Compartir / historial de versiones (Plus)</text>
+
+  <!-- ========================================================= -->
+  <!-- COLUMNA 2: SERVICIOS EXTERNOS Y PUENTES                   -->
+  <!-- ========================================================= -->
+  <rect class="col-ext" x="456" y="108" width="248" height="626"/>
+  <text class="col-title" x="472" y="133" fill="#E2E8F0">SERVICIOS Y PUENTES</text>
+  <text class="col-sub" x="472" y="150">Conexiones del navegador</text>
+
+  <!-- EXT-1: YouTube -->
+  <rect class="card-live" x="472" y="174" width="216" height="114"/>
+  <text class="card-title" x="484" y="196">YouTube IFrame API</text>
+  <rect class="pill-live" x="634" y="183" width="44" height="18"/>
+  <text class="pill-text" x="656" y="195">HOY</text>
+  <text class="card-line" x="484" y="216">• Reproducción por ID ($0)</text>
+  <text class="card-line" x="484" y="232">• Pausas interactivas / 250 ms</text>
+  <text class="card-line" x="484" y="248">• Notas, nodos y capítulos</text>
+  <text class="card-line" x="484" y="264">• Directo desde el navegador</text>
+
+  <!-- EXT-2: Google Drive -->
+  <rect class="card-live" x="472" y="314" width="216" height="154"/>
+  <text class="card-title" x="484" y="336">Google Drive Personal</text>
+  <rect class="pill-live" x="634" y="323" width="44" height="18"/>
+  <text class="pill-text" x="656" y="335">HOY</text>
+  <text class="card-line" x="484" y="356">• OAuth drive.file ($0)</text>
+  <text class="card-line" x="484" y="372">• Sync directo sin servidor</text>
+  <text class="card-line" x="484" y="388">• /Nodaria/lesson-*.json</text>
+  <text class="card-line" x="484" y="404">• tombstones.json (borrados)</text>
+  <text class="card-line" x="484" y="420">• /pdfs/*.pdf (subida reanud.)</text>
+  <text class="card-line" x="484" y="436">• Videos Drive HTML5 / embed</text>
+
+  <!-- EXT-3: Serverless YouTube Opcional -->
+  <rect class="card-pending" x="472" y="492" width="216" height="92"/>
+  <text class="card-title" x="484" y="514">Vercel /api/youtube</text>
+  <rect class="pill-pending" x="616" y="501" width="62" height="18"/>
+  <text class="pill-text" x="647" y="513">OPCIONAL</text>
+  <text class="card-line" x="484" y="534">• Función serverless ($0)</text>
+  <text class="card-line" x="484" y="550">• Extrae subtítulos/capítulos</text>
+  <text class="card-line" x="484" y="566">  en Free sin levantar BD</text>
+
+  <!-- EXT-4: Puente HTTP REST -->
+  <rect class="card-local" x="472" y="606" width="216" height="112"/>
+  <text class="card-title" x="484" y="628">Puente HTTP REST /api</text>
+  <rect class="pill-local" x="626" y="615" width="52" height="18"/>
+  <text class="pill-text" x="652" y="627">LOCAL</text>
+  <text class="card-line" x="484" y="648">• En Vercel hoy: apiUrl = ''</text>
+  <text class="card-line" x="484" y="664">• En PC local: localhost:3000</text>
+  <text class="card-line" x="484" y="680">• Futuro Plus: sync por lotes</text>
+  <text class="card-line" x="484" y="696">  hacia API + Cloudflare R2</text>
+
+  <!-- ========================================================= -->
+  <!-- COLUMNA 3: BACKEND + NUBE PLUS                            -->
+  <!-- ========================================================= -->
+  <rect class="col-be" x="742" y="108" width="390" height="626"/>
+  <text class="col-title" x="760" y="133" fill="#FBBF24">BACKEND + NUBE GESTIONADA PLUS</text>
+  <text class="col-sub" x="760" y="150">Node.js + Express + Prisma + PostgreSQL 16 (Pendiente deploy)</text>
+
+  <!-- BE-1: API REST -->
+  <rect class="card-local" x="758" y="166" width="358" height="126"/>
+  <text class="card-title" x="772" y="188">API REST /api (Express + TypeScript)</text>
+  <rect class="pill-local" x="1032" y="175" width="72" height="18"/>
+  <text class="pill-text" x="1068" y="187">LISTO LOCAL</text>
+  <text class="card-line" x="772" y="208">• /health · /preferences · /lessons · /blocks</text>
+  <text class="card-line" x="772" y="224">• /annotations (resaltados, notas, dibujos, PDF)</text>
+  <text class="card-line" x="772" y="240">• /checkpoints (pausas interactivas e intentos)</text>
+  <text class="card-line" x="772" y="256">• /graph (nodos/aristas) · /youtube (capítulos)</text>
+  <text class="card-line" x="772" y="272">• Hoy: modo monousuario (owner.ts) · sin deploy</text>
+
+  <!-- Flecha BE-1 -> BE-2 -->
+  <line x1="937" y1="292" x2="937" y2="306" stroke="#F59E0B" stroke-width="1.8" marker-end="url(#arrowAmber)"/>
+
+  <!-- BE-2: PostgreSQL + Prisma -->
+  <rect class="card-local" x="758" y="308" width="358" height="108"/>
+  <text class="card-title" x="772" y="330">PostgreSQL 16 + Prisma ORM</text>
+  <rect class="pill-local" x="1032" y="317" width="72" height="18"/>
+  <text class="pill-text" x="1068" y="329">LISTO LOCAL</text>
+  <text class="card-line" x="772" y="350">• 8 tablas relacionales + 5 migraciones aplicadas</text>
+  <text class="card-line" x="772" y="366">• users · lessons · lesson_blocks</text>
+  <text class="card-line" x="772" y="382">• text_annotations · video_checkpoints</text>
+  <text class="card-line" x="772" y="398">• checkpoint_attempts · concept_nodes / edges</text>
+
+  <!-- BE-3: Pendiente Backend Plus -->
+  <rect class="card-pending" x="758" y="432" width="358" height="132"/>
+  <text class="card-title" x="772" y="454">Módulos Backend para Nodaria Plus</text>
+  <rect class="pill-pending" x="1050" y="441" width="54" height="18"/>
+  <text class="pill-text" x="1077" y="453">FALTA</text>
+  <text class="card-line" x="772" y="474">• Autenticación multiusuario (JWT / OAuth + userId)</text>
+  <text class="card-line" x="772" y="490">• Presigned URLs para subir/bajar PDFs directo a R2</text>
+  <text class="card-line" x="772" y="506">• Control de cuotas (storageUsedBytes / Quota)</text>
+  <text class="card-line" x="772" y="522">• Webhooks de suscripción, prepagos y gracia 30 d</text>
+  <text class="card-line" x="772" y="538">• Endpoints de migración limpia Free ↔ Plus</text>
+
+  <!-- Flecha BE-3 -> BE-4 -->
+  <line x1="937" y1="564" x2="937" y2="578" stroke="#A78BFA" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrowPurple)"/>
+
+  <!-- BE-4: Nube Gestionada Plus -->
+  <rect class="card-pending" x="758" y="580" width="358" height="138"/>
+  <text class="card-title" x="772" y="602">Infraestructura Cloud Gestionada (Plus)</text>
+  <rect class="pill-pending" x="1050" y="589" width="54" height="18"/>
+  <text class="pill-text" x="1077" y="601">FALTA</text>
+  <text class="card-line" x="772" y="622">• Cloudflare R2 ($0 tráfico de descarga) para PDFs</text>
+  <text class="card-line" x="772" y="638">• Pagos: Lemon Squeezy / Paddle + Mercado Pago</text>
+  <text class="card-line" x="772" y="654">• Hosting Backend (Render / Railway / Fly.io)</text>
+  <text class="card-line" x="772" y="670">• PostgreSQL administrado (Neon / Supabase)</text>
+  <text class="card-line" x="772" y="686">• Monitoreo, backups automáticos y CI/CD</text>
+  <text class="card-line" x="772" y="702">• Autofinanciado con margen neto (~68 %–76 %)</text>
+
+  <!-- ========================================================= -->
+  <!-- CONEXIONES ENTRE COLUMNAS                                 -->
+  <!-- ========================================================= -->
+  <!-- FE-1 -> YouTube (HOY ACTIVO) -->
+  <path d="M 402 230 L 470 230" fill="none" stroke="#10B981" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+  <!-- FE-3 <-> Google Drive (HOY ACTIVO) -->
+  <path d="M 402 456 C 436 456, 436 392, 470 392" fill="none" stroke="#10B981" stroke-width="2" marker-start="url(#arrowGreen)" marker-end="url(#arrowGreen)"/>
+
+  <!-- FE-3 -> Puente HTTP REST (LOCAL / FUTURO PLUS) -->
+  <path d="M 402 522 C 438 522, 438 662, 470 662" fill="none" stroke="#F59E0B" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowAmber)"/>
+
+  <!-- Puente HTTP REST -> BE-1 API REST (LOCAL / FUTURO PLUS) -->
+  <path d="M 688 662 L 723 662 L 723 230 L 756 230" fill="none" stroke="#F59E0B" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowAmber)"/>
+
+  <!-- BE-3 -> BE-1 (Auth/R2/Pagos se conectan a la API) -->
+  <path d="M 758 498 L 732 498 L 732 252 L 756 252" fill="none" stroke="#A78BFA" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#arrowPurple)"/>
+</svg>

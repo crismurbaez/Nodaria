@@ -217,7 +217,7 @@ function parseTimeStringToSeconds(raw: string | number): number {
               target="_blank"
               rel="noopener noreferrer"
             >
-              {{ videoSourceType() === 'google_drive' ? 'Abrir en la nube ↗' : 'Abrir en YouTube ↗' }}
+              {{ videoSourceType() === 'google_drive' ? 'Abrir en Google Drive ↗' : 'Abrir en YouTube ↗' }}
             </a>
           }
         </div>
@@ -341,15 +341,15 @@ function parseTimeStringToSeconds(raw: string | number): number {
           </div>
         } @else if (driveNeedsAuth()) {
           <div class="yt-error-card">
-            <h4>Conecta tu nube personal para usar pausas interactivas</h4>
+            <h4>Conecta Google Drive para usar pausas interactivas</h4>
             <p>
               Para reproducir este video con pausas automáticas, notas y saltos exactos por
-              minuto y segundo, inicia sesión en tu nube personal. También puedes verlo en vista
+              minuto y segundo, inicia sesión en Google Drive. También puedes verlo en vista
               simple sin pausas.
             </p>
             <div class="yt-card-btn-row">
               <button type="button" class="btn btn-primary" (click)="connectDriveAndLoadVideo()">
-                Conectar tu nube personal
+                Conectar Google Drive
               </button>
               <button
                 type="button"
@@ -387,7 +387,7 @@ function parseTimeStringToSeconds(raw: string | number): number {
                 >
                   {{
                     videoSourceType() === 'google_drive'
-                      ? 'Abrir en tu nube ↗'
+                      ? 'Abrir en Google Drive ↗'
                       : 'Ver directamente en YouTube ↗'
                   }}
                 </a>
@@ -2154,7 +2154,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
   readonly sourceBadgeLabel = computed(() => {
     const src = this.videoSourceType();
     if (src === 'local_file') return 'Video local';
-    if (src === 'google_drive') return 'Video en tu nube';
+    if (src === 'google_drive') return 'Video en Google Drive';
     return 'Video YouTube';
   });
 
@@ -2164,7 +2164,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       return c.localFileName || 'Video local';
     }
     if (this.videoSourceType() === 'google_drive') {
-      return c.driveFileName || 'Video en tu nube personal';
+      return c.driveFileName || 'Video en Google Drive';
     }
     return 'Video de YouTube';
   });
@@ -4682,7 +4682,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     if (!ok) {
       this.playerError.set(
         this.driveSync.state().error ||
-          'No se pudo conectar tu nube personal. Configura el acceso en Ajustes → Almacenamiento y sincronización o usa «Vista simple».',
+          'No se pudo conectar Google Drive. Configura el acceso en Ajustes → Almacenamiento y sincronización o usa «Vista simple».',
       );
       return;
     }
@@ -4791,7 +4791,7 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     if (src === 'google_drive') {
       const driveId = content.driveFileId || extractGoogleDriveFileId(content.driveUrl || '');
       if (!driveId) {
-        this.playerError.set('El enlace del video en la nube no es válido.');
+        this.playerError.set('El enlace del video de Google Drive no es válido.');
         return;
       }
 

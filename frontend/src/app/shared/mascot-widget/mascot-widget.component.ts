@@ -52,6 +52,7 @@ const POPUP_SELECTORS: Array<{ selector: string; mode: 'toast' | 'popup'; key: s
   { selector: '.inline-canvas-editor', mode: 'popup', key: 'graph-node-editor' },
   { selector: '.inline-edge-editor', mode: 'popup', key: 'graph-edge-editor' },
   { selector: '.inline-edge-style-popover', mode: 'popup', key: 'graph-edge-style' },
+  { selector: '.create-lesson-modal-card', mode: 'popup', key: 'create-lesson' },
   { selector: '.settings-card', mode: 'popup', key: 'settings' },
   { selector: '.modal-card', mode: 'popup', key: 'checkpoint' },
 ];

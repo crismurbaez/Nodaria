@@ -112,63 +112,105 @@ type LessonLayoutUndoAction =
   ],
   template: `
     <div class="workspace-shell">
-      <!-- Inline Create Lesson Form (toggled from topbar "+ Nueva lección") -->
+      <!-- Centered Create Lesson Modal (toggled from topbar "+ Nueva lección") -->
       @if (workspace.showCreateLesson()) {
-        <form class="card action-drawer no-print" (ngSubmit)="createLesson()">
-          <div class="drawer-header">
-            <h3>Crear nueva lección</h3>
-            <button
-              type="button"
-              class="btn btn-sm"
-              (click)="workspace.showCreateLesson.set(false)"
-            >
-              Cancelar
-            </button>
-          </div>
-          <div class="create-lesson-form">
-            <input
-              type="text"
-              class="input"
-              name="lessonTitle"
-              placeholder="Título de la lección o capítulo *"
-              [ngModel]="newLessonTitle()"
-              (ngModelChange)="newLessonTitle.set($event)"
-              required
-            />
-            <input
-              type="text"
-              class="input"
-              name="bookTitle"
-              placeholder="Nombre del libro o materia (opcional)"
-              [ngModel]="newBookTitle()"
-              (ngModelChange)="newBookTitle.set($event)"
-            />
-            <input
-              type="number"
-              class="input chapter-input"
-              name="chapterOrder"
-              min="0"
-              placeholder="Cap. N.º"
-              [ngModel]="newChapterOrder()"
-              (ngModelChange)="newChapterOrder.set($event)"
-            />
-            <input
-              type="text"
-              class="input"
-              name="lessonDescription"
-              placeholder="Descripción breve (opcional)"
-              [ngModel]="newLessonDesc()"
-              (ngModelChange)="newLessonDesc.set($event)"
-            />
-            <button
-              type="submit"
-              class="btn btn-sm btn-emerald"
-              [disabled]="busy() || !newLessonTitle().trim()"
-            >
-              Guardar lección
-            </button>
-          </div>
-        </form>
+        <div
+          class="create-lesson-backdrop no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-lesson-modal-title"
+          (click)="workspace.showCreateLesson.set(false)"
+        >
+          <form
+            class="card create-lesson-modal-card"
+            (click)="$event.stopPropagation()"
+            (ngSubmit)="createLesson()"
+          >
+            <div class="drawer-header">
+              <div>
+                <h3 id="create-lesson-modal-title">Crear nueva lección</h3>
+                <p class="create-lesson-subtitle">
+                  Asigna un título y comienza a estudiar con PDFs, videos o mapas de conceptos.
+                </p>
+              </div>
+              <button
+                type="button"
+                class="close-modal-btn"
+                aria-label="Cerrar ventana de nueva lección"
+                (click)="workspace.showCreateLesson.set(false)"
+              >
+                ×
+              </button>
+            </div>
+            <div class="create-lesson-form">
+              <label class="create-lesson-field">
+                <span>Título de la lección o capítulo *</span>
+                <input
+                  #newLessonTitleInput
+                  type="text"
+                  class="input"
+                  name="lessonTitle"
+                  placeholder="Ej.: Capítulo 1 · Introducción a algoritmos"
+                  [ngModel]="newLessonTitle()"
+                  (ngModelChange)="newLessonTitle.set($event)"
+                  required
+                />
+              </label>
+              <div class="create-lesson-row">
+                <label class="create-lesson-field">
+                  <span>Libro o materia (opcional)</span>
+                  <input
+                    type="text"
+                    class="input"
+                    name="bookTitle"
+                    placeholder="Ej.: Estructuras de datos"
+                    [ngModel]="newBookTitle()"
+                    (ngModelChange)="newBookTitle.set($event)"
+                  />
+                </label>
+                <label class="create-lesson-field chapter-field">
+                  <span>Cap. N.º</span>
+                  <input
+                    type="number"
+                    class="input chapter-input"
+                    name="chapterOrder"
+                    min="0"
+                    placeholder="1"
+                    [ngModel]="newChapterOrder()"
+                    (ngModelChange)="newChapterOrder.set($event)"
+                  />
+                </label>
+              </div>
+              <label class="create-lesson-field">
+                <span>Descripción breve (opcional)</span>
+                <input
+                  type="text"
+                  class="input"
+                  name="lessonDescription"
+                  placeholder="Objetivo o tema principal de esta lección"
+                  [ngModel]="newLessonDesc()"
+                  (ngModelChange)="newLessonDesc.set($event)"
+                />
+              </label>
+              <div class="create-lesson-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  (click)="workspace.showCreateLesson.set(false)"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  class="btn btn-sm btn-emerald"
+                  [disabled]="busy() || !newLessonTitle().trim()"
+                >
+                  Guardar lección
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       }
 
       <!-- Main Full-Width Study Area -->
@@ -400,7 +442,7 @@ type LessonLayoutUndoAction =
                   [class.btn-primary]="newVideoSourceType() === 'google_drive'"
                   (click)="newVideoSourceType.set('google_drive')"
                 >
-                  Video en tu nube personal
+                  Video en Google Drive
                 </button>
               </div>
 
@@ -468,7 +510,7 @@ type LessonLayoutUndoAction =
                 </div>
               } @else {
                 <p class="form-help">
-                  Pega el enlace compartido de tu video alojado en tu nube personal y elige cómo
+                  Pega el enlace compartido de tu video alojado en Google Drive y elige cómo
                   prefieres reproducirlo (puedes cambiar de modo cuando quieras):
                 </p>
                 <div class="add-block-grid">
@@ -484,7 +526,7 @@ type LessonLayoutUndoAction =
                     type="text"
                     class="input"
                     name="driveVideoUrl"
-                    placeholder="Pega aquí el enlace del video en tu nube *"
+                    placeholder="Pega aquí el enlace del video de Google Drive *"
                     [ngModel]="newDriveVideoUrl()"
                     (ngModelChange)="newDriveVideoUrl.set($event)"
                     required
@@ -512,7 +554,7 @@ type LessonLayoutUndoAction =
                     />
                     <span>
                       <strong>Modo vista simple (sin pausas)</strong> (compatible con cualquier
-                      formato que reproduzca tu nube)
+                      formato que reproduzca Google Drive)
                     </span>
                   </label>
                 </div>
@@ -947,6 +989,7 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
   private readonly pdfViewPrefs = inject(PdfViewPrefsService);
 
   @ViewChild('sectionsBoard') sectionsBoardRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('newLessonTitleInput') newLessonTitleInputRef?: ElementRef<HTMLInputElement>;
 
   readonly busy = signal(false);
 
@@ -1069,6 +1112,14 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
   } | null = null;
 
   constructor() {
+    effect(() => {
+      if (this.workspace.showCreateLesson()) {
+        requestAnimationFrame(() => {
+          this.newLessonTitleInputRef?.nativeElement.focus();
+        });
+      }
+    });
+
     effect(
       () => {
         const err = this.workspace.errorBanner();
@@ -1173,6 +1224,10 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
 
   @HostListener('window:keydown.escape')
   onEscapeFullscreen(): void {
+    if (this.workspace.showCreateLesson()) {
+      this.workspace.showCreateLesson.set(false);
+      return;
+    }
     if (this.fullscreenSectionKey()) {
       this.fullscreenSectionKey.set(null);
     }
@@ -1879,7 +1934,7 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
       const driveFileId = extractGoogleDriveFileId(rawDrive);
       if (!driveFileId) {
         this.workspace.errorBanner.set(
-          'El enlace del video en la nube no parece válido. Copia el enlace completo del archivo e intenta nuevamente.',
+          'El enlace del video de Google Drive no parece válido. Copia el enlace completo del archivo e intenta nuevamente.',
         );
         return;
       }
@@ -1908,7 +1963,7 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
             this.busy.set(false);
           },
           error: () => {
-            this.workspace.errorBanner.set('No se pudo agregar el video de tu nube a la lección.');
+            this.workspace.errorBanner.set('No se pudo agregar el video de Google Drive a la lección.');
             this.busy.set(false);
           },
         });

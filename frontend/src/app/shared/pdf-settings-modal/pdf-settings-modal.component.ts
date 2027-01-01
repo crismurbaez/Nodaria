@@ -10,6 +10,7 @@ import {
   SimpleChanges,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { environment } from '../../../environments/environment';
 import { PdfDocumentContent } from '../../core/models/block.model';
 import {
   PdfSettingsService,
@@ -283,13 +284,16 @@ interface KnownPdfItem {
           <div class="browser-banner" [class.supports-direct]="storage.syncState().status === 'idle'">
             <div class="sync-status-row">
               <div class="browser-badge-row">
-                <span class="badge badge-emerald">Etapa de pruebas gratuita</span>
-                <span class="badge" [class.badge-primary]="storage.syncState().pendingCount > 0">
+                <span
+                  class="badge"
+                  [class.badge-emerald]="storage.syncState().pendingCount === 0"
+                  [class.badge-primary]="storage.syncState().pendingCount > 0"
+                >
                   {{ syncStatusSummary() }}
                 </span>
               </div>
               @if (
-                syncSettings.settings().storageMode === 'cloud_sync' ||
+                (hasBackendApi && syncSettings.settings().storageMode === 'cloud_sync') ||
                 (syncSettings.settings().storageMode === 'google_drive' && driveSync.state().connected)
               ) {
                 <button
@@ -308,8 +312,8 @@ interface KnownPdfItem {
             </div>
             <p>
               Nodaria guarda primero cada cambio en este equipo para que puedas estudiar sin pausas
-              ni cortes incluso si te quedas sin conexión. Puedes usarla solo en este equipo,
-              sincronizar gratis con tu propia nube personal o en segundo plano.
+              ni cortes incluso si te quedas sin conexión. Puedes usarla solo en este equipo o
+              sincronizar tus datos con tu cuenta de Google Drive.
             </p>
             @if (storage.syncState().lastError) {
               <p class="sync-warn-text">{{ storage.syncState().lastError }}</p>
@@ -332,40 +336,40 @@ interface KnownPdfItem {
                 />
                 <div class="option-content">
                   <div class="option-title">
-                    <strong>Guardar en este equipo y sincronizar con tu nube personal</strong>
-                    <span class="badge badge-emerald">Gratis · Varios dispositivos</span>
+                    <strong>Guardar en este equipo y sincronizar con Google Drive</strong>
+                    <span class="badge badge-emerald">Varios dispositivos</span>
                   </div>
                   <p>
                     Tus lecciones, anotaciones, mapas de conceptos y los PDF que elijas se guardan
-                    en una carpeta propia llamada <strong>Nodaria</strong> dentro de tu nube
-                    personal, para abrirlos en tu PC, tablet o celular sin costos adicionales.
-                    Nodaria solo puede acceder a sus propios archivos y nunca al resto de tu nube.
+                    en una carpeta propia llamada <strong>Nodaria</strong> dentro de tu Google
+                    Drive, para abrirlos en tu PC, tablet o celular. Nodaria solo puede acceder a
+                    sus propios archivos y nunca al resto de tu Google Drive.
                   </p>
                 </div>
               </label>
 
-              <label
-                class="option-card"
-                [class.selected]="syncSettings.settings().storageMode === 'cloud_sync'"
-              >
-                <input
-                  type="radio"
-                  name="storageMode"
-                  [checked]="syncSettings.settings().storageMode === 'cloud_sync'"
-                  (change)="setStorageMode('cloud_sync')"
-                />
-                <div class="option-content">
-                  <div class="option-title">
-                    <strong>Guardar en este equipo y sincronizar con el servicio de pruebas</strong>
-                    <span class="badge badge-primary">Recomendado en pruebas locales</span>
+              @if (hasBackendApi) {
+                <label
+                  class="option-card"
+                  [class.selected]="syncSettings.settings().storageMode === 'cloud_sync'"
+                >
+                  <input
+                    type="radio"
+                    name="storageMode"
+                    [checked]="syncSettings.settings().storageMode === 'cloud_sync'"
+                    (change)="setStorageMode('cloud_sync')"
+                  />
+                  <div class="option-content">
+                    <div class="option-title">
+                      <strong>Guardar en este equipo y sincronizar con el servidor local</strong>
+                    </div>
+                    <p>
+                      Tus cambios se guardan al instante en este equipo y se agrupan antes de
+                      sincronizarse con el servidor local conectado.
+                    </p>
                   </div>
-                  <p>
-                    Tus cambios se guardan al instante en este equipo y se agrupan antes de
-                    sincronizarse, reduciendo el consumo de red y permitiéndote seguir estudiando si
-                    se corta internet.
-                  </p>
-                </div>
-              </label>
+                </label>
+              }
 
               <label
                 class="option-card"
@@ -391,10 +395,10 @@ interface KnownPdfItem {
             </div>
           </section>
 
-          <!-- Personal Cloud Connection Panel (Google Drive BYOS) -->
+          <!-- Google Drive Connection Panel -->
           @if (syncSettings.settings().storageMode === 'google_drive') {
             <section class="setting-group">
-              <h3>Conexión con tu nube personal</h3>
+              <h3>Conexión con Google Drive</h3>
               <div class="drive-connect-box">
                 <div class="drive-account-row">
                   <div>
@@ -406,7 +410,7 @@ interface KnownPdfItem {
                         }
                       </strong>
                     } @else {
-                      <strong>Cuenta sin conectar</strong>
+                      <strong>Cuenta de Google Drive sin conectar</strong>
                       @if (driveSync.state().email) {
                         <span class="drive-sub-note">
                           · Última sesión: {{ driveSync.state().email }}
@@ -429,7 +433,7 @@ interface KnownPdfItem {
                         [disabled]="driveSync.state().syncing"
                         (click)="connectDriveAccount()"
                       >
-                        Conectar tu nube personal
+                        Conectar Google Drive
                       </button>
                     } @else {
                       <button
@@ -459,8 +463,8 @@ interface KnownPdfItem {
                   >
                     {{
                       showDriveClientConfig()
-                        ? '▾ Ocultar clave de conexión'
-                        : '▸ Configurar clave de conexión de tu nube (para etapa de pruebas)'
+                        ? '▾ Ocultar clave de acceso'
+                        : '▸ Configurar clave de acceso de Google Drive (avanzado)'
                     }}
                   </button>
                   @if (showDriveClientConfig() || !driveSync.getConfiguredClientId()) {
@@ -468,13 +472,13 @@ interface KnownPdfItem {
                       <input
                         type="text"
                         class="input"
-                        placeholder="Pega aquí tu clave de acceso de aplicación (Client ID)"
+                        placeholder="Pega aquí tu clave de acceso de Google Drive (Client ID)"
                         [ngModel]="syncSettings.settings().googleDriveClientId || ''"
                         (ngModelChange)="setDriveClientId($event)"
                       />
                       <span class="drive-sub-note">
-                        Solo necesitas pegarla una vez mientras Nodaria está en etapa de pruebas
-                        personales. Se guarda únicamente en este equipo.
+                        Clave opcional de acceso (Client ID) para conectar Google Drive. Se guarda
+                        únicamente en este equipo.
                       </span>
                     </div>
                   }
@@ -579,9 +583,9 @@ interface KnownPdfItem {
               }
             </section>
 
-            <!-- 3. PDF Cloud Sync Preference -->
+            <!-- 3. PDF Google Drive Sync Preference -->
             <section class="setting-group">
-              <h3>3. Preferencia para documentos PDF al sincronizar en la nube</h3>
+              <h3>3. Preferencia para documentos PDF al sincronizar con Google Drive</h3>
               <div class="option-cards">
                 <label
                   class="option-card"
@@ -598,8 +602,8 @@ interface KnownPdfItem {
                       <strong>Sincronizar todos mis documentos PDF automáticamente</strong>
                     </div>
                     <p>
-                      Cuando conectes tu nube personal o actives el plan Plus, tus libros y apuntes
-                      PDF se sincronizarán automáticamente para abrirlos desde cualquier dispositivo.
+                      Cuando conectes tu cuenta de Google Drive, tus libros y apuntes PDF se
+                      sincronizarán automáticamente para abrirlos desde cualquier dispositivo.
                     </p>
                   </div>
                 </label>
@@ -763,6 +767,7 @@ export class PdfSettingsModalComponent implements OnChanges {
   @Input() initialTab: SettingsTab = 'pdf';
   @Output() close = new EventEmitter<void>();
 
+  readonly hasBackendApi = Boolean(environment.apiUrl.trim());
   readonly activeTab = signal<SettingsTab>('pdf');
   readonly backupBusy = signal(false);
   readonly backupFeedback = signal<string | null>(null);
@@ -899,9 +904,9 @@ export class PdfSettingsModalComponent implements OnChanges {
     if (mode === 'local_only') return 'Solo en este equipo';
     if (mode === 'google_drive') {
       const ds = this.driveSync.state();
-      if (ds.syncing) return 'Sincronizando con tu nube…';
-      if (ds.connected) return 'Conectado a tu nube personal';
-      return 'Nube personal sin conectar';
+      if (ds.syncing) return 'Sincronizando con Google Drive…';
+      if (ds.connected) return 'Conectado a Google Drive';
+      return 'Google Drive sin conectar';
     }
     const st = this.storage.syncState();
     if (st.status === 'syncing') return 'Sincronizando…';

@@ -735,7 +735,7 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
             Tu archivo <strong>{{ pdfContent().fileName }}</strong> todavía no está guardado en este
             equipo.
             @if (canOfferCloudPdfDownload()) {
-              Puedes traerlo directamente desde tu nube personal (si ya lo sincronizaste desde otro
+              Puedes traerlo directamente desde Google Drive (si ya lo sincronizaste desde otro
               equipo) o elegirlo desde este dispositivo.
             } @else if (pdfSettings.supportsDirectFileAccess) {
               En tu navegador actual puedes conectarlo directamente para leerlo y guardar tus
@@ -755,8 +755,8 @@ const UNDERLINE_COLOR_MAP: Record<string, string> = {
               >
                 {{
                   downloadingFromCloud()
-                    ? 'Descargando desde tu nube…'
-                    : 'Traer desde tu nube personal'
+                    ? 'Descargando desde Google Drive…'
+                    : 'Traer desde Google Drive'
                 }}
               </button>
             }
@@ -12083,7 +12083,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       const res = await this.driveSync.downloadPdfForBlock(this.pdfContent());
       if (res.ok) {
         await this.loadStoredPdf();
-        this.infoMessage.set('Documento PDF descargado desde tu nube personal y listo para estudiar.');
+        this.infoMessage.set('Documento PDF descargado desde Google Drive y listo para estudiar.');
       } else if (res.error) {
         this.errorMessage.set(res.error);
       }

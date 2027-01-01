@@ -69,6 +69,11 @@ Este documento registra **todo lo que ya está implementado (con fecha)** y **to
   - **Reproductor de Video Unificado (`YoutubePlayerComponent` + `VideoStorageService` + `validators.ts`):** soporte completo para **YouTube**, **videos locales del equipo** (`.mp4` / `.webm` mediante File System Access API o almacenamiento local con 0 tráfico de red y revinculación sin perder notas/pausas) y **videos alojados en Google Drive** en dos modos intercambiables: (1) **Modo interactivo con pausas** (`interactive_html5` con preguntas, notas, textos libres y saltos exactos por segundo) y (2) **Modo vista simple sin pausas** (`simple_embed` compatible con cualquier formato).
   - **Aplicación instalable sin conexión (PWA):** manifiesto web (`manifest.webmanifest`), Service Worker offline (`sw.js`) con caché segura de activos estáticos y app shell, y `PwaInstallService` con botón **`⬇ Instalar app`** en la barra superior y en Ajustes.
 
+- [x] **2027-01-01** · **Formulario visible de Nueva lección con llamada de atención de la mascota + limpieza de textos de interfaz:**
+  - Al pulsar **`+ Nueva lección`**, el formulario se abre ahora como **ventana emergente centrada siempre visible** (con foco automático en el campo de título, cierre con `Esc` o clic fuera) y la mascota Nodaria **vuela automáticamente junto al formulario** para llamar la atención del usuario (incluso regresando desde otra ventana desacoplada si estaba allí).
+  - Se eliminaron de la interfaz visible todas las menciones a **Plus**, **"etapa de pruebas"** y opciones aún no implementadas en producción (la opción de sincronización con servidor solo aparece cuando existe `apiUrl` configurado).
+  - Se reemplazó el término genérico **"nube / nube personal"** por **"Google Drive"** en todos los botones, ajustes, mensajes, visor PDF, reproductor de video y manual de usuario.
+
 ---
 
 ## 2. Hoja de Ruta Pendiente (Por Implementar)

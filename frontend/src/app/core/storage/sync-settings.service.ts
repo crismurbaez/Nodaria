@@ -135,11 +135,12 @@ export class SyncSettingsService {
       const raw = localStorage.getItem(SYNC_SETTINGS_KEY);
       if (!raw) return defaults;
       const parsed = JSON.parse(raw) as Partial<SyncUserSettings>;
+      const hasBackendApi = Boolean(environment.apiUrl.trim());
       return {
         storageMode:
           parsed.storageMode === 'local_only' ||
           parsed.storageMode === 'google_drive' ||
-          parsed.storageMode === 'cloud_sync'
+          (parsed.storageMode === 'cloud_sync' && hasBackendApi)
             ? parsed.storageMode
             : defaultMode,
         syncSelectionMode:

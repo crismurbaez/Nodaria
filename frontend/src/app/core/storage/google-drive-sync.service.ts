@@ -123,7 +123,7 @@ export class GoogleDriveSyncService {
       this.state.update((s) => ({
         ...s,
         error:
-          'Antes de conectar tu nube personal, pega el identificador de acceso (Client ID) en el campo de configuración de abajo.',
+          'Antes de conectar Google Drive, pega el identificador de acceso (Client ID) en el campo de configuración de abajo.',
       }));
       return false;
     }
@@ -149,7 +149,7 @@ export class GoogleDriveSyncService {
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'No se pudo completar el inicio de sesión con tu nube personal.';
+          : 'No se pudo completar el inicio de sesión con Google Drive.';
       this.state.update((s) => ({ ...s, error: msg }));
       return false;
     }
@@ -350,7 +350,7 @@ export class GoogleDriveSyncService {
               // Auto-download PDF that already lives in the user's Drive
               this.state.update((s) => ({
                 ...s,
-                lastSummary: `Descargando ${content.title || content.fileName || 'PDF'} desde tu nube personal…`,
+                lastSummary: `Descargando ${content.title || content.fileName || 'PDF'} desde Google Drive…`,
               }));
               const blob = await this.downloadBinaryFile(remotePdf.id);
               if (blob) {
@@ -380,7 +380,7 @@ export class GoogleDriveSyncService {
             if (localPdf.status === 'ready') {
               this.state.update((s) => ({
                 ...s,
-                lastSummary: `Subiendo ${content.title || content.fileName || 'PDF'} a tu nube personal…`,
+                lastSummary: `Subiendo ${content.title || content.fileName || 'PDF'} a Google Drive…`,
               }));
               await this.uploadBinaryFile(
                 pdfsId,
@@ -408,7 +408,7 @@ export class GoogleDriveSyncService {
 
       const permissionWarning =
         needsPermissionPdfs.length > 0
-          ? `Para subir ${needsPermissionPdfs.join(', ')} a tu nube personal, primero pulsa «Autorizar y abrir» sobre el documento en este equipo y vuelve a sincronizar.`
+          ? `Para subir ${needsPermissionPdfs.join(', ')} a Google Drive, primero pulsa «Autorizar y abrir» sobre el documento en este equipo y vuelve a sincronizar.`
           : null;
 
       this.state.update((s) => ({
@@ -418,7 +418,7 @@ export class GoogleDriveSyncService {
         lastSummary:
           summaryParts.length > 0
             ? `Sincronizado: ${summaryParts.join(', ')}.`
-            : 'Todo al día con tu nube personal.',
+            : 'Todo al día con Google Drive.',
         error: permissionWarning,
       }));
       this.persistSessionMeta();
@@ -434,7 +434,7 @@ export class GoogleDriveSyncService {
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'Ocurrió un problema al sincronizar con tu nube personal.';
+          : 'Ocurrió un problema al sincronizar con Google Drive.';
       this.state.update((s) => ({ ...s, syncing: false, error: msg }));
       return empty;
     }
@@ -454,7 +454,7 @@ export class GoogleDriveSyncService {
       return {
         ok: false,
         needsAuth: true,
-        error: 'Conecta tu nube personal para reproducir este video con pausas interactivas.',
+        error: 'Conecta Google Drive para reproducir este video con pausas interactivas.',
       };
     }
 
@@ -472,7 +472,7 @@ export class GoogleDriveSyncService {
         return {
           ok: false,
           needsAuth: true,
-          error: 'Tu sesión expiró. Vuelve a conectar tu nube personal para reproducir el video.',
+          error: 'Tu sesión expiró. Vuelve a conectar Google Drive para reproducir el video.',
         };
       }
       if (!res.ok) {
@@ -489,7 +489,7 @@ export class GoogleDriveSyncService {
       return {
         ok: false,
         error:
-          'No se pudo descargar el video desde tu nube personal. Puedes probar en «Vista simple».',
+          'No se pudo descargar el video desde Google Drive. Puedes probar en «Vista simple».',
       };
     }
   }
@@ -541,7 +541,7 @@ export class GoogleDriveSyncService {
     return new Promise<string | null>((resolve, reject) => {
       const oauth2 = window.google?.accounts?.oauth2;
       if (!oauth2) {
-        reject(new Error('El servicio de acceso a la nube no está disponible en este momento.'));
+        reject(new Error('El servicio de acceso a Google Drive no está disponible en este momento.'));
         return;
       }
 
@@ -634,7 +634,7 @@ export class GoogleDriveSyncService {
         ...(parentId ? { parents: [parentId] } : {}),
       }),
     });
-    if (!res.ok) throw new Error(`No se pudo crear la carpeta ${name} en tu nube personal.`);
+    if (!res.ok) throw new Error(`No se pudo crear la carpeta ${name} en Google Drive.`);
     return (await res.json()) as DriveFileMeta;
   }
 
@@ -643,7 +643,7 @@ export class GoogleDriveSyncService {
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${this.accessToken}` },
     });
-    if (!res.ok) throw new Error('No se pudo consultar la lista de archivos en tu nube personal.');
+    if (!res.ok) throw new Error('No se pudo consultar la lista de archivos en Google Drive.');
     const data = (await res.json()) as { files?: DriveFileMeta[] };
     return data.files ?? [];
   }
@@ -709,7 +709,7 @@ export class GoogleDriveSyncService {
           ok: false,
           error:
             this.state().error ||
-            'Conecta tu nube personal para traer este documento PDF.',
+            'Conecta Google Drive para traer este documento PDF.',
         };
       }
     }
@@ -731,7 +731,7 @@ export class GoogleDriveSyncService {
         return {
           ok: false,
           error:
-            'Este PDF todavía no se encuentra en tu nube personal. En el equipo donde tienes el archivo, marca el PDF en Ajustes → Almacenamiento y sincronización y pulsa «Sincronizar ahora».',
+            'Este PDF todavía no se encuentra en Google Drive. En el equipo donde tienes el archivo, marca el PDF en Ajustes → Almacenamiento y sincronización y pulsa «Sincronizar ahora».',
         };
       }
 
@@ -739,7 +739,7 @@ export class GoogleDriveSyncService {
       if (!blob) {
         return {
           ok: false,
-          error: 'No se pudo descargar el documento PDF desde tu nube personal.',
+          error: 'No se pudo descargar el documento PDF desde Google Drive.',
         };
       }
 
@@ -756,7 +756,7 @@ export class GoogleDriveSyncService {
     } catch {
       return {
         ok: false,
-        error: 'Ocurrió un problema al descargar el PDF desde tu nube personal.',
+        error: 'Ocurrió un problema al descargar el PDF desde Google Drive.',
       };
     }
   }
@@ -807,7 +807,7 @@ export class GoogleDriveSyncService {
 
       const uploadUrl = initRes.headers.get('Location');
       if (!initRes.ok || !uploadUrl) {
-        throw new Error(`No se pudo iniciar la subida de ${fileName} a tu nube personal.`);
+        throw new Error(`No se pudo iniciar la subida de ${fileName} a Google Drive.`);
       }
 
       const putRes = await fetch(uploadUrl, {
@@ -819,7 +819,7 @@ export class GoogleDriveSyncService {
       });
 
       if (!putRes.ok) {
-        throw new Error(`No se pudo subir ${fileName} a tu nube personal.`);
+        throw new Error(`No se pudo subir ${fileName} a Google Drive.`);
       }
       return;
     }
@@ -841,7 +841,7 @@ export class GoogleDriveSyncService {
       body: form,
     });
     if (!res.ok) {
-      throw new Error(`No se pudo subir ${fileName} a tu nube personal.`);
+      throw new Error(`No se pudo subir ${fileName} a Google Drive.`);
     }
   }
 
