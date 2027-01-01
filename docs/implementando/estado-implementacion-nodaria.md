@@ -88,6 +88,10 @@ Este documento registra **todo lo que ya está implementado (con fecha)** y **to
   - En **Ajustes → Almacenamiento y sincronización**, botón **`Quitar de Drive`** por lección (tanto en selección manual como desde el desplegable cuando está activo *Sincronizar todo automáticamente*) y por PDF: elimina la copia en Google Drive (con opción de incluir los PDF exclusivos de esa lección) **sin** generar borrado local ni borrar archivos del equipo, dejando la lección intacta solo en este dispositivo y desmarcada de futuras sincronizaciones.
   - En el **Mapa de conceptos**, la eliminación múltiple o total ahora registra una única acción atómica (`delete_nodes_batch`) capturando **todas** las conexiones afectadas antes de borrar y manteniendo un mapa de remapeo de IDs (`restoredNodeIdMap`) para restaurar al 100 % tanto los conceptos como todas sus conexiones (con etiquetas, estilos, curvaturas y puntas) al pulsar **`Ctrl + Z` / Deshacer**.
 
+- [x] **2027-01-01** · **Rediseño compacto con pestañas de la ventana de Ajustes + filtro estricto de PDFs por lecciones sincronizadas:**
+  - La ventana **Ajustes de Nodaria** se reorganizó en **4 pestañas limpias** (`Documentos PDF`, `Google Drive`, `Qué sincronizar` en vista de **2 columnas lado a lado: Lecciones | Documentos PDF**, y `Respaldo y app`) con cabecera, pestañas y pie fijos para adaptarse a la pantalla sin desplazamiento vertical innecesario, eliminando textos repetidos y mostrando las explicaciones detalladas **solo a demanda** mediante botones **`?`**.
+  - En **`Qué sincronizar → Documentos PDF`**, solo se muestran y permiten elegir los PDFs pertenecientes a **lecciones actualmente sincronizadas** (al desmarcar una lección, sus PDFs exclusivos dejan de estar seleccionables automáticamente).
+
 ---
 
 ## 2. Hoja de Ruta Pendiente (Por Implementar)
