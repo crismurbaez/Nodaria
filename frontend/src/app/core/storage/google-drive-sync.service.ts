@@ -68,6 +68,21 @@ const DRIVE_SESSION_KEY = 'nodaria_drive_session_v1';
 const NODARIA_FOLDER_NAME = 'Nodaria';
 const NODARIA_PDFS_FOLDER_NAME = 'pdfs';
 const TOMBSTONES_FILE_NAME = 'tombstones.json';
+const DELETED_PDFS_KEY = '__deletedPdfs';
+
+export function buildDrivePdfCandidateNames(content: PdfDocumentContent): string[] {
+  const names: string[] = [];
+  const addKey = (key: string | undefined): void => {
+    if (!key) return;
+    const safe = `${key.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
+    if (!names.includes(safe)) {
+      names.push(safe);
+    }
+  };
+  addKey(content.pdfFingerprint);
+  addKey(content.fileKey);
+  return names;
+}
 
 /**
  * Phase 2 Free ($0 Server Cost) Multi-Device Sync via User's Own Personal Cloud (Google Drive BYOS).
@@ -212,25 +227,36 @@ export class GoogleDriveSyncService {
     let downloadedLessons = 0;
     let uploadedPdfs = 0;
     let downloadedPdfs = 0;
+    let deletedLessons = 0;
+    let deletedPdfs = 0;
 
     try {
       const rootId = await this.ensureNodariaFolder();
       const pdfsId = await this.ensurePdfsFolder(rootId);
 
-      // 1. Merge tombstones (deleted lessons)
+      // 1. Merge tombstones (deleted lessons + deleted Drive PDFs)
       const localTombstones = this.syncSettings.getLessonTombstones();
+      const localPdfTombstones = this.syncSettings.getDrivePdfTombstones();
       const remoteTombFile = await this.findFileInFolder(rootId, TOMBSTONES_FILE_NAME);
-      const remoteTombstones: Record<string, string> = remoteTombFile
-        ? ((await this.downloadJsonFile<Record<string, string>>(remoteTombFile.id)) ?? {})
-        : {};
+      const remoteTombRaw = remoteTombFile
+        ? await this.downloadJsonFile<Record<string, unknown>>(remoteTombFile.id)
+        : null;
+      const remoteParsed = this.parseTombstonesPayload(remoteTombRaw);
 
       const mergedTombstones: Record<string, string> = { ...localTombstones };
-      for (const [lid, ts] of Object.entries(remoteTombstones)) {
+      for (const [lid, ts] of Object.entries(remoteParsed.lessons)) {
         if (!mergedTombstones[lid] || ts > mergedTombstones[lid]) {
           mergedTombstones[lid] = ts;
         }
       }
       this.syncSettings.saveLessonTombstones(mergedTombstones);
+
+      const mergedPdfTombstones: Record<string, string> = { ...localPdfTombstones };
+      for (const [pdfName, ts] of Object.entries(remoteParsed.pdfs)) {
+        if (!mergedPdfTombstones[pdfName] || ts > mergedPdfTombstones[pdfName]) {
+          mergedPdfTombstones[pdfName] = ts;
+        }
+      }
 
       // 2. Gather local lessons & remote lesson files
       const localLessons = await this.localDb.getAllLessons();
@@ -259,10 +285,20 @@ export class GoogleDriveSyncService {
         // Check tombstone deletion first
         if (deletedAt && (!localTs || deletedAt >= localTs)) {
           if (localLesson) {
+            for (const b of localLesson.blocks) {
+              if (b.type !== 'pdf_document') continue;
+              const c = b.contentJson as PdfDocumentContent;
+              for (const name of buildDrivePdfCandidateNames(c)) {
+                if (!mergedPdfTombstones[name] || deletedAt > mergedPdfTombstones[name]) {
+                  mergedPdfTombstones[name] = deletedAt;
+                }
+              }
+            }
             await this.localDb.deleteLesson(lessonId);
           }
           if (remoteFile && (!remoteFile.modifiedTime || deletedAt >= remoteFile.modifiedTime)) {
             await this.deleteDriveFile(remoteFile.id);
+            deletedLessons += 1;
           }
           continue;
         }
@@ -300,97 +336,118 @@ export class GoogleDriveSyncService {
         }
       }
 
-      // Persist merged tombstones back to Drive
-      if (Object.keys(mergedTombstones).length > 0) {
+      // 3. Collect PDFs still referenced by surviving lessons and purge orphaned deleted PDFs from Google Drive
+      const refreshedLessons = await this.localDb.getAllLessons();
+      const activePdfNames = this.collectActivePdfNames(refreshedLessons);
+      for (const activeName of activePdfNames) {
+        if (activeName in mergedPdfTombstones) {
+          delete mergedPdfTombstones[activeName];
+        }
+      }
+      this.syncSettings.saveDrivePdfTombstones(mergedPdfTombstones);
+
+      // Persist merged tombstones (lessons + deleted PDFs) back to Drive
+      if (
+        Object.keys(mergedTombstones).length > 0 ||
+        Object.keys(mergedPdfTombstones).length > 0
+      ) {
         await this.uploadJsonFile(
           rootId,
           TOMBSTONES_FILE_NAME,
-          mergedTombstones,
+          this.serializeTombstonesPayload(mergedTombstones, mergedPdfTombstones),
           remoteTombFile?.id,
         );
       }
 
-      // 3. Sync PDFs respecting user's pdfSyncPolicy (auto_all | selective | never)
-      // - DOWNLOAD: If a PDF already exists in /Nodaria/pdfs on Drive (because the user chose to
-      //   sync it from another device), ALWAYS download it on this device unless policy === 'never',
-      //   and automatically mark it in selectedPdfKeys so the user never has to re-check it per device!
-      // - UPLOAD: Only upload local PDFs when shouldSyncPdf(syncKey) is true.
       const pdfPolicy = this.syncSettings.settings().pdfSyncPolicy;
       const needsPermissionPdfs: string[] = [];
+      const hasPdfDeletions = Object.keys(mergedPdfTombstones).length > 0;
 
-      if (pdfPolicy !== 'never') {
-        const refreshedLessons = await this.localDb.getAllLessons();
+      if (pdfPolicy !== 'never' || hasPdfDeletions) {
         const remotePdfFiles = await this.listFilesInFolder(pdfsId);
         const remotePdfByName = new Map<string, DriveFileMeta>(
           remotePdfFiles.map((f) => [f.name, f]),
         );
 
-        const seenPdfKeys = new Set<string>();
-        for (const lesson of refreshedLessons) {
-          if (!this.syncSettings.shouldSyncLesson(lesson.id)) continue;
-          for (const block of lesson.blocks) {
-            if (block.type !== 'pdf_document') continue;
-            const content = block.contentJson as PdfDocumentContent;
-            const syncKey = content.pdfFingerprint || content.fileKey;
-            if (!syncKey || seenPdfKeys.has(syncKey)) continue;
-            seenPdfKeys.add(syncKey);
+        // 3a. Delete orphaned PDFs from /Nodaria/pdfs on Google Drive (never touches local PC files)
+        for (const [pdfName, deletedAt] of Object.entries(mergedPdfTombstones)) {
+          const remotePdf = remotePdfByName.get(pdfName);
+          if (remotePdf && (!remotePdf.modifiedTime || deletedAt >= remotePdf.modifiedTime)) {
+            await this.deleteDriveFile(remotePdf.id);
+            remotePdfByName.delete(pdfName);
+            deletedPdfs += 1;
+          }
+        }
 
-            const candidateNames = this.buildDrivePdfCandidateNames(content);
-            const primaryDrivePdfName = candidateNames[0];
-            const remotePdf = candidateNames
-              .map((name) => remotePdfByName.get(name))
-              .find((hit): hit is DriveFileMeta => !!hit);
+        // 3b. Sync active PDFs respecting user's pdfSyncPolicy (auto_all | selective | never)
+        if (pdfPolicy !== 'never') {
+          const seenPdfKeys = new Set<string>();
+          for (const lesson of refreshedLessons) {
+            if (!this.syncSettings.shouldSyncLesson(lesson.id)) continue;
+            for (const block of lesson.blocks) {
+              if (block.type !== 'pdf_document') continue;
+              const content = block.contentJson as PdfDocumentContent;
+              const syncKey = content.pdfFingerprint || content.fileKey;
+              if (!syncKey || seenPdfKeys.has(syncKey)) continue;
+              seenPdfKeys.add(syncKey);
 
-            const localPdf = await this.pdfStorage.resolveLocalPdf({
-              fileKey: content.fileKey,
-              pdfFingerprint: content.pdfFingerprint,
-            });
+              const candidateNames = buildDrivePdfCandidateNames(content);
+              const primaryDrivePdfName = candidateNames[0];
+              const remotePdf = candidateNames
+                .map((name) => remotePdfByName.get(name))
+                .find((hit): hit is DriveFileMeta => !!hit);
 
-            if (localPdf.status === 'missing' && remotePdf) {
-              // Auto-download PDF that already lives in the user's Drive
-              this.state.update((s) => ({
-                ...s,
-                lastSummary: `Descargando ${content.title || content.fileName || 'PDF'} desde Google Drive…`,
-              }));
-              const blob = await this.downloadBinaryFile(remotePdf.id);
-              if (blob) {
-                const file = new File([blob], content.fileName || primaryDrivePdfName, {
-                  type: 'application/pdf',
-                });
-                await this.pdfStorage.saveFile(
-                  content.fileKey,
-                  file,
-                  content.pdfFingerprint,
-                );
-                this.syncSettings.ensurePdfIncluded(syncKey);
-                downloadedPdfs += 1;
+              const localPdf = await this.pdfStorage.resolveLocalPdf({
+                fileKey: content.fileKey,
+                pdfFingerprint: content.pdfFingerprint,
+              });
+
+              if (localPdf.status === 'missing' && remotePdf) {
+                // Auto-download PDF that already lives in the user's Drive
+                this.state.update((s) => ({
+                  ...s,
+                  lastSummary: `Descargando ${content.title || content.fileName || 'PDF'} desde Google Drive…`,
+                }));
+                const blob = await this.downloadBinaryFile(remotePdf.id);
+                if (blob) {
+                  const file = new File([blob], content.fileName || primaryDrivePdfName, {
+                    type: 'application/pdf',
+                  });
+                  await this.pdfStorage.saveFile(
+                    content.fileKey,
+                    file,
+                    content.pdfFingerprint,
+                  );
+                  this.syncSettings.ensurePdfIncluded(syncKey);
+                  downloadedPdfs += 1;
+                }
+                continue;
               }
-              continue;
-            }
 
-            // If this PDF is already in Drive and already on this device, keep checkbox aligned
-            if (remotePdf) {
-              this.syncSettings.ensurePdfIncluded(syncKey);
-              continue;
-            }
+              // If this PDF is already in Drive and already on this device, keep checkbox aligned
+              if (remotePdf) {
+                this.syncSettings.ensurePdfIncluded(syncKey);
+                continue;
+              }
 
-            // Upload only when enabled by user policy (auto_all or checked in selective)
-            if (!this.syncSettings.shouldSyncPdf(syncKey)) continue;
+              // Upload only when enabled by user policy (auto_all or checked in selective)
+              if (!this.syncSettings.shouldSyncPdf(syncKey)) continue;
 
-            if (localPdf.status === 'ready') {
-              this.state.update((s) => ({
-                ...s,
-                lastSummary: `Subiendo ${content.title || content.fileName || 'PDF'} a Google Drive…`,
-              }));
-              await this.uploadBinaryFile(
-                pdfsId,
-                primaryDrivePdfName,
-                localPdf.blob,
-                'application/pdf',
-              );
-              uploadedPdfs += 1;
-            } else if (localPdf.status === 'needs_permission') {
-              needsPermissionPdfs.push(content.title || content.fileName || 'Documento PDF');
+              if (localPdf.status === 'ready') {
+                this.state.update((s) => ({
+                  ...s,
+                  lastSummary: `Subiendo ${content.title || content.fileName || 'PDF'} a Google Drive…`,
+                }));
+                await this.uploadBinaryFile(
+                  pdfsId,
+                  primaryDrivePdfName,
+                  localPdf.blob,
+                  'application/pdf',
+                );
+                uploadedPdfs += 1;
+              } else if (localPdf.status === 'needs_permission') {
+                needsPermissionPdfs.push(content.title || content.fileName || 'Documento PDF');
+              }
             }
           }
         }
@@ -403,8 +460,10 @@ export class GoogleDriveSyncService {
       const summaryParts: string[] = [];
       if (uploadedLessons > 0) summaryParts.push(`${uploadedLessons} lección(es) subida(s)`);
       if (downloadedLessons > 0) summaryParts.push(`${downloadedLessons} lección(es) traída(s)`);
+      if (deletedLessons > 0) summaryParts.push(`${deletedLessons} lección(es) eliminada(s)`);
       if (uploadedPdfs > 0) summaryParts.push(`${uploadedPdfs} PDF(s) subido(s)`);
       if (downloadedPdfs > 0) summaryParts.push(`${downloadedPdfs} PDF(s) traído(s)`);
+      if (deletedPdfs > 0) summaryParts.push(`${deletedPdfs} PDF(s) eliminado(s)`);
 
       const permissionWarning =
         needsPermissionPdfs.length > 0
@@ -722,7 +781,7 @@ export class GoogleDriveSyncService {
         remotePdfFiles.map((f) => [f.name, f]),
       );
 
-      const candidateNames = this.buildDrivePdfCandidateNames(content);
+      const candidateNames = buildDrivePdfCandidateNames(content);
       const remotePdf = candidateNames
         .map((name) => remotePdfByName.get(name))
         .find((hit): hit is DriveFileMeta => !!hit);
@@ -761,18 +820,151 @@ export class GoogleDriveSyncService {
     }
   }
 
-  private buildDrivePdfCandidateNames(content: PdfDocumentContent): string[] {
-    const names: string[] = [];
-    const addKey = (key: string | undefined): void => {
-      if (!key) return;
-      const safe = `${key.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-      if (!names.includes(safe)) {
-        names.push(safe);
+  /**
+   * Immediately deletes a deleted lesson's JSON and orphaned PDFs from Google Drive
+   * when Drive is already connected (never touches any file in the user's local folders).
+   */
+  async purgeDeletedLessonArtifactsNow(
+    lessonId: string,
+    orphanPdfFileNames: string[],
+  ): Promise<{ deletedJson: boolean; deletedPdfs: number }> {
+    if (!this.hasValidToken() || this.state().syncing) {
+      return { deletedJson: false, deletedPdfs: 0 };
+    }
+
+    this.state.update((s) => ({ ...s, syncing: true, error: null }));
+    let deletedJson = false;
+    let deletedPdfs = 0;
+
+    try {
+      const rootId = await this.ensureNodariaFolder();
+      const pdfsId = await this.ensurePdfsFolder(rootId);
+
+      // 1. Delete lesson-<id>.json in /Nodaria
+      const remoteLesson = await this.findFileInFolder(rootId, `lesson-${lessonId}.json`);
+      if (remoteLesson) {
+        await this.deleteDriveFile(remoteLesson.id);
+        deletedJson = true;
       }
-    };
-    addKey(content.pdfFingerprint);
-    addKey(content.fileKey);
+
+      // 2. Delete orphaned PDFs in /Nodaria/pdfs (only those NOT referenced by any remaining lesson)
+      const remainingLessons = await this.localDb.getAllLessons();
+      const activePdfNames = this.collectActivePdfNames(remainingLessons);
+      const safeToDeletePdfs = orphanPdfFileNames.filter((name) => !activePdfNames.has(name));
+
+      if (safeToDeletePdfs.length > 0) {
+        const remotePdfFiles = await this.listFilesInFolder(pdfsId);
+        const remotePdfByName = new Map<string, DriveFileMeta>(
+          remotePdfFiles.map((f) => [f.name, f]),
+        );
+        for (const name of safeToDeletePdfs) {
+          const hit = remotePdfByName.get(name);
+          if (hit) {
+            await this.deleteDriveFile(hit.id);
+            deletedPdfs += 1;
+          }
+        }
+      }
+
+      // 3. Persist tombstones (lessons + deleted PDFs) to /Nodaria/tombstones.json
+      const remoteTombFile = await this.findFileInFolder(rootId, TOMBSTONES_FILE_NAME);
+      const remoteTombRaw = remoteTombFile
+        ? await this.downloadJsonFile<Record<string, unknown>>(remoteTombFile.id)
+        : null;
+      const remoteParsed = this.parseTombstonesPayload(remoteTombRaw);
+
+      const mergedLessons: Record<string, string> = {
+        ...remoteParsed.lessons,
+        ...this.syncSettings.getLessonTombstones(),
+      };
+      const mergedPdfs: Record<string, string> = {
+        ...remoteParsed.pdfs,
+        ...this.syncSettings.getDrivePdfTombstones(),
+      };
+      for (const activeName of activePdfNames) {
+        delete mergedPdfs[activeName];
+      }
+      this.syncSettings.saveLessonTombstones(mergedLessons);
+      this.syncSettings.saveDrivePdfTombstones(mergedPdfs);
+
+      await this.uploadJsonFile(
+        rootId,
+        TOMBSTONES_FILE_NAME,
+        this.serializeTombstonesPayload(mergedLessons, mergedPdfs),
+        remoteTombFile?.id,
+      );
+
+      const summaryParts: string[] = [];
+      if (deletedJson) summaryParts.push('lección eliminada');
+      if (deletedPdfs > 0) summaryParts.push(`${deletedPdfs} PDF(s) eliminado(s)`);
+
+      this.state.update((s) => ({
+        ...s,
+        syncing: false,
+        lastSyncedAt: Date.now(),
+        lastSummary:
+          summaryParts.length > 0
+            ? `Google Drive actualizado: ${summaryParts.join(' y ')}.`
+            : 'Lección eliminada en Google Drive.',
+      }));
+      this.persistSessionMeta();
+      return { deletedJson, deletedPdfs };
+    } catch {
+      this.state.update((s) => ({
+        ...s,
+        syncing: false,
+        error:
+          'Se eliminó en este equipo; los archivos de Google Drive se limpiarán en la próxima sincronización.',
+      }));
+      return { deletedJson, deletedPdfs };
+    }
+  }
+
+  private collectActivePdfNames(lessons: Lesson[]): Set<string> {
+    const names = new Set<string>();
+    for (const lesson of lessons) {
+      for (const block of lesson.blocks) {
+        if (block.type !== 'pdf_document') continue;
+        const c = block.contentJson as PdfDocumentContent;
+        for (const name of buildDrivePdfCandidateNames(c)) {
+          names.add(name);
+        }
+      }
+    }
     return names;
+  }
+
+  private parseTombstonesPayload(raw: Record<string, unknown> | null): {
+    lessons: Record<string, string>;
+    pdfs: Record<string, string>;
+  } {
+    const lessons: Record<string, string> = {};
+    const pdfs: Record<string, string> = {};
+    if (!raw || typeof raw !== 'object') return { lessons, pdfs };
+
+    for (const [k, v] of Object.entries(raw)) {
+      if (k === DELETED_PDFS_KEY && v && typeof v === 'object') {
+        for (const [pdfName, ts] of Object.entries(v as Record<string, unknown>)) {
+          if (typeof ts === 'string') {
+            pdfs[pdfName] = ts;
+          }
+        }
+      } else if (typeof v === 'string') {
+        lessons[k] = v;
+      }
+    }
+    return { lessons, pdfs };
+  }
+
+  private serializeTombstonesPayload(
+    lessons: Record<string, string>,
+    pdfs: Record<string, string>,
+  ): Record<string, unknown> {
+    const payload: Record<string, unknown> = { ...lessons };
+    if (Object.keys(pdfs).length > 0) {
+      payload[DELETED_PDFS_KEY] = pdfs;
+    }
+    return payload;
   }
 
   private async uploadBinaryFile(

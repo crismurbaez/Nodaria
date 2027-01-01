@@ -38,7 +38,10 @@ import {
   UpdateLessonPayload,
 } from '../models/lesson.model';
 import { MascotMode, UserPreference } from '../models/user-preference.model';
-import { GoogleDriveSyncService } from './google-drive-sync.service';
+import {
+  buildDrivePdfCandidateNames,
+  GoogleDriveSyncService,
+} from './google-drive-sync.service';
 import { LocalNodariaDbService, OutboxEntry } from './local-nodaria-db.service';
 import {
   NodariaBackupBundle,
@@ -467,12 +470,64 @@ export class HybridStorageRepository implements NodariaStorageRepository {
   }
 
   private async deleteLessonAsync(id: string): Promise<void> {
+    const lessonToDelete = await this.localDb.getLessonByIdOrSlug(id);
+    const allLessons = await this.localDb.getAllLessons();
+
+    // Collect PDF filenames still referenced by ANY other remaining lesson so shared PDFs are never purged from Drive
+    const activePdfNamesInOtherLessons = new Set<string>();
+    for (const other of allLessons) {
+      if (other.id === id) continue;
+      for (const block of other.blocks) {
+        if (block.type !== 'pdf_document') continue;
+        const c = block.contentJson as PdfDocumentContent;
+        for (const name of buildDrivePdfCandidateNames(c)) {
+          activePdfNamesInOtherLessons.add(name);
+        }
+      }
+    }
+
+    const orphanPdfNames: string[] = [];
+    const orphanSyncKeys: string[] = [];
+    if (lessonToDelete) {
+      for (const block of lessonToDelete.blocks) {
+        if (block.type !== 'pdf_document') continue;
+        const c = block.contentJson as PdfDocumentContent;
+        const candidates = buildDrivePdfCandidateNames(c);
+        const stillUsedElsewhere = candidates.some((name) => activePdfNamesInOtherLessons.has(name));
+        if (!stillUsedElsewhere) {
+          for (const name of candidates) {
+            if (!orphanPdfNames.includes(name)) orphanPdfNames.push(name);
+          }
+          const syncKey = c.pdfFingerprint || c.fileKey;
+          if (syncKey && !orphanSyncKeys.includes(syncKey)) {
+            orphanSyncKeys.push(syncKey);
+          }
+        }
+      }
+    }
+
     this.syncSettings.recordLessonTombstone(id);
+    this.syncSettings.removeLessonFromSelectedSync(id);
+    if (orphanPdfNames.length > 0) {
+      this.syncSettings.recordDrivePdfTombstones(orphanPdfNames);
+    }
+    if (orphanSyncKeys.length > 0) {
+      this.syncSettings.removePdfKeysFromSelectedSync(orphanSyncKeys);
+    }
+
     await this.localDb.deleteLesson(id);
     await this.localDb.clearOutboxForLesson(id);
+
     if (this.isGoogleDriveMode()) {
-      this.scheduleFlush();
-      await this.refreshPendingCount();
+      if (this.driveSync.hasValidToken()) {
+        // Purge JSON + orphaned PDFs from Google Drive immediately (never touches user's local folder)
+        void this.driveSync
+          .purgeDeletedLessonArtifactsNow(id, orphanPdfNames)
+          .finally(() => void this.refreshPendingCount());
+      } else {
+        this.scheduleFlush();
+        await this.refreshPendingCount();
+      }
       return;
     }
     if (this.isLocalOnly() || this.isLocalId(id) || !this.syncSettings.shouldSyncLesson(id)) {

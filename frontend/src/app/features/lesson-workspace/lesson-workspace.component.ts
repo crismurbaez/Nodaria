@@ -2047,16 +2047,55 @@ export class LessonWorkspaceComponent implements OnInit, OnDestroy {
       });
   }
 
+  private getBlockTitle(block: LessonBlock): string {
+    const content = block.contentJson as { title?: string; fileName?: string; localFileName?: string; driveFileName?: string };
+    if (content?.title?.trim()) return content.title.trim();
+    if (block.type === 'pdf_document') return content?.fileName || 'Documento PDF';
+    if (block.type === 'video_interactive') {
+      return content?.localFileName || content?.driveFileName || 'Video interactivo';
+    }
+    return 'Texto de estudio';
+  }
+
   async deleteBlock(block: LessonBlock): Promise<void> {
+    const titleText = this.getBlockTitle(block);
     if (block.type === 'pdf_document') {
       const ok = await this.dialog.confirm({
         title: 'Quitar documento PDF de la lección',
-        message: '¿Seguro que quieres quitar este documento PDF de la lección?',
+        message: `¿Seguro que quieres quitar el documento PDF “${titleText}” de la lección?`,
         details: [
           'Si solo deseas cambiar o volver a conectar el archivo sin perder tus anotaciones, usa "Revincular archivo" dentro del visor.',
           'Tus conceptos del mapa y tus preferencias de vista (página, zoom y disposición) se conservarán y volverán a conectarse cuando agregues el mismo PDF nuevamente.',
+          'El archivo PDF original de tu equipo nunca se borra.',
         ],
-        confirmLabel: 'Quitar sección',
+        confirmLabel: 'Eliminar sección',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+      if (!ok) {
+        return;
+      }
+    } else if (block.type === 'video_interactive') {
+      const ok = await this.dialog.confirm({
+        title: 'Eliminar sección de video',
+        message: `¿Seguro que quieres eliminar el video “${titleText}” de esta lección?`,
+        details: [
+          'Se eliminarán sus pausas interactivas, notas, textos libres y capítulos asociados en esta lección.',
+          'Si es un video local de tu equipo, el archivo original nunca se borra.',
+        ],
+        confirmLabel: 'Eliminar sección',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+      if (!ok) {
+        return;
+      }
+    } else {
+      const ok = await this.dialog.confirm({
+        title: 'Eliminar sección de texto',
+        message: `¿Seguro que quieres eliminar la sección “${titleText}” de esta lección?`,
+        details: ['Esta acción quitará el bloque de texto y sus anotaciones de la lección.'],
+        confirmLabel: 'Eliminar sección',
         cancelLabel: 'Cancelar',
         danger: true,
       });

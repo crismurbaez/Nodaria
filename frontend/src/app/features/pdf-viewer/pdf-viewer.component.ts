@@ -7579,12 +7579,17 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   async requestDeleteMultipleAnnotations(list: TextAnnotation[]): Promise<void> {
+    if (list.length === 0) return;
+    const totalCount = this.annotations().length;
+    const deletingAll = totalCount > 0 && list.length >= totalCount;
     const allLinkedNodes = list.flatMap((ann) => this.studyLink.findNodesForAnnotation(ann.id));
     const uniqueNodes = Array.from(new Map(allLinkedNodes.map((n) => [n.id, n])).values());
 
     if (uniqueNodes.length > 0) {
       const result = await this.dialog.checklist({
-        title: `Eliminar ${list.length} anotaciones de esta zona`,
+        title: deletingAll
+          ? `Eliminar todas las anotaciones (${list.length})`
+          : `Eliminar ${list.length} anotaciones seleccionadas`,
         message: `Algunas de estas anotaciones tienen ${uniqueNodes.length} concepto(s) vinculado(s) en el mapa. Selecciona si deseas eliminar alguno también:`,
         items: uniqueNodes.map((n) => ({
           id: n.id,
@@ -7606,6 +7611,25 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.graphApi.deleteNode(nodeId).subscribe({
           next: () => this.studyLink.notifyNodeDeleted(nodeId),
         });
+      }
+    } else {
+      const ok = await this.dialog.confirm({
+        title: deletingAll
+          ? `Eliminar todas las anotaciones (${list.length})`
+          : `Eliminar ${list.length} anotaciones seleccionadas`,
+        message: deletingAll
+          ? `¿Seguro que quieres eliminar todas las anotaciones (${list.length}) de este documento PDF?`
+          : `¿Seguro que quieres eliminar las ${list.length} anotaciones seleccionadas?`,
+        details: [
+          'Podrás deshacer esta acción con Ctrl + Z antes de guardar el PDF.',
+        ],
+        confirmLabel: deletingAll ? `Eliminar todas (${list.length})` : `Eliminar (${list.length})`,
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+
+      if (!ok) {
+        return;
       }
     }
 

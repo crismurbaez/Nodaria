@@ -113,9 +113,20 @@ export class AppComponent {
 
   async deleteLessonFromMenu(item: LessonSummary, event: Event): Promise<void> {
     event.stopPropagation();
+    const isDriveSync = this.syncSettings.settings().storageMode === 'google_drive';
     const confirmed = await this.dialog.confirm({
       title: 'Eliminar lección',
       message: `¿Seguro que quieres eliminar la lección “${item.title}” y todo su contenido?`,
+      details: isDriveSync
+        ? [
+            'Se eliminarán sus secciones, anotaciones y mapa de conceptos en Nodaria.',
+            'También se eliminará la lección (archivo JSON y los PDF exclusivos de esta lección) de tu carpeta Nodaria en Google Drive.',
+            'Los archivos originales guardados en las carpetas de tu equipo nunca se borran.',
+          ]
+        : [
+            'Se eliminarán sus secciones, anotaciones y mapa de conceptos en Nodaria.',
+            'Los archivos originales guardados en las carpetas de tu equipo nunca se borran.',
+          ],
       confirmLabel: 'Eliminar lección',
       cancelLabel: 'Cancelar',
       danger: true,

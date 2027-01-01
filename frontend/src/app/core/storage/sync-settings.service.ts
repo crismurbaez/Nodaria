@@ -9,6 +9,7 @@ import {
 
 const SYNC_SETTINGS_KEY = 'nodaria_sync_settings_v1';
 const TOMBSTONES_KEY = 'nodaria_deleted_lesson_tombstones_v1';
+const PDF_TOMBSTONES_KEY = 'nodaria_deleted_drive_pdfs_v1';
 
 @Injectable({ providedIn: 'root' })
 export class SyncSettingsService {
@@ -36,6 +37,66 @@ export class SyncSettingsService {
       localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(map));
     } catch {
       // Ignore storage quota errors
+    }
+  }
+
+  recordDrivePdfTombstones(fileNames: string[]): void {
+    if (fileNames.length === 0) return;
+    const map = this.getDrivePdfTombstones();
+    const now = new Date().toISOString();
+    for (const name of fileNames) {
+      if (name) map[name] = now;
+    }
+    this.saveDrivePdfTombstones(map);
+  }
+
+  getDrivePdfTombstones(): Record<string, string> {
+    try {
+      const raw = localStorage.getItem(PDF_TOMBSTONES_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveDrivePdfTombstones(map: Record<string, string>): void {
+    try {
+      localStorage.setItem(PDF_TOMBSTONES_KEY, JSON.stringify(map));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  clearDrivePdfTombstones(fileNames: string[]): void {
+    if (fileNames.length === 0) return;
+    const map = this.getDrivePdfTombstones();
+    let changed = false;
+    for (const name of fileNames) {
+      if (name in map) {
+        delete map[name];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.saveDrivePdfTombstones(map);
+    }
+  }
+
+  removeLessonFromSelectedSync(lessonId: string): void {
+    const cur = this.settings().selectedLessonIds;
+    if (!cur.includes(lessonId)) return;
+    this.updateSettings({ selectedLessonIds: cur.filter((id) => id !== lessonId) });
+  }
+
+  removePdfKeysFromSelectedSync(syncKeys: string[]): void {
+    if (syncKeys.length === 0) return;
+    const toRemove = new Set(syncKeys);
+    const cur = this.settings().selectedPdfKeys;
+    const next = cur.filter((k) => !toRemove.has(k));
+    if (next.length !== cur.length) {
+      this.updateSettings({ selectedPdfKeys: next });
     }
   }
 

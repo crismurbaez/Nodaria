@@ -2938,7 +2938,16 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     this.cancelChapterForm();
   }
 
-  deleteChapter(ch: VideoChapterItem): void {
+  async deleteChapter(ch: VideoChapterItem): Promise<void> {
+    const ok = await this.dialog.confirm({
+      title: 'Eliminar corte del índice',
+      message: `¿Seguro que quieres eliminar el corte «${ch.title}» (${formatTimestamp(ch.startSec)}) del índice?`,
+      confirmLabel: 'Eliminar corte',
+      cancelLabel: 'Cancelar',
+      danger: true,
+    });
+    if (!ok) return;
+
     const prevChapters = this.chapters().map((c) => ({ ...c }));
     const prevCustomized = this.chaptersCustomized();
     const nextChapters = this.chapters().filter((c) => c.id !== ch.id);
@@ -3763,10 +3772,17 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
       await this.requestDeleteAnnotation(selected[0]);
       return;
     }
+    const totalAnns = this.annotations().length;
+    const deletingAll = totalAnns > 0 && selected.length >= totalAnns;
     const ok = await this.dialog.confirm({
-      title: 'Eliminar anotaciones seleccionadas',
-      message: `¿Seguro que quieres eliminar ${selected.length} anotaciones de este video?`,
-      confirmLabel: 'Eliminar todas',
+      title: deletingAll
+        ? `Eliminar todas las anotaciones del video (${selected.length})`
+        : 'Eliminar anotaciones seleccionadas',
+      message: deletingAll
+        ? `¿Seguro que quieres eliminar todas las anotaciones (${selected.length}) de este video?`
+        : `¿Seguro que quieres eliminar ${selected.length} anotaciones de este video?`,
+      confirmLabel: deletingAll ? `Eliminar todas (${selected.length})` : `Eliminar (${selected.length})`,
+      cancelLabel: 'Cancelar',
       danger: true,
     });
     if (!ok) return;
@@ -4256,7 +4272,17 @@ export class YoutubePlayerComponent implements AfterViewInit, OnChanges, OnDestr
     });
   }
 
-  deleteCheckpoint(cp: VideoCheckpoint): void {
+  async deleteCheckpoint(cp: VideoCheckpoint): Promise<void> {
+    const ok = await this.dialog.confirm({
+      title: 'Eliminar pausa interactiva',
+      message: `¿Seguro que quieres eliminar la pausa interactiva en ${formatTimestamp(cp.timestampSec)}?`,
+      details: cp.prompt ? [`Pregunta: “${cp.prompt.slice(0, 90)}${cp.prompt.length > 90 ? '…' : ''}”`] : undefined,
+      confirmLabel: 'Eliminar pausa',
+      cancelLabel: 'Cancelar',
+      danger: true,
+    });
+    if (!ok) return;
+
     const snapshot = this.cloneObj(cp);
     this.lessonApi.deleteCheckpoint(cp.id).subscribe({
       next: () => {

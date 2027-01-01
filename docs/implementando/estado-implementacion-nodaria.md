@@ -74,6 +74,11 @@ Este documento registra **todo lo que ya está implementado (con fecha)** y **to
   - Se eliminaron de la interfaz visible todas las menciones a **Plus**, **"etapa de pruebas"** y opciones aún no implementadas en producción (la opción de sincronización con servidor solo aparece cuando existe `apiUrl` configurado).
   - Se reemplazó el término genérico **"nube / nube personal"** por **"Google Drive"** en todos los botones, ajustes, mensajes, visor PDF, reproductor de video y manual de usuario.
 
+- [x] **2027-01-01** · **Confirmaciones en eliminaciones masivas/estructurales, ícono de papelera en lecciones y limpieza completa en Google Drive:**
+  - Confirmación estilo Nodaria obligatoria al eliminar **lecciones**, **cualquier sección** (PDF, Video o Texto), **pausas interactivas y cortes del índice**, **anotaciones múltiples o todas las anotaciones a la vez** (PDF y Video) y **selecciones múltiples o todo el Mapa de conceptos**.
+  - Reemplazo del botón `×` por un **ícono de papelera en color rojo** (`--danger`) para eliminar lecciones en el menú desplegable.
+  - Al eliminar una lección con sincronización en **Google Drive** activa, se elimina también todo lo asociado a esa lección en `/Nodaria/` (su archivo `lesson-<id>.json` y los PDF exclusivos de esa lección en `/Nodaria/pdfs/`, protegiendo los PDF compartidos con otras lecciones y sin borrar nunca archivos en las carpetas locales del equipo), tanto de forma inmediata si Google Drive está conectado como mediante registros de borrado (`tombstones.json`) en la siguiente sincronización.
+
 ---
 
 ## 2. Hoja de Ruta Pendiente (Por Implementar)

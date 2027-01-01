@@ -3170,16 +3170,35 @@ export class ConceptGraphComponent implements OnChanges {
   async requestDeleteSelectedNodes(): Promise<void> {
     const ids = Array.from(this.selectedNodeIds());
     if (ids.length === 0) return;
-    if (ids.length === 1) {
+    const totalNodes = this.nodes().length;
+    const deletingWholeMap = totalNodes > 0 && ids.length >= totalNodes;
+
+    if (ids.length === 1 && !deletingWholeMap) {
       const single = this.nodes().find((n) => n.id === ids[0]);
       if (single) await this.requestDeleteNode(single);
       return;
     }
 
+    if (ids.length === 1 && deletingWholeMap) {
+      const single = this.nodes().find((n) => n.id === ids[0]);
+      if (single && this.studyLink.findAnnotationById(single.sourceAnnotationId)) {
+        await this.requestDeleteNode(single);
+        return;
+      }
+    }
+
     const ok = await this.dialog.confirm({
-      title: 'Eliminar conceptos seleccionados',
-      message: `¿Seguro que quieres eliminar ${ids.length} conceptos seleccionados y sus conexiones del mapa?`,
-      confirmLabel: `Eliminar (${ids.length})`,
+      title: deletingWholeMap
+        ? 'Eliminar todo el mapa de conceptos'
+        : 'Eliminar conceptos seleccionados',
+      message: deletingWholeMap
+        ? `¿Seguro que quieres eliminar todos los conceptos (${ids.length}) y sus conexiones de este mapa?`
+        : `¿Seguro que quieres eliminar ${ids.length} conceptos seleccionados y sus conexiones del mapa?`,
+      details: [
+        'Tus anotaciones y resaltados en el PDF o video se conservarán intactos.',
+        'Podrás deshacer esta acción con Ctrl + Z.',
+      ],
+      confirmLabel: deletingWholeMap ? 'Eliminar todo el mapa' : `Eliminar (${ids.length})`,
       cancelLabel: 'Cancelar',
       danger: true,
     });
