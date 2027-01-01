@@ -407,6 +407,10 @@ export class StudyLinkService {
     this.undoOwners = this.undoOwners.filter((o) => o !== owner);
   }
 
+  /** Emits whenever the user adds, updates, or deletes a direct cross-link relation (triggers auto-sync). */
+  readonly relationsMutated = signal<{ lessonId: string; tick: number } | null>(null);
+  private relationsMutatedSeq = 0;
+
   // --- Direct Relations CRUD (No Forced Concept Nodes!) ---
   addRelation(
     lessonId: string,
@@ -430,6 +434,7 @@ export class StudyLinkService {
         this.relations.set(next);
         this.persistAllRelations(next);
         this.broadcastIfLocal('relations_updated', next);
+        this.relationsMutated.set({ lessonId, tick: ++this.relationsMutatedSeq });
         return updated;
       }
       return existing;
@@ -447,14 +452,19 @@ export class StudyLinkService {
     this.relations.set(next);
     this.persistAllRelations(next);
     this.broadcastIfLocal('relations_updated', next);
+    this.relationsMutated.set({ lessonId, tick: ++this.relationsMutatedSeq });
     return created;
   }
 
   removeRelation(relationId: string): void {
+    const removed = this.relations().find((r) => r.id === relationId);
     const next = this.relations().filter((r) => r.id !== relationId);
     this.relations.set(next);
     this.persistAllRelations(next);
     this.broadcastIfLocal('relations_updated', next);
+    if (removed) {
+      this.relationsMutated.set({ lessonId: removed.lessonId, tick: ++this.relationsMutatedSeq });
+    }
   }
 
   replaceAllRelations(list: StudyRelation[]): void {

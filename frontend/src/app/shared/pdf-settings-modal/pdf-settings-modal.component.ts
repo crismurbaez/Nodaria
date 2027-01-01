@@ -838,6 +838,7 @@ export class PdfSettingsModalComponent implements OnChanges {
 
   togglePdfSync(syncKey: string): void {
     this.syncSettings.togglePdfSync(syncKey);
+    this.triggerDriveAutoSyncIfConnected();
   }
 
   setWriteMode(mode: PdfWriteMode): void {
@@ -864,10 +865,12 @@ export class PdfSettingsModalComponent implements OnChanges {
       this.syncSettings.selectAllLessonsForSync(this.workspace.lessons().map((l) => l.id));
     }
     this.syncSettings.setSyncSelectionMode(mode);
+    this.triggerDriveAutoSyncIfConnected();
   }
 
   setPdfSyncPolicy(policy: PdfCloudSyncPolicy): void {
     this.syncSettings.setPdfSyncPolicy(policy);
+    this.triggerDriveAutoSyncIfConnected();
   }
 
   isLessonSelectedForSync(lessonId: string): boolean {
@@ -881,14 +884,25 @@ export class PdfSettingsModalComponent implements OnChanges {
 
   toggleLessonSync(lessonId: string): void {
     this.syncSettings.toggleLessonSync(lessonId);
+    this.triggerDriveAutoSyncIfConnected();
   }
 
   selectAllLessons(): void {
     this.syncSettings.selectAllLessonsForSync(this.workspace.lessons().map((l) => l.id));
+    this.triggerDriveAutoSyncIfConnected();
   }
 
   clearAllLessons(): void {
     this.syncSettings.clearAllLessonsForSync();
+  }
+
+  private triggerDriveAutoSyncIfConnected(): void {
+    if (
+      this.syncSettings.settings().storageMode === 'google_drive' &&
+      this.driveSync.hasValidToken()
+    ) {
+      this.storage.scheduleFlush();
+    }
   }
 
   syncNow(): void {

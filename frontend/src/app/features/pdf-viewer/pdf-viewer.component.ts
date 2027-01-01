@@ -60,6 +60,7 @@ import {
   TraySortMode,
 } from '../../core/services/pdf-view-prefs.service';
 import { GoogleDriveSyncService } from '../../core/storage/google-drive-sync.service';
+import { HybridStorageRepository } from '../../core/storage/hybrid-storage.repository';
 import { SyncSettingsService } from '../../core/storage/sync-settings.service';
 import {
   classifyAnnotationEndpointKind,
@@ -3480,6 +3481,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
   readonly pdfSettings = inject(PdfSettingsService);
   readonly studyLink = inject(StudyLinkService);
   readonly driveSync = inject(GoogleDriveSyncService);
+  private readonly storageRepo = inject(HybridStorageRepository);
   private readonly syncSettings = inject(SyncSettingsService);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly ngZone = inject(NgZone);
@@ -9888,6 +9890,7 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       }
 
       if (writeDirect && this.activeFileHandle) {
+        const content = this.pdfContent();
         await this.pdfStorage.writeBlobToHandle(this.activeFileHandle, updatedBlob);
         await this.reloadInMemoryPdfAfterSave(updatedBlob);
         this.unsavedPdfChanges.set(0);
@@ -9895,8 +9898,12 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.saveCurrentViewPrefs();
         this.clearPdfUndoStack();
         this.touchedPages.clear();
+        this.storageRepo.notifyPdfModifiedForDrive(
+          this.lessonId,
+          content.pdfFingerprint || content.fileKey,
+        );
         this.infoMessage.set(
-          `Cambios guardados directamente en "${this.pdfContent().fileName}". Al abrirlo en otros lectores de PDF verás tus anotaciones, resaltados y marcadores actualizados.`,
+          `Cambios guardados directamente en "${content.fileName}". Al abrirlo en otros lectores de PDF verás tus anotaciones, resaltados y marcadores actualizados.`,
         );
         this.mascot.showMessage('¡PDF actualizado con tus anotaciones y marcadores!', 'happy');
         return;
@@ -9910,6 +9917,10 @@ export class PdfViewerComponent implements AfterViewInit, OnChanges, OnDestroy {
       });
       await this.pdfStorage.saveFile(content.fileKey, updatedFile, content.pdfFingerprint);
       await this.reloadInMemoryPdfAfterSave(updatedBlob);
+      this.storageRepo.notifyPdfModifiedForDrive(
+        this.lessonId,
+        content.pdfFingerprint || content.fileKey,
+      );
 
       const baseName = content.fileName.replace(/\.pdf$/i, '');
       const downloadUrl = URL.createObjectURL(updatedBlob);

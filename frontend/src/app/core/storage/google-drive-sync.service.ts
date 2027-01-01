@@ -65,6 +65,8 @@ declare global {
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DRIVE_SESSION_KEY = 'nodaria_drive_session_v1';
+const DRIVE_TOKEN_SESSION_KEY = 'nodaria_drive_token_session_v1';
+const DIRTY_PDFS_KEY = 'nodaria_dirty_drive_pdfs_v1';
 const NODARIA_FOLDER_NAME = 'Nodaria';
 const NODARIA_PDFS_FOLDER_NAME = 'pdfs';
 const TOMBSTONES_FILE_NAME = 'tombstones.json';
@@ -132,6 +134,39 @@ export class GoogleDriveSyncService {
     return !!this.accessToken && Date.now() < this.tokenExpiresAt - 15_000;
   }
 
+  markPdfDirty(syncKey: string | null | undefined): void {
+    if (!syncKey) return;
+    const set = this.getDirtyPdfKeys();
+    set.add(syncKey);
+    this.saveDirtyPdfKeys(set);
+  }
+
+  private clearPdfDirty(syncKey: string): void {
+    const set = this.getDirtyPdfKeys();
+    if (set.delete(syncKey)) {
+      this.saveDirtyPdfKeys(set);
+    }
+  }
+
+  private getDirtyPdfKeys(): Set<string> {
+    try {
+      const raw = localStorage.getItem(DIRTY_PDFS_KEY);
+      if (!raw) return new Set<string>();
+      const arr = JSON.parse(raw);
+      return new Set<string>(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : []);
+    } catch {
+      return new Set<string>();
+    }
+  }
+
+  private saveDirtyPdfKeys(keys: Set<string>): void {
+    try {
+      localStorage.setItem(DIRTY_PDFS_KEY, JSON.stringify(Array.from(keys)));
+    } catch {
+      // Ignore
+    }
+  }
+
   async connect(interactive = true): Promise<boolean> {
     const clientId = this.getConfiguredClientId();
     if (!clientId) {
@@ -159,6 +194,7 @@ export class GoogleDriveSyncService {
         error: null,
       }));
       this.persistSessionMeta();
+      this.persistTokenInSession();
       return true;
     } catch (err) {
       const msg =
@@ -196,12 +232,13 @@ export class GoogleDriveSyncService {
     });
     try {
       localStorage.removeItem(DRIVE_SESSION_KEY);
+      sessionStorage.removeItem(DRIVE_TOKEN_SESSION_KEY);
     } catch {
       // Ignore
     }
   }
 
-  async syncNow(): Promise<{
+  async syncNow(interactive = true): Promise<{
     ok: boolean;
     uploadedLessons: number;
     downloadedLessons: number;
@@ -218,6 +255,12 @@ export class GoogleDriveSyncService {
 
     if (this.state().syncing) return empty;
     if (!this.hasValidToken()) {
+      if (!interactive) {
+        if (this.state().connected) {
+          this.state.update((s) => ({ ...s, connected: false }));
+        }
+        return empty;
+      }
       const connected = await this.connect(true);
       if (!connected) return empty;
     }
@@ -424,9 +467,30 @@ export class GoogleDriveSyncService {
                 continue;
               }
 
-              // If this PDF is already in Drive and already on this device, keep checkbox aligned
+              // If this PDF is already in Drive and already on this device:
+              // re-upload (PATCH) if the user modified & saved the PDF locally, otherwise keep checkbox aligned!
               if (remotePdf) {
                 this.syncSettings.ensurePdfIncluded(syncKey);
+                const dirtyPdfs = this.getDirtyPdfKeys();
+                if (dirtyPdfs.has(syncKey) && this.syncSettings.shouldSyncPdf(syncKey)) {
+                  if (localPdf.status === 'ready') {
+                    this.state.update((s) => ({
+                      ...s,
+                      lastSummary: `Actualizando ${content.title || content.fileName || 'PDF'} en Google Drive…`,
+                    }));
+                    await this.uploadBinaryFile(
+                      pdfsId,
+                      remotePdf.name,
+                      localPdf.blob,
+                      'application/pdf',
+                      remotePdf.id,
+                    );
+                    this.clearPdfDirty(syncKey);
+                    uploadedPdfs += 1;
+                  } else if (localPdf.status === 'needs_permission') {
+                    needsPermissionPdfs.push(content.title || content.fileName || 'Documento PDF');
+                  }
+                }
                 continue;
               }
 
@@ -444,6 +508,7 @@ export class GoogleDriveSyncService {
                   localPdf.blob,
                   'application/pdf',
                 );
+                this.clearPdfDirty(syncKey);
                 uploadedPdfs += 1;
               } else if (localPdf.status === 'needs_permission') {
                 needsPermissionPdfs.push(content.title || content.fileName || 'Documento PDF');
@@ -1060,21 +1125,66 @@ export class GoogleDriveSyncService {
     }
   }
 
+  private persistTokenInSession(): void {
+    try {
+      if (this.accessToken && this.tokenExpiresAt > Date.now()) {
+        sessionStorage.setItem(
+          DRIVE_TOKEN_SESSION_KEY,
+          JSON.stringify({
+            accessToken: this.accessToken,
+            tokenExpiresAt: this.tokenExpiresAt,
+          }),
+        );
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
   private restoreSessionMeta(): void {
     try {
       const raw = localStorage.getItem(DRIVE_SESSION_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as {
-        email?: string | null;
-        displayName?: string | null;
-        lastSyncedAt?: number | null;
-      };
-      this.state.update((s) => ({
-        ...s,
-        email: parsed.email ?? null,
-        displayName: parsed.displayName ?? null,
-        lastSyncedAt: parsed.lastSyncedAt ?? null,
-      }));
+      const parsed = raw
+        ? (JSON.parse(raw) as {
+            email?: string | null;
+            displayName?: string | null;
+            lastSyncedAt?: number | null;
+          })
+        : null;
+
+      let restoredConnected = false;
+      try {
+        const tokenRaw = sessionStorage.getItem(DRIVE_TOKEN_SESSION_KEY);
+        if (tokenRaw) {
+          const t = JSON.parse(tokenRaw) as {
+            accessToken?: string;
+            tokenExpiresAt?: number;
+          };
+          if (
+            typeof t.accessToken === 'string' &&
+            typeof t.tokenExpiresAt === 'number' &&
+            Date.now() < t.tokenExpiresAt - 15_000
+          ) {
+            this.accessToken = t.accessToken;
+            this.tokenExpiresAt = t.tokenExpiresAt;
+            restoredConnected = true;
+          } else {
+            sessionStorage.removeItem(DRIVE_TOKEN_SESSION_KEY);
+          }
+        }
+      } catch {
+        // Ignore sessionStorage errors
+      }
+
+      if (parsed || restoredConnected) {
+        this.state.update((s) => ({
+          ...s,
+          connected: restoredConnected,
+          email: parsed?.email ?? s.email,
+          displayName: parsed?.displayName ?? s.displayName,
+          lastSyncedAt: parsed?.lastSyncedAt ?? s.lastSyncedAt,
+        }));
+      }
     } catch {
       // Ignore
     }

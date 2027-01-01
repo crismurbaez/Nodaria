@@ -1,7 +1,8 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { inject, Injectable, signal } from '@angular/core';
+import { effect, inject, Injectable, signal, untracked } from '@angular/core';
 import { firstValueFrom, from, Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
+import { StudyLinkService } from '../services/study-link.service';
 import {
   CreatePdfAnnotationPayload,
   CreateRichTextAnnotationPayload,
@@ -64,6 +65,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
   private readonly localDb = inject(LocalNodariaDbService);
   private readonly syncSettings = inject(SyncSettingsService);
   private readonly driveSync = inject(GoogleDriveSyncService);
+  private readonly studyLink = inject(StudyLinkService);
   private readonly apiUrl = environment.apiUrl;
 
   readonly syncState = signal<SyncState>({
@@ -74,20 +76,42 @@ export class HybridStorageRepository implements NodariaStorageRepository {
     lastError: null,
   });
 
+  /** True while local edits are queued to auto-sync to Google Drive after the short debounce. */
+  readonly drivePendingSync = signal(false);
+
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private flushing = false;
+  private resyncRequestedWhileFlushing = false;
+  private lastRelationsMutatedTick = 0;
 
   constructor() {
     void this.refreshPendingCount();
 
+    // Auto-sync whenever direct cross-link relations (PDF <-> Video) are added/edited/removed
+    effect(
+      () => {
+        const ev = this.studyLink.relationsMutated();
+        if (!ev || ev.tick === this.lastRelationsMutatedTick) return;
+        this.lastRelationsMutatedTick = ev.tick;
+        untracked(() => {
+          void this.touchLessonUpdatedAt(ev.lessonId).then(() => {
+            this.notifyDriveChange(ev.lessonId);
+          });
+        });
+      },
+      { allowSignalWrites: true },
+    );
+
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => {
-        if (this.syncSettings.settings().storageMode === 'cloud_sync') {
+        const mode = this.syncSettings.settings().storageMode;
+        if (mode === 'cloud_sync' || mode === 'google_drive') {
           void this.flushPendingChanges();
         }
       });
       window.addEventListener('offline', () => {
-        if (this.syncSettings.settings().storageMode === 'cloud_sync') {
+        const mode = this.syncSettings.settings().storageMode;
+        if (mode === 'cloud_sync' || mode === 'google_drive') {
           this.syncState.update((s) => ({ ...s, status: 'offline' }));
         }
       });
@@ -118,9 +142,10 @@ export class HybridStorageRepository implements NodariaStorageRepository {
     const mode = this.syncSettings.settings().storageMode;
     if (mode === 'google_drive') {
       const ds = this.driveSync.state();
+      const hasPending = this.drivePendingSync();
       this.syncState.update((cur) => ({
         ...cur,
-        pendingCount: 0,
+        pendingCount: hasPending ? 1 : 0,
         lastSyncedAt: ds.lastSyncedAt ?? cur.lastSyncedAt,
         lastError: ds.error,
         status: ds.syncing
@@ -129,9 +154,11 @@ export class HybridStorageRepository implements NodariaStorageRepository {
             ? 'offline'
             : ds.error
               ? 'error'
-              : ds.connected
-                ? 'idle'
-                : 'pending',
+              : hasPending
+                ? 'pending'
+                : ds.connected
+                  ? 'idle'
+                  : 'pending',
       }));
       return;
     }
@@ -152,17 +179,58 @@ export class HybridStorageRepository implements NodariaStorageRepository {
     }));
   }
 
+  /**
+   * Notifies that a PDF file was modified & saved locally so Google Drive auto-uploads the new version.
+   */
+  notifyPdfModifiedForDrive(lessonId: string | null | undefined, syncKey: string | null | undefined): void {
+    if (syncKey) {
+      this.driveSync.markPdfDirty(syncKey);
+    }
+    void this.touchLessonUpdatedAt(lessonId).then(() => {
+      this.notifyDriveChange(lessonId);
+    });
+  }
+
+  private async touchLessonUpdatedAt(lessonId: string | null | undefined): Promise<void> {
+    if (!lessonId) return;
+    const lesson = await this.localDb.getLessonByIdOrSlug(lessonId);
+    if (!lesson) return;
+    await this.localDb.putLesson({
+      ...lesson,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  private notifyDriveChange(lessonId: string | null | undefined): void {
+    if (!this.isGoogleDriveMode()) return;
+    if (lessonId && !this.syncSettings.shouldSyncLesson(lessonId)) return;
+    this.drivePendingSync.set(true);
+    this.scheduleFlush();
+  }
+
   scheduleFlush(): void {
     if (this.isGoogleDriveMode()) {
       if (!this.driveSync.hasValidToken()) {
         void this.refreshPendingCount();
         return;
       }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        this.drivePendingSync.set(true);
+        void this.refreshPendingCount();
+        return;
+      }
+      this.drivePendingSync.set(true);
+      void this.refreshPendingCount();
+      if (this.flushing || this.driveSync.state().syncing) {
+        // Queue one more pass as soon as the current sync completes so zero edits are dropped!
+        this.resyncRequestedWhileFlushing = true;
+        return;
+      }
       if (this.flushTimer) clearTimeout(this.flushTimer);
       this.flushTimer = setTimeout(() => {
         this.flushTimer = null;
         void this.flushPendingChanges();
-      }, 6000);
+      }, 2500);
       return;
     }
     if (this.isLocalOnly()) {
@@ -179,16 +247,31 @@ export class HybridStorageRepository implements NodariaStorageRepository {
     }, delay);
   }
 
-  async flushPendingChanges(): Promise<void> {
+  async flushPendingChanges(interactive = false): Promise<void> {
     if (this.isGoogleDriveMode()) {
-      if (this.flushing) return;
+      if (this.flushing) {
+        this.resyncRequestedWhileFlushing = true;
+        return;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        this.syncState.update((s) => ({ ...s, status: 'offline' }));
+        return;
+      }
       this.flushing = true;
+      this.resyncRequestedWhileFlushing = false;
       this.syncState.update((s) => ({ ...s, status: 'syncing', lastError: null }));
       try {
-        await this.driveSync.syncNow();
+        const res = await this.driveSync.syncNow(interactive);
+        if (res.ok) {
+          this.drivePendingSync.set(false);
+        }
       } finally {
         this.flushing = false;
         await this.refreshPendingCount();
+        if (this.resyncRequestedWhileFlushing) {
+          this.resyncRequestedWhileFlushing = false;
+          this.scheduleFlush();
+        }
       }
       return;
     }
@@ -390,6 +473,8 @@ export class HybridStorageRepository implements NodariaStorageRepository {
       };
       await this.localDb.putLesson(lesson);
       await this.localDb.putGraph(id, { nodes: [], edges: [] });
+      this.syncSettings.ensureLessonIncludedIfAuto(id);
+      this.notifyDriveChange(id);
       return lesson;
     };
 
@@ -434,6 +519,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
 
     if (updatedLesson) {
       await this.localDb.putLesson(updatedLesson);
+      this.notifyDriveChange(id);
     }
 
     if (!this.isLocalOnly() && !this.isLocalId(id) && this.syncSettings.shouldSyncLesson(id)) {
@@ -592,6 +678,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
           }
         }
       }
+      this.notifyDriveChange(lessonId);
       return block;
     };
 
@@ -645,6 +732,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
         blocks: found.lesson.blocks.map((b) => (b.id === blockId ? updatedBlock : b)),
         updatedAt: now,
       });
+      this.notifyDriveChange(found.lesson.id);
 
       if (
         !this.isLocalOnly() &&
@@ -685,7 +773,12 @@ export class HybridStorageRepository implements NodariaStorageRepository {
           return b ? { ...b, position: (idx + 1) * 10 } : null;
         })
         .filter((b): b is LessonBlock => b !== null);
-      await this.localDb.putLesson({ ...lesson, blocks: reordered });
+      await this.localDb.putLesson({
+        ...lesson,
+        blocks: reordered,
+        updatedAt: new Date().toISOString(),
+      });
+      this.notifyDriveChange(lessonId);
 
       if (
         !this.isLocalOnly() &&
@@ -723,6 +816,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
       await this.localDb.putLesson({
         ...found.lesson,
         blocks: found.lesson.blocks.filter((b) => b.id !== blockId),
+        updatedAt: new Date().toISOString(),
       });
       // Detach nodes pointing to this block locally (keeping ghost origins!)
       const graph = await this.localDb.getGraph(found.lesson.id);
@@ -732,6 +826,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
         );
         await this.localDb.putGraph(found.lesson.id, { ...graph, nodes: nextNodes });
       }
+      this.notifyDriveChange(found.lesson.id);
     }
 
     if (
@@ -806,7 +901,9 @@ export class HybridStorageRepository implements NodariaStorageRepository {
         await this.localDb.putLesson({
           ...found.lesson,
           blocks: found.lesson.blocks.map((b) => (b.id === blockId ? nextBlock : b)),
+          updatedAt: new Date().toISOString(),
         });
+        this.notifyDriveChange(found.lesson.id);
       }
       return cp;
     };
@@ -903,7 +1000,9 @@ export class HybridStorageRepository implements NodariaStorageRepository {
         await this.localDb.putLesson({
           ...ownerLesson,
           blocks: ownerLesson.blocks.map((b) => (b.id === ownerBlock!.id ? nextBlock : b)),
+          updatedAt: new Date().toISOString(),
         });
+        this.notifyDriveChange(ownerLesson.id);
       }
       return updated;
     };
@@ -947,7 +1046,9 @@ export class HybridStorageRepository implements NodariaStorageRepository {
             ...b,
             checkpoints: (b.checkpoints ?? []).filter((c) => c.id !== checkpointId),
           })),
+          updatedAt: new Date().toISOString(),
         });
+        this.notifyDriveChange(lesson.id);
         break;
       }
     }
@@ -1109,6 +1210,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
           blocks: found.lesson.blocks.map((b) => (b.id === blockId ? nextBlock : b)),
           updatedAt: now,
         });
+        this.notifyDriveChange(found.lesson.id);
       }
       return ann;
     };
@@ -1186,6 +1288,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
         blocks: found.lesson.blocks.map((b) => (b.id === found.block.id ? nextBlock : b)),
         updatedAt: now,
       });
+      this.notifyDriveChange(found.lesson.id);
 
       if (
         !this.isLocalOnly() &&
@@ -1244,6 +1347,7 @@ export class HybridStorageRepository implements NodariaStorageRepository {
           blocks: lesson.blocks.map((b) => (b.id === blockId ? nextBlock : b)),
         };
         await this.localDb.putLesson(targetLesson);
+        this.notifyDriveChange(targetLesson.id);
         break;
       }
     }
@@ -1287,8 +1391,10 @@ export class HybridStorageRepository implements NodariaStorageRepository {
       await this.localDb.putLesson({
         ...found.lesson,
         blocks: found.lesson.blocks.map((b) => (b.id === found.block.id ? nextBlock : b)),
+        updatedAt: new Date().toISOString(),
       });
       await this.localDb.removeOutbox(`ann:${annotationId}`);
+      this.notifyDriveChange(found.lesson.id);
     }
 
     if (
@@ -1362,6 +1468,8 @@ export class HybridStorageRepository implements NodariaStorageRepository {
       };
       const g = (await this.localDb.getGraph(lessonId)) ?? { nodes: [], edges: [] };
       await this.localDb.putGraph(lessonId, { ...g, nodes: [...g.nodes, node] });
+      await this.touchLessonUpdatedAt(lessonId);
+      this.notifyDriveChange(lessonId);
       return node;
     };
 
@@ -1422,6 +1530,8 @@ export class HybridStorageRepository implements NodariaStorageRepository {
         ...found.graph,
         nodes: found.graph.nodes.map((n) => (n.id === nodeId ? updatedNode : n)),
       });
+      await this.touchLessonUpdatedAt(found.lessonId);
+      this.notifyDriveChange(found.lessonId);
 
       if (
         !this.isLocalOnly() &&
@@ -1458,6 +1568,8 @@ export class HybridStorageRepository implements NodariaStorageRepository {
         edges: found.graph.edges.filter((e) => e.fromNodeId !== nodeId && e.toNodeId !== nodeId),
       });
       await this.localDb.removeOutbox(`node:${nodeId}`);
+      await this.touchLessonUpdatedAt(found.lessonId);
+      this.notifyDriveChange(found.lessonId);
     }
 
     if (
@@ -1497,6 +1609,8 @@ export class HybridStorageRepository implements NodariaStorageRepository {
       };
       const g = (await this.localDb.getGraph(lessonId)) ?? { nodes: [], edges: [] };
       await this.localDb.putGraph(lessonId, { ...g, edges: [...g.edges, edge] });
+      await this.touchLessonUpdatedAt(lessonId);
+      this.notifyDriveChange(lessonId);
       return edge;
     };
 
@@ -1549,6 +1663,8 @@ export class HybridStorageRepository implements NodariaStorageRepository {
         ...found.graph,
         edges: found.graph.edges.map((e) => (e.id === edgeId ? updatedEdge : e)),
       });
+      await this.touchLessonUpdatedAt(found.lessonId);
+      this.notifyDriveChange(found.lessonId);
 
       if (
         !this.isLocalOnly() &&
@@ -1584,6 +1700,8 @@ export class HybridStorageRepository implements NodariaStorageRepository {
         edges: found.graph.edges.filter((e) => e.id !== edgeId),
       });
       await this.localDb.removeOutbox(`edge:${edgeId}`);
+      await this.touchLessonUpdatedAt(found.lessonId);
+      this.notifyDriveChange(found.lessonId);
     }
 
     if (

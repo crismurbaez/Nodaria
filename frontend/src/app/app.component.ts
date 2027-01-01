@@ -101,6 +101,7 @@ export class AppComponent {
     if (mode === 'google_drive') {
       const ds = this.driveSync.state();
       if (ds.syncing) return 'Sincronizando Drive…';
+      if (ds.connected && this.storage.drivePendingSync()) return 'Guardando en Drive…';
       if (ds.connected) return 'Google Drive';
       return 'Conectar Google Drive';
     }

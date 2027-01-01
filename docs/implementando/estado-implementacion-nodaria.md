@@ -79,6 +79,11 @@ Este documento registra **todo lo que ya está implementado (con fecha)** y **to
   - Reemplazo del botón `×` por un **ícono de papelera en color rojo** (`--danger`) para eliminar lecciones en el menú desplegable.
   - Al eliminar una lección con sincronización en **Google Drive** activa, se elimina también todo lo asociado a esa lección en `/Nodaria/` (su archivo `lesson-<id>.json` y los PDF exclusivos de esa lección en `/Nodaria/pdfs/`, protegiendo los PDF compartidos con otras lecciones y sin borrar nunca archivos en las carpetas locales del equipo), tanto de forma inmediata si Google Drive está conectado como mediante registros de borrado (`tombstones.json`) en la siguiente sincronización.
 
+- [x] **2027-01-01** · **Corrección integral de sincronización automática en tiempo real con Google Drive:**
+  - Todas las operaciones de escritura (lecciones, secciones/bloques, reordenamiento, anotaciones, dibujos, pausas interactivas, nodos, conexiones del mapa y relaciones cruzadas PDF ↔ Video) ahora actualizan `lesson.updatedAt` y disparan automáticamente la sincronización con Google Drive tras una breve agrupación de `2,5 s` (con indicador en vivo **`Guardando en Drive…`** → **`Sincronizando Drive…`** → **`Google Drive`** y re-encolado automático si ocurre otro cambio mientras sincroniza).
+  - Al guardar cambios sobre un archivo PDF (`Guardar en PDF` / `Exportar copia PDF`) o activar casillas/políticas en Ajustes, Nodaria marca el PDF como actualizado y sube automáticamente la nueva versión (`PATCH`) a Google Drive sin duplicar archivos.
+  - Conservación del token de sesión en `sessionStorage` para no desconectar Google Drive al recargar la página (`F5`) mientras la sesión siga vigente, y reanudación automática al recuperar conexión (`online`).
+
 ---
 
 ## 2. Hoja de Ruta Pendiente (Por Implementar)
