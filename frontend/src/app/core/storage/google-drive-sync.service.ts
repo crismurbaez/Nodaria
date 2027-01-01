@@ -886,6 +886,201 @@ export class GoogleDriveSyncService {
   }
 
   /**
+   * Removes a lesson (and optionally its exclusive PDFs) ONLY from Google Drive,
+   * keeping the lesson 100% intact locally in Nodaria and switching it to local-only
+   * (NEVER records a lesson tombstone, so it won't be deleted locally!).
+   */
+  async removeLessonFromDriveOnly(
+    lessonId: string,
+    alsoRemoveExclusivePdfs = true,
+  ): Promise<{ ok: boolean; deletedJson: boolean; deletedPdfs: number; error?: string }> {
+    if (this.state().syncing) {
+      return {
+        ok: false,
+        deletedJson: false,
+        deletedPdfs: 0,
+        error: 'Espera a que finalice la sincronización en curso.',
+      };
+    }
+
+    if (!this.hasValidToken()) {
+      const connected = await this.connect(true);
+      if (!connected) {
+        return {
+          ok: false,
+          deletedJson: false,
+          deletedPdfs: 0,
+          error: this.state().error || 'Conecta Google Drive para quitar esta lección de Drive.',
+        };
+      }
+    }
+
+    this.state.update((s) => ({ ...s, syncing: true, error: null }));
+    let deletedJson = false;
+    let deletedPdfs = 0;
+
+    try {
+      const allLessons = await this.localDb.getAllLessons();
+      const targetLesson = allLessons.find((l) => l.id === lessonId) ?? null;
+
+      // 1. Exclude this lesson from future Google Drive sync (keeping all other synced lessons intact)
+      const curSettings = this.syncSettings.settings();
+      if (curSettings.syncSelectionMode === 'auto_all') {
+        const otherIds = allLessons.filter((l) => l.id !== lessonId).map((l) => l.id);
+        this.syncSettings.updateSettings({
+          syncSelectionMode: 'selective',
+          selectedLessonIds: otherIds,
+        });
+      } else {
+        this.syncSettings.removeLessonFromSelectedSync(lessonId);
+      }
+
+      // 2. Delete lesson-<id>.json in /Nodaria on Google Drive (NO tombstone!)
+      const rootId = await this.ensureNodariaFolder();
+      const remoteLesson = await this.findFileInFolder(rootId, `lesson-${lessonId}.json`);
+      if (remoteLesson) {
+        await this.deleteDriveFile(remoteLesson.id);
+        deletedJson = true;
+      }
+
+      // 3. Optionally delete exclusive PDFs of this lesson from /Nodaria/pdfs on Google Drive
+      if (alsoRemoveExclusivePdfs && targetLesson) {
+        const otherSyncedLessons = allLessons.filter(
+          (l) => l.id !== lessonId && this.syncSettings.shouldSyncLesson(l.id),
+        );
+        const sharedPdfNames = this.collectActivePdfNames(otherSyncedLessons);
+
+        const pdfNamesToRemove: string[] = [];
+        const syncKeysToUncheck: string[] = [];
+        for (const block of targetLesson.blocks) {
+          if (block.type !== 'pdf_document') continue;
+          const c = block.contentJson as PdfDocumentContent;
+          const candidates = buildDrivePdfCandidateNames(c);
+          const stillUsedBySynced = candidates.some((name) => sharedPdfNames.has(name));
+          if (!stillUsedBySynced) {
+            for (const name of candidates) {
+              if (!pdfNamesToRemove.includes(name)) pdfNamesToRemove.push(name);
+            }
+            const syncKey = c.pdfFingerprint || c.fileKey;
+            if (syncKey && !syncKeysToUncheck.includes(syncKey)) {
+              syncKeysToUncheck.push(syncKey);
+            }
+          }
+        }
+
+        if (syncKeysToUncheck.length > 0) {
+          this.syncSettings.removePdfKeysFromSelectedSync(syncKeysToUncheck);
+          for (const key of syncKeysToUncheck) {
+            this.clearPdfDirty(key);
+          }
+        }
+
+        if (pdfNamesToRemove.length > 0) {
+          const pdfsId = await this.ensurePdfsFolder(rootId);
+          const remotePdfFiles = await this.listFilesInFolder(pdfsId);
+          const remotePdfByName = new Map<string, DriveFileMeta>(
+            remotePdfFiles.map((f) => [f.name, f]),
+          );
+          for (const name of pdfNamesToRemove) {
+            const hit = remotePdfByName.get(name);
+            if (hit) {
+              await this.deleteDriveFile(hit.id);
+              deletedPdfs += 1;
+            }
+          }
+        }
+      }
+
+      const parts: string[] = [];
+      if (deletedJson) parts.push('lección quitada de Google Drive');
+      if (deletedPdfs > 0) parts.push(`${deletedPdfs} PDF(s) quitado(s) de Drive`);
+
+      this.state.update((s) => ({
+        ...s,
+        syncing: false,
+        lastSyncedAt: Date.now(),
+        lastSummary:
+          parts.length > 0
+            ? `${parts.join(' y ')} (conservada solo en este equipo).`
+            : 'La lección quedó configurada solo en este equipo (no tenía copia en Drive).',
+      }));
+      this.persistSessionMeta();
+      return { ok: true, deletedJson, deletedPdfs };
+    } catch {
+      const msg = 'No se pudo quitar la lección de Google Drive.';
+      this.state.update((s) => ({ ...s, syncing: false, error: msg }));
+      return { ok: false, deletedJson, deletedPdfs, error: msg };
+    }
+  }
+
+  /**
+   * Removes a single PDF copy from /Nodaria/pdfs on Google Drive while keeping it locally.
+   */
+  async removePdfFromDriveOnly(
+    syncKey: string,
+    candidateNames: string[],
+    allKnownSyncKeys: string[],
+  ): Promise<{ ok: boolean; deleted: boolean; error?: string }> {
+    if (this.state().syncing) {
+      return { ok: false, deleted: false, error: 'Espera a que finalice la sincronización en curso.' };
+    }
+    if (!this.hasValidToken()) {
+      const connected = await this.connect(true);
+      if (!connected) {
+        return {
+          ok: false,
+          deleted: false,
+          error: this.state().error || 'Conecta Google Drive para quitar este PDF de Drive.',
+        };
+      }
+    }
+
+    this.state.update((s) => ({ ...s, syncing: true, error: null }));
+    let deleted = false;
+    try {
+      const cur = this.syncSettings.settings();
+      if (cur.pdfSyncPolicy === 'auto_all') {
+        this.syncSettings.updateSettings({
+          pdfSyncPolicy: 'selective',
+          selectedPdfKeys: allKnownSyncKeys.filter((k) => k !== syncKey),
+        });
+      } else {
+        this.syncSettings.removePdfKeysFromSelectedSync([syncKey]);
+      }
+      this.clearPdfDirty(syncKey);
+
+      const rootId = await this.ensureNodariaFolder();
+      const pdfsId = await this.ensurePdfsFolder(rootId);
+      const remotePdfFiles = await this.listFilesInFolder(pdfsId);
+      const remotePdfByName = new Map<string, DriveFileMeta>(
+        remotePdfFiles.map((f) => [f.name, f]),
+      );
+      for (const name of candidateNames) {
+        const hit = remotePdfByName.get(name);
+        if (hit) {
+          await this.deleteDriveFile(hit.id);
+          deleted = true;
+        }
+      }
+
+      this.state.update((s) => ({
+        ...s,
+        syncing: false,
+        lastSyncedAt: Date.now(),
+        lastSummary: deleted
+          ? 'PDF quitado de Google Drive (conservado en este equipo).'
+          : 'PDF dejado solo en este equipo (no tenía copia en Drive).',
+      }));
+      this.persistSessionMeta();
+      return { ok: true, deleted };
+    } catch {
+      const msg = 'No se pudo quitar el PDF de Google Drive.';
+      this.state.update((s) => ({ ...s, syncing: false, error: msg }));
+      return { ok: false, deleted, error: msg };
+    }
+  }
+
+  /**
    * Immediately deletes a deleted lesson's JSON and orphaned PDFs from Google Drive
    * when Drive is already connected (never touches any file in the user's local folders).
    */

@@ -243,11 +243,34 @@
 .selective-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 0.5rem;
   padding: 0.3rem 0.45rem;
   border-radius: var(--radius-sm);
-  cursor: pointer;
   font-size: 0.84rem;
+}
+
+.selective-check-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.selective-remove-drive-btn {
+  padding: 0.18rem 0.48rem;
+  font-size: 0.72rem;
+  line-height: 1.25;
+  flex-shrink: 0;
+}
+
+.drive-local-only-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.2rem;
 }
 
 .drive-connect-box {

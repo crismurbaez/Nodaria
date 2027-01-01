@@ -12,6 +12,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { environment } from '../../../environments/environment';
 import { PdfDocumentContent } from '../../core/models/block.model';
+import { NodariaDialogService } from '../../core/services/nodaria-dialog.service';
 import {
   PdfSettingsService,
   PdfStoragePolicy,
@@ -19,7 +20,10 @@ import {
 } from '../../core/services/pdf-settings.service';
 import { PwaInstallService } from '../../core/services/pwa-install.service';
 import { WorkspaceStateService } from '../../core/services/workspace-state.service';
-import { GoogleDriveSyncService } from '../../core/storage/google-drive-sync.service';
+import {
+  buildDrivePdfCandidateNames,
+  GoogleDriveSyncService,
+} from '../../core/storage/google-drive-sync.service';
 import { HybridStorageRepository } from '../../core/storage/hybrid-storage.repository';
 import { LocalNodariaDbService } from '../../core/storage/local-nodaria-db.service';
 import {
@@ -36,6 +40,7 @@ interface KnownPdfItem {
   syncKey: string;
   fileName: string;
   lessonTitle: string;
+  candidateNames: string[];
 }
 
 @Component({
@@ -565,21 +570,84 @@ interface KnownPdfItem {
                   } @else {
                     <div class="selective-list">
                       @for (item of workspace.lessons(); track item.id) {
-                        <label class="selective-row">
-                          <input
-                            type="checkbox"
-                            [checked]="isLessonSelectedForSync(item.id)"
-                            (change)="toggleLessonSync(item.id)"
-                          />
-                          <span class="selective-title">{{ item.title }}</span>
-                          @if (item.bookTitle) {
-                            <span class="selective-sub">{{ item.bookTitle }}</span>
+                        <div class="selective-row">
+                          <label class="selective-check-label">
+                            <input
+                              type="checkbox"
+                              [checked]="isLessonSelectedForSync(item.id)"
+                              (change)="toggleLessonSync(item.id)"
+                            />
+                            <span class="selective-title">{{ item.title }}</span>
+                            @if (item.bookTitle) {
+                              <span class="selective-sub">{{ item.bookTitle }}</span>
+                            }
+                          </label>
+                          @if (syncSettings.settings().storageMode === 'google_drive') {
+                            <button
+                              type="button"
+                              class="btn btn-xs btn-danger selective-remove-drive-btn"
+                              [disabled]="driveSync.state().syncing"
+                              title="Eliminar la copia de esta lección en Google Drive y conservarla solo en este equipo"
+                              (click)="removeLessonFromDriveOnly(item.id, item.title)"
+                            >
+                              Quitar de Drive
+                            </button>
                           }
-                        </label>
+                        </div>
                       }
                     </div>
                   }
                 </div>
+              } @else if (
+                syncSettings.settings().storageMode === 'google_drive' &&
+                workspace.lessons().length > 0
+              ) {
+                <div class="drive-local-only-manager">
+                  <button
+                    type="button"
+                    class="link-toggle-btn"
+                    (click)="showDriveLocalOnlyList.set(!showDriveLocalOnlyList())"
+                  >
+                    {{
+                      showDriveLocalOnlyList()
+                        ? '▾ Ocultar lista para dejar lecciones solo en este equipo'
+                        : '▸ ¿Quieres quitar alguna lección de Google Drive y dejarla solo en este equipo?'
+                    }}
+                  </button>
+                  @if (showDriveLocalOnlyList()) {
+                    <div class="selective-lessons-box">
+                      <p class="empty-sync-hint">
+                        Al pulsar <strong>Quitar de Drive</strong>, la lección se borra de Google
+                        Drive pero permanece intacta en Nodaria en este equipo (el resto seguirá
+                        sincronizándose).
+                      </p>
+                      <div class="selective-list">
+                        @for (item of workspace.lessons(); track item.id) {
+                          <div class="selective-row">
+                            <div class="selective-check-label">
+                              <span class="selective-title">{{ item.title }}</span>
+                              @if (item.bookTitle) {
+                                <span class="selective-sub">{{ item.bookTitle }}</span>
+                              }
+                            </div>
+                            <button
+                              type="button"
+                              class="btn btn-xs btn-danger selective-remove-drive-btn"
+                              [disabled]="driveSync.state().syncing"
+                              title="Eliminar esta lección de Google Drive y conservarla solo en este equipo"
+                              (click)="removeLessonFromDriveOnly(item.id, item.title)"
+                            >
+                              Quitar de Drive
+                            </button>
+                          </div>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+              @if (driveManageFeedback()) {
+                <p class="backup-feedback">{{ driveManageFeedback() }}</p>
               }
             </section>
 
@@ -681,15 +749,28 @@ interface KnownPdfItem {
                   } @else {
                     <div class="selective-list">
                       @for (pdf of knownPdfs(); track pdf.syncKey) {
-                        <label class="selective-row">
-                          <input
-                            type="checkbox"
-                            [checked]="isPdfSelectedForSync(pdf.syncKey)"
-                            (change)="togglePdfSync(pdf.syncKey)"
-                          />
-                          <span class="selective-title">{{ pdf.fileName }}</span>
-                          <span class="selective-sub">{{ pdf.lessonTitle }}</span>
-                        </label>
+                        <div class="selective-row">
+                          <label class="selective-check-label">
+                            <input
+                              type="checkbox"
+                              [checked]="isPdfSelectedForSync(pdf.syncKey)"
+                              (change)="togglePdfSync(pdf.syncKey)"
+                            />
+                            <span class="selective-title">{{ pdf.fileName }}</span>
+                            <span class="selective-sub">{{ pdf.lessonTitle }}</span>
+                          </label>
+                          @if (syncSettings.settings().storageMode === 'google_drive') {
+                            <button
+                              type="button"
+                              class="btn btn-xs btn-danger selective-remove-drive-btn"
+                              [disabled]="driveSync.state().syncing"
+                              title="Quitar la copia de este PDF en Google Drive y conservarlo en este equipo"
+                              (click)="removePdfFromDriveOnly(pdf)"
+                            >
+                              Quitar de Drive
+                            </button>
+                          }
+                        </div>
                       }
                     </div>
                   }
@@ -763,6 +844,7 @@ export class PdfSettingsModalComponent implements OnChanges {
   readonly pwaInstall = inject(PwaInstallService);
   readonly workspace = inject(WorkspaceStateService);
   private readonly localDb = inject(LocalNodariaDbService);
+  private readonly dialog = inject(NodariaDialogService);
 
   @Input() initialTab: SettingsTab = 'pdf';
   @Output() close = new EventEmitter<void>();
@@ -771,7 +853,9 @@ export class PdfSettingsModalComponent implements OnChanges {
   readonly activeTab = signal<SettingsTab>('pdf');
   readonly backupBusy = signal(false);
   readonly backupFeedback = signal<string | null>(null);
+  readonly driveManageFeedback = signal<string | null>(null);
   readonly showDriveClientConfig = signal(false);
+  readonly showDriveLocalOnlyList = signal(false);
   readonly knownPdfs = signal<KnownPdfItem[]>([]);
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -796,6 +880,7 @@ export class PdfSettingsModalComponent implements OnChanges {
           syncKey,
           fileName: c.title || c.fileName || 'Documento PDF',
           lessonTitle: lesson.title,
+          candidateNames: buildDrivePdfCandidateNames(c),
         });
       }
     }
@@ -825,6 +910,102 @@ export class PdfSettingsModalComponent implements OnChanges {
   disconnectDriveAccount(): void {
     this.driveSync.disconnect();
     void this.storage.refreshPendingCount();
+  }
+
+  async removeLessonFromDriveOnly(lessonId: string, lessonTitle: string): Promise<void> {
+    const lesson = await this.localDb.getLessonByIdOrSlug(lessonId);
+    const pdfCount = lesson
+      ? lesson.blocks.filter((b) => b.type === 'pdf_document').length
+      : 0;
+    const wasAutoAll = this.syncSettings.settings().syncSelectionMode === 'auto_all';
+
+    let alsoRemovePdfs = true;
+    if (pdfCount > 0) {
+      const res = await this.dialog.checklist({
+        title: 'Quitar lección de Google Drive (dejar solo local)',
+        message: `La lección «${lessonTitle}» se borrará de Google Drive, pero permanecerá intacta en este equipo y dejará de sincronizarse.`,
+        items: [
+          {
+            id: 'remove_pdfs',
+            label: 'Quitar también de Google Drive los PDF exclusivos de esta lección',
+            subtitle:
+              'Nunca borra archivos de tu equipo ni PDFs usados por otras lecciones sincronizadas',
+            checked: true,
+          },
+        ],
+        onlyPrimaryLabel: 'Solo quitar el archivo de la lección',
+        confirmLabel: 'Quitar de Google Drive',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+      if (!res.confirmed) return;
+      alsoRemovePdfs = res.selectedIds.includes('remove_pdfs');
+    } else {
+      const ok = await this.dialog.confirm({
+        title: 'Quitar lección de Google Drive (dejar solo local)',
+        message: `¿Seguro que quieres eliminar «${lessonTitle}» de Google Drive y conservarla solo en este equipo?`,
+        details: [
+          'La lección, sus anotaciones y su mapa de conceptos seguirán intactos en Nodaria en este equipo.',
+          ...(wasAutoAll
+            ? [
+                'Se activará la selección manual dejando el resto de tus lecciones sincronizadas y esta desmarcada.',
+              ]
+            : ['Se desmarcará automáticamente para que no vuelva a subirse a Google Drive.']),
+        ],
+        confirmLabel: 'Quitar de Google Drive',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+
+    this.driveManageFeedback.set(null);
+    const result = await this.driveSync.removeLessonFromDriveOnly(lessonId, alsoRemovePdfs);
+    await this.storage.refreshPendingCount();
+
+    if (!result.ok) {
+      this.driveManageFeedback.set(
+        result.error || 'No se pudo quitar la lección de Google Drive.',
+      );
+      return;
+    }
+
+    const detail =
+      result.deletedJson || result.deletedPdfs > 0
+        ? `Se quitó «${lessonTitle}» de Google Drive${result.deletedPdfs > 0 ? ` junto con ${result.deletedPdfs} PDF(s)` : ''} y ahora permanece solo en este equipo.`
+        : `«${lessonTitle}» quedó solo en este equipo (no tenía copia en Google Drive).`;
+    this.driveManageFeedback.set(detail);
+  }
+
+  async removePdfFromDriveOnly(pdf: KnownPdfItem): Promise<void> {
+    const ok = await this.dialog.confirm({
+      title: 'Quitar PDF de Google Drive (dejar solo local)',
+      message: `¿Seguro que quieres borrar la copia de «${pdf.fileName}» en Google Drive?`,
+      details: [
+        'Tu archivo PDF en este equipo, tus anotaciones y tus conceptos no se borrarán.',
+        'Este PDF dejará de sincronizarse automáticamente con Google Drive.',
+      ],
+      confirmLabel: 'Quitar de Google Drive',
+      cancelLabel: 'Cancelar',
+      danger: true,
+    });
+    if (!ok) return;
+
+    this.driveManageFeedback.set(null);
+    const allKeys = this.knownPdfs().map((p) => p.syncKey);
+    const res = await this.driveSync.removePdfFromDriveOnly(
+      pdf.syncKey,
+      pdf.candidateNames,
+      allKeys,
+    );
+    await this.storage.refreshPendingCount();
+    this.driveManageFeedback.set(
+      res.ok
+        ? res.deleted
+          ? `Se quitó «${pdf.fileName}» de Google Drive y se conserva en este equipo.`
+          : `«${pdf.fileName}» quedó solo en este equipo (no tenía copia en Google Drive).`
+        : res.error || 'No se pudo quitar el PDF de Google Drive.',
+    );
   }
 
   isPdfSelectedForSync(syncKey: string): boolean {

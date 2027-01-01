@@ -138,6 +138,7 @@ type GraphUndoAction =
   | { kind: 'update_node'; before: ConceptNode; label: string }
   | { kind: 'batch_move_nodes'; beforeNodes: ConceptNode[]; label: string }
   | { kind: 'delete_node'; node: ConceptNode; edges: ConceptEdge[]; label: string }
+  | { kind: 'delete_nodes_batch'; nodes: ConceptNode[]; edges: ConceptEdge[]; label: string }
   | { kind: 'create_edge'; edgeId: string; label: string }
   | { kind: 'update_edge'; before: ConceptEdge; label: string }
   | { kind: 'delete_edge'; edge: ConceptEdge; label: string };
@@ -1816,6 +1817,7 @@ export class ConceptGraphComponent implements OnChanges {
     if (changes['lessonId'] && this.lessonId && this.lessonId !== this.loadedLessonId) {
       this.loadedLessonId = this.lessonId;
       this.undoStack.set([]);
+      this.restoredNodeIdMap.clear();
       this.studyLink.clearUndoOwner('graph');
       this.selectedNodeId.set(null);
       this.selectedEdgeId.set(null);
@@ -3204,29 +3206,46 @@ export class ConceptGraphComponent implements OnChanges {
     });
     if (!ok) return;
 
-    for (const id of ids) {
-      const node = this.nodes().find((n) => n.id === id);
-      if (!node) continue;
-      const connectedEdges = this.edges().filter(
-        (e) => e.fromNodeId === id || e.toNodeId === id,
-      );
+    const idSet = new Set(ids);
+    const nodesToDelete = this.nodes().filter((n) => idSet.has(n.id));
+    if (nodesToDelete.length === 0) return;
+
+    // Capture EVERY edge connected to ANY selected node BEFORE deleting any node!
+    const affectedEdgesSnapshot = this.edges()
+      .filter((e) => idSet.has(e.fromNodeId) || idSet.has(e.toNodeId))
+      .map((e) => this.cloneObj(e));
+
+    const actuallyDeletedNodes: ConceptNode[] = [];
+    for (const node of nodesToDelete) {
       try {
-        await firstValueFrom(this.graphApi.deleteNode(id));
-        this.pushGraphUndo({
-          kind: 'delete_node',
-          node: this.cloneObj(node),
-          edges: connectedEdges.map((e) => this.cloneObj(e)),
-          label: 'eliminar concepto',
-        });
-        this.studyLink.notifyNodeDeleted(id);
-        this.nodes.set(this.nodes().filter((n) => n.id !== id));
-        this.edges.set(
-          this.edges().filter((e) => e.fromNodeId !== id && e.toNodeId !== id),
-        );
+        await firstValueFrom(this.graphApi.deleteNode(node.id));
+        actuallyDeletedNodes.push(this.cloneObj(node));
+        this.studyLink.notifyNodeDeleted(node.id);
       } catch {
         // Continue deleting remaining selected nodes
       }
     }
+
+    if (actuallyDeletedNodes.length > 0) {
+      const deletedIdSet = new Set(actuallyDeletedNodes.map((n) => n.id));
+      const deletedEdges = affectedEdgesSnapshot.filter(
+        (e) => deletedIdSet.has(e.fromNodeId) || deletedIdSet.has(e.toNodeId),
+      );
+      this.nodes.set(this.nodes().filter((n) => !deletedIdSet.has(n.id)));
+      this.edges.set(
+        this.edges().filter((e) => !deletedIdSet.has(e.fromNodeId) && !deletedIdSet.has(e.toNodeId)),
+      );
+      this.pushGraphUndo({
+        kind: 'delete_nodes_batch',
+        nodes: actuallyDeletedNodes,
+        edges: deletedEdges,
+        label:
+          actuallyDeletedNodes.length === 1
+            ? 'eliminar concepto'
+            : `eliminar ${actuallyDeletedNodes.length} conceptos`,
+      });
+    }
+
     this.studyLink.setGraphSnapshot(this.nodes(), this.edges());
     this.clearNodeSelection();
   }
@@ -3489,6 +3508,11 @@ export class ConceptGraphComponent implements OnChanges {
     if (action.kind === 'delete_node') {
       return `«${this.truncate(action.node.label, 34)}»`;
     }
+    if (action.kind === 'delete_nodes_batch') {
+      const edgePart =
+        action.edges.length > 0 ? ` y ${action.edges.length} conexión(es)` : '';
+      return `${action.nodes.length} concepto(s)${edgePart}`;
+    }
     if (action.kind === 'update_edge') {
       return action.before.relationLabel
         ? `Conexión «${this.truncate(action.before.relationLabel, 30)}»`
@@ -3547,16 +3571,30 @@ export class ConceptGraphComponent implements OnChanges {
     }
   }
 
+  /** Maps previously deleted node IDs to their newly recreated IDs across sequential undo steps. */
+  private readonly restoredNodeIdMap = new Map<string, string>();
+
+  private resolveCurrentNodeId(id: string): string {
+    let cur = id;
+    const visited = new Set<string>();
+    while (this.restoredNodeIdMap.has(cur) && !visited.has(cur)) {
+      visited.add(cur);
+      cur = this.restoredNodeIdMap.get(cur)!;
+    }
+    return cur;
+  }
+
   private async executeSingleGraphUndo(action: GraphUndoAction): Promise<void> {
     if (action.kind === 'create_node') {
+      const targetId = this.resolveCurrentNodeId(action.nodeId);
       try {
-        await firstValueFrom(this.graphApi.deleteNode(action.nodeId));
+        await firstValueFrom(this.graphApi.deleteNode(targetId));
       } catch {
         // Node may already have been deleted earlier
       }
-      const nextNodes = this.nodes().filter((n) => n.id !== action.nodeId);
+      const nextNodes = this.nodes().filter((n) => n.id !== targetId);
       const nextEdges = this.edges().filter(
-        (e) => e.fromNodeId !== action.nodeId && e.toNodeId !== action.nodeId,
+        (e) => e.fromNodeId !== targetId && e.toNodeId !== targetId,
       );
       this.nodes.set(nextNodes);
       this.edges.set(nextEdges);
@@ -3567,9 +3605,10 @@ export class ConceptGraphComponent implements OnChanges {
     if (action.kind === 'batch_move_nodes') {
       let current = [...this.nodes()];
       for (const b of action.beforeNodes) {
-        if (!current.some((n) => n.id === b.id)) continue;
+        const targetId = this.resolveCurrentNodeId(b.id);
+        if (!current.some((n) => n.id === targetId)) continue;
         const restored = await firstValueFrom(
-          this.graphApi.updateNode(b.id, { posX: b.posX, posY: b.posY }),
+          this.graphApi.updateNode(targetId, { posX: b.posX, posY: b.posY }),
         );
         current = current.map((n) => (n.id === restored.id ? restored : n));
       }
@@ -3580,9 +3619,10 @@ export class ConceptGraphComponent implements OnChanges {
 
     if (action.kind === 'update_node') {
       const b = action.before;
-      if (!this.nodes().some((n) => n.id === b.id)) return;
+      const targetId = this.resolveCurrentNodeId(b.id);
+      if (!this.nodes().some((n) => n.id === targetId)) return;
       const restored = await firstValueFrom(
-        this.graphApi.updateNode(b.id, {
+        this.graphApi.updateNode(targetId, {
           label: b.label,
           summary: b.summary,
           posX: b.posX,
@@ -3596,29 +3636,45 @@ export class ConceptGraphComponent implements OnChanges {
       return;
     }
 
-    if (action.kind === 'delete_node') {
-      const old = action.node;
-      const recreated = await firstValueFrom(
-        this.graphApi.createNode(this.lessonId, {
-          label: old.label,
-          summary: old.summary,
-          sourceBlockId: old.sourceBlockId,
-          sourceAnnotationId: old.sourceAnnotationId,
-          sourcePageNumber: old.sourcePageNumber,
-          sourcePdfFingerprint: old.sourcePdfFingerprint ?? null,
-          sourceRectsJson: old.sourceRectsJson ?? null,
-          styleJson: old.styleJson ?? null,
-          posX: old.posX,
-          posY: old.posY,
-        }),
-      );
-      const nextNodes = [...this.nodes(), recreated];
+    if (action.kind === 'delete_node' || action.kind === 'delete_nodes_batch') {
+      const nodesToRestore =
+        action.kind === 'delete_node' ? [action.node] : action.nodes;
+      let nextNodes = [...this.nodes()];
       let nextEdges = [...this.edges()];
 
+      for (const old of nodesToRestore) {
+        const recreated = await firstValueFrom(
+          this.graphApi.createNode(this.lessonId, {
+            label: old.label,
+            summary: old.summary,
+            sourceBlockId: old.sourceBlockId,
+            sourceAnnotationId: old.sourceAnnotationId,
+            sourcePageNumber: old.sourcePageNumber,
+            sourcePdfFingerprint: old.sourcePdfFingerprint ?? null,
+            sourceRectsJson: old.sourceRectsJson ?? null,
+            styleJson: old.styleJson ?? null,
+            posX: old.posX,
+            posY: old.posY,
+          }),
+        );
+        this.restoredNodeIdMap.set(old.id, recreated.id);
+        nextNodes = [...nextNodes, recreated];
+      }
+
       for (const e of action.edges) {
-        const fromId = e.fromNodeId === old.id ? recreated.id : e.fromNodeId;
-        const toId = e.toNodeId === old.id ? recreated.id : e.toNodeId;
-        if (nextNodes.some((n) => n.id === fromId) && nextNodes.some((n) => n.id === toId)) {
+        const fromId = this.resolveCurrentNodeId(e.fromNodeId);
+        const toId = this.resolveCurrentNodeId(e.toNodeId);
+        if (
+          fromId !== toId &&
+          nextNodes.some((n) => n.id === fromId) &&
+          nextNodes.some((n) => n.id === toId) &&
+          !nextEdges.some(
+            (ex) =>
+              ex.fromNodeId === fromId &&
+              ex.toNodeId === toId &&
+              (ex.relationLabel ?? '') === (e.relationLabel ?? ''),
+          )
+        ) {
           const recreatedEdge = await firstValueFrom(
             this.graphApi.createEdge(this.lessonId, {
               fromNodeId: fromId,
@@ -3653,8 +3709,8 @@ export class ConceptGraphComponent implements OnChanges {
       if (!this.edges().some((e) => e.id === b.id)) return;
       const restored = await firstValueFrom(
         this.graphApi.updateEdge(b.id, {
-          fromNodeId: b.fromNodeId,
-          toNodeId: b.toNodeId,
+          fromNodeId: this.resolveCurrentNodeId(b.fromNodeId),
+          toNodeId: this.resolveCurrentNodeId(b.toNodeId),
           relationLabel: b.relationLabel,
           styleJson: b.styleJson ?? null,
         }),
@@ -3667,10 +3723,18 @@ export class ConceptGraphComponent implements OnChanges {
 
     if (action.kind === 'delete_edge') {
       const e = action.edge;
+      const fromId = this.resolveCurrentNodeId(e.fromNodeId);
+      const toId = this.resolveCurrentNodeId(e.toNodeId);
+      if (
+        !this.nodes().some((n) => n.id === fromId) ||
+        !this.nodes().some((n) => n.id === toId)
+      ) {
+        return;
+      }
       const recreated = await firstValueFrom(
         this.graphApi.createEdge(this.lessonId, {
-          fromNodeId: e.fromNodeId,
-          toNodeId: e.toNodeId,
+          fromNodeId: fromId,
+          toNodeId: toId,
           relationLabel: e.relationLabel,
           styleJson: e.styleJson ?? null,
         }),
